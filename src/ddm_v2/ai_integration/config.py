@@ -15,7 +15,7 @@
 | `DDM_AI_SERVICE_ALLOWED_HOSTS` | （無） | 逗號分隔；base URL 的 host 必須在其中 |
 | `DDM_AI_SERVICE_ALLOW_PLAINTEXT` | false | 允許 `http://`；即使開啟，也只接受解析到私網位址的 host |
 | `DDM_AI_SERVICE_KEY` | （無） | 服務金鑰（`X-AI-Service-Key`）；可用 `DDM_AI_SERVICE_KEY_FILE` 指向檔案 |
-| `DDM_AI_SERVICE_BUNDLE_CODE` | `most-wi-motion-parse-poc003` | bundle 不可變，換 prompt＝換 code；必須是 `schema.SCHEMAS` 有複本的 bundle（poc003、poc004） |
+| `DDM_AI_SERVICE_BUNDLE_CODE` | `most-wi-motion-parse-poc003` | bundle 不可變，換 prompt＝換 code；必須是 `schema.SCHEMAS` 有複本的 bundle（poc003、poc004、poc005） |
 | `DDM_AI_SERVICE_SERVICE_USER` | `most-service` | 服務身分（ADR-037 D7：不送員工編號） |
 | `DDM_AI_SERVICE_PLANT_CODE` | `MOST` | 服務身分所屬廠 |
 | `DDM_AI_SERVICE_TIMEOUT_S` | 15 | 單次請求總時限（含重試前的單次呼叫） |

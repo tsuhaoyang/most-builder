@@ -213,8 +213,9 @@ def test_dns_failure_is_unreachable():
     assert exc.value.kind is AiServiceErrorKind.UNREACHABLE
 
 
-def test_poc004_passes_validation():
-    validate_config(load_config(_env(DDM_AI_SERVICE_BUNDLE_CODE="most-wi-motion-parse-poc004")), resolver=_private)
+@pytest.mark.parametrize("bundle", ["most-wi-motion-parse-poc004", "most-wi-motion-parse-poc005"])
+def test_constrained_bundles_pass_validation(bundle: str):
+    validate_config(load_config(_env(DDM_AI_SERVICE_BUNDLE_CODE=bundle)), resolver=_private)
 
 
 def test_a_vendored_schema_with_a_wrong_hash_disables_the_integration(monkeypatch):

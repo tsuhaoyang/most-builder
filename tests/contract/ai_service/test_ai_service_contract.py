@@ -147,3 +147,9 @@ def test_schema_code_enums_match_the_seed_rule_set():
     }
     for family, codes in pairs.items():
         assert set(codes) == set(ALLOW[family]), (family, sorted(set(codes) ^ set(ALLOW[family])))
+
+
+def test_poc005_sends_the_same_constrained_schema_as_poc004():
+    p4, p5 = "most-wi-motion-parse-poc004", "most-wi-motion-parse-poc005"
+    assert SCHEMAS[p5].sha256 == "71d2157ded5d364c3144635f02c630f8ddbb2e2586df411e9ab7eb5df3828a5c"
+    assert wi_motion_parse_schema(p5) == wi_motion_parse_schema(p4)
