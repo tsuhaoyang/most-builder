@@ -7,6 +7,8 @@ ai_service 的 `structured-completion` 要求呼叫端送 `json_schema`（服務
 - 來源：`~/workspace/ai_service` 的 `packs/most/schemas/` 下對應 bundle 的檔案（見 `SCHEMAS`）
 - poc003：`wi-motion-parse.schema.json`，commit `df399fc`（2026-11-14 複製）
 - poc004：`wi-motion-parse.constrained.schema.json`，commit `7560d0d`（2026-11-27 複製；S-086 約束解碼）
+- poc005：與 poc004 同一份檔（S-095 只換模型；2026-12-04 對 ai_service b00daf5 核對 sha256 相同）。
+  上游若讓 poc005 的 schema 與 poc004 分岔，要拆成獨立複本檔。
 
 複本是漂移風險：ai_service 改 schema＝發新 bundle code（ai_service ADR-011 D5）。換 bundle 時
 必須在 `SCHEMAS` 加上該 bundle 的複本、sha256 與來源 commit；`tests/contract/ai_service/` 會在 hash 不符時變紅。
@@ -43,6 +45,13 @@ SCHEMAS: dict[str, VendoredSchema] = {
     ),
     # S-086：motion 改 oneOf（GM／CM 分開），response_format=json_schema 約束解碼；輸出形狀與 poc003 相同
     "most-wi-motion-parse-poc004": VendoredSchema(
+        _DIR / "wi-motion-parse.constrained.schema.json",
+        "71d2157ded5d364c3144635f02c630f8ddbb2e2586df411e9ab7eb5df3828a5c",
+        "7560d0d",
+    ),
+    # S-095：與 poc004 只差模型（llama3.1:latest），schema 完全相同（ai_service b00daf5 確認仍是 7560d0d 那份）。
+    # 只供流程與穩定性驗證，不作品質基準。
+    "most-wi-motion-parse-poc005": VendoredSchema(
         _DIR / "wi-motion-parse.constrained.schema.json",
         "71d2157ded5d364c3144635f02c630f8ddbb2e2586df411e9ab7eb5df3828a5c",
         "7560d0d",

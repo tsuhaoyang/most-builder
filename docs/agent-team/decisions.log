@@ -50,4 +50,5 @@
 2026-11-25	nlp-compiler	docs/roadmap/ai-service-integration-plan.md	ai_service A3 補充回覆：S-085 須與 S-086 一起上線，poc004 需送約束版 schema（motion oneOf）並同步複本、sha256、bundle code；MOST 維持 mapper 防線與人工採用	docs/ai-service-a3-followup
 2026-11-25	nlp-compiler	docs/roadmap/ai-service-integration-plan.md	ai_service 常駐實例改綁 172.17.0.1:8610（A2）；MOST 容器內與主機 smoke 通過	docs/ai-service-binding
 2026-11-27	nlp-compiler	src/ddm_v2/ai_integration/{schema,config,client,adapter}.py, schemas/wi-motion-parse.constrained.schema.json, scripts/ai_service_measure.py, ai-service-integration-plan, ADR-037 D2	poc004 切換準備：schema 複本改為 bundle code 對照表，啟用時擋缺複本與 hash 不符；ai_service 重建與轉 shadow 後只改 DDM_AI_SERVICE_BUNDLE_CODE 並重測	feat/ai-poc004-schema
+2026-12-04	nlp-compiler	src/ddm_v2/ai_integration/schema.py, docs/roadmap/ai-service-integration-plan.md, ADR-037 D2	改用 poc005（llama3.1，共用 poc004 約束版複本）做流程驗證：30/30 ok、p95 15.3 s，總時限維持 60 s，不作正式模型依據	feat/ai-poc005
 2026-12-04	ci	.pip-audit-ignore, docs/BACKLOG.md	PYSEC-2026-1845（pytest，dev lock）豁免到期：複查後延到 2027-01-31，加提早失效條件；升 pytest 9 排 BL-ENG-24	fix/pip-audit-review-pytest

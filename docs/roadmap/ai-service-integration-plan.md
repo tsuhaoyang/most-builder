@@ -176,7 +176,9 @@ DB 欄位不動；寫入端不再產生 `kind='llm'`，但**舊 `kind='llm'` 列
 - [x] 快取 TTL 決定：不設 TTL，快取鍵加版本（2026-11-24，真實量測後，Howard 核可；ADR-037 D8）。
 - [ ] ai_service S-085／S-086 一起上線（S-085 已實作未上線，單獨上線會使最壞延遲約加倍；`poc004` 轉 shadow 後 ai_service 通知）：MOST 換 `DDM_AI_SERVICE_BUNDLE_CODE`＝`most-wi-motion-parse-poc004`、送約束版 schema 並同步複本、`SCHEMA_SHA256`、`SCHEMA_SOURCE_COMMIT`，確認 `motions[].slots` 形狀未變，重測後再定總時限（2026-11-24，ai_service A3 回覆後，依審查建議，Howard 授權；2026-11-25 ai_service A3 補充回覆，Howard 授權）。
   複本與切換能力已就緒（2026-11-27），待 ai_service 重建與轉 shadow 後改環境變數、重測（見落差第 8 項；2026-11-27，poc004 切換準備，依審查建議，Howard 授權）。
+  2026-12-04 改用 `most-wi-motion-parse-poc005` 做流程驗證，流程已通過；此項不勾，正式大模型（新 bundle）上線並重測後才定（見落差第 8 項；2026-12-04，poc005 切換，依審查建議，Howard 授權）。
 - [ ] 進入條件：30 句延遲量測；`most` 金鑰最小權限已確認。
+  poc005 流程驗證已通過（30／30 ok，p95 15.3 s；見「2026-12-04 poc005 流程驗證量測」），但那是 llama3.1 的數字，不算此項；正式大模型 bundle 後須重測（2026-12-04，poc005 切換，依審查建議，Howard 授權）。
 - [ ] 部署：verify 模式（見 [lb-most-auth](../architecture/lb-most-auth.md)）；金鑰用檔案。
 
 **進入條件**：ADR-037 accepted；已對真 ai_service 量測 30 句延遲分布（poc003 須已轉 shadow），並據此定逾時與並行參數；`most` 金鑰最小權限已確認。
@@ -225,6 +227,7 @@ DB 欄位不動；寫入端不再產生 `kind='llm'`，但**舊 `kind='llm'` 列
 3. 所有 AI 預覽 draft 的 `complete=True`（40／40）：寫進編輯區後 `parse_snapshot.complete` 為 True，人按確認即可寫入（ADR-038 D3 W3 追記的決定；寫入時引擎重算把關）。
 4. 429 在互動路徑上實際等於降級：`Retry-After` 約 42–46 s，加上一次呼叫約 22 s，超過 60 s 總時限，所以不會重試。
 5. 冷啟動：閒置後第一次呼叫可能超過 60 s（本次 1 次）。
+   - 追記（2026-12-04，poc005 切換，依審查建議，Howard 授權）：Ollama 已設 `keep_alive` -1，模型常駐，A1 冷啟動已處理。
 6. **`ai_unknown_code` 的根因與暫行處理（2026-11-24，ai_service A3 回覆後，依審查建議，Howard 授權）**：ai_service 查明路徑 A（路徑 B 同）的 json_schema 驗證器只支援 `type`／`required`／`properties`／`items`／`enum`，`$ref`／`allOf`／`if-then`／`oneOf`／`const`／`additionalProperties` 被忽略，所以 wi-motion-parse schema 實際只檢查最外層。MOST 量測的 12 筆 `ai_unknown_code` run 都被記 `schema_valid=true`、重試 0 次；完整驗證後全數違反：LLM 自創代碼（s3 `m_press_button`；s4 `x_confirm_pos`、`x_align_pos`、`x_slot_latch`、`x_slot_lock`；s5 `i_blow_clean`、`i_clean_slot`；s5 base `p_pull`；addon `a_stick`）與 GM／CM 骨架混用（另含 `b_none`）。不是 MOST V2 清單問題。
    - ai_service 修正計畫：S-085（完整 JSON Schema 驗證）、S-086（新 bundle `poc004`，約束解碼）、S-087（更正契約把 ok 說成通過 schema）。
    - `poc004` 上線時 MOST 要同步換 `DDM_AI_SERVICE_BUNDLE_CODE`、schema 複本與 sha256（契約 §9）。
@@ -244,7 +247,26 @@ DB 欄位不動；寫入端不再產生 `kind='llm'`，但**舊 `kind='llm'` 列
    - MOST 端已完成：`src/ddm_v2/ai_integration/schema.py` 改成 bundle code→複本表 `SCHEMAS`。`poc003`：`wi-motion-parse.schema.json`、sha256 `180c7280…`、commit `df399fc`。`poc004`：`wi-motion-parse.constrained.schema.json`、sha256 `71d2157ded5d364c3144635f02c630f8ddbb2e2586df411e9ab7eb5df3828a5c`、ai_service main commit `7560d0d`。adapter 依設定的 bundle 選 schema。`validate_config` 對沒有複本的 bundle 回 MISCONFIGURED `bundle_schema_missing`，複本 hash 不符回 `bundle_schema_hash_mismatch`（啟用時就擋）。快取鍵已含外部 bundle code，換 bundle 不會重播舊結果。預設仍 `poc003`。
    - 實測（2026-11-27，舊映像）：`poc003` ok（1 motion、19.5 s）；`poc004` 回 404 `NOT_FOUND` → `request_rejected` 降級，符合預期（映像還沒有 `poc004`）。
    - 切換程序：ai_service 重建且 Howard 轉 shadow 後，MOST 只改 `DDM_AI_SERVICE_BUNDLE_CODE=most-wi-motion-parse-poc004` 並重啟（量測腳本用同一個環境變數），接著 smoke 與 30 句重測，之後再定總時限。
+   - 追記（2026-12-04，poc005 切換，依審查建議，Howard 授權）：改用 `most-wi-motion-parse-poc005` 做流程驗證（schema 複本與 `poc004` 共用，`SCHEMAS` 表加 `poc005` 指向同一份約束版複本；上游若分岔，要拆成獨立複本）。量測結果見「2026-12-04 poc005 流程驗證量測」。
    - 時窗影響：MOST 沒有對使用者開放 AI（`DDM_AI_SERVICE_ENABLED` 預設 false），重建到切換之間不影響使用者。
+
+### 2026-12-04 poc005 流程驗證量測（2026-12-04，poc005 切換，依審查建議，Howard 授權）
+
+**背景**：ai_service 回報 `qwen2.5:14b`（9 GB）放不進 8 GB 顯卡，主機又有 line-balance 重負載，`poc003`／`poc004` 的延遲失真。新增 bundle `most-wi-motion-parse-poc005`：與 `poc004` 只差模型（`llama3.1:latest`，4.9 GB，全在 GPU），約束版 schema 相同。只供流程與穩定性驗證，不作品質基準（中文 sub_activity 不通順、代碼一致率低於 `qwen2.5:14b`）。只用路徑 A。Ollama 一次只放一個模型，這階段只用 `poc005`，混用 `poc003`／`poc004` 會換模型、延遲大增。正式環境換大模型會另發新 bundle code。
+
+**設定**：路徑 A、`TIMEOUT_S=60`、`CONCURRENCY_INTERACTIVE=1`；樣本句來自 `docs/sample_excel/MiniMOST1128` 與 `tests/gold/wi_plans`；拋棄式測試庫。MOST 於 2026-12-04 對 ai_service main `b00daf5` 核對約束版 schema sha256 `71d2157d…`，仍是 `7560d0d` 那份，所以 `poc005` 指向同一份複本。
+
+**結果**：
+- smoke 1 句：ok、5.0 s、`retry_count` 0、`model_served` `llama3.1:latest`。
+- 30 句依序：30／30 ok，降級 0、失敗 0、無錯誤碼。
+- 延遲：p50 7.9 s、p95 15.3 s、max 15.6 s、min 3.1 s、mean 8.6 s；超過 15 s 2 句、超過 30 s 0。
+- motion 數：1 個 ×20、2 個 ×8、3 個 ×2。
+- routing 一律 review；reason：`ai_source_no_evidence`、`ai_return_a_position`、`ai_candidate_preview` 各 30，`ai_hand_hint_mismatch` 2。
+- `ai_unknown_code` 0 筆（`poc003` 時 33 句有 12 筆）。
+- 主機 load 量測前 3.3、結束時 25.4（他案負載中途回來；模型在 GPU，影響有限）。
+- 報告：`data/ai-service-measure/latency-20261204T083852Z.json`。
+
+**結論**：總時限維持 60 s（p95 15 s 遠低於時限，留給 S-085 重試與主機波動）。這是流程驗證的數字，不是正式模型的時限依據；正式大模型新 bundle 時重測。`ai_unknown_code` 的人工審核回收條件不得以 `poc005` 結果為依據。
 
 ### 路徑 B（延後）（2026-11-24，W3b，依審查建議，Howard 授權）
 
