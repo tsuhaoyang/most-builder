@@ -31,6 +31,12 @@
 #      對 pytest 9 的支援未經本專案驗證），影響 711 條測試。
 #      **不在「鎖版機制」這次改動裡順手做**——那是另一件要獨立驗證的事。
 #
-# 待辦（不是本次範圍）：評估 pytest 9 + pytest-asyncio 升級，屆時移除本豁免。
-# REVIEW-BY: 2026-11-30
+# 待辦（不是本次範圍）：評估 pytest 9 + pytest-asyncio 升級，屆時移除本豁免（BL-ENG-24）。
+# 2026-12-04 複查：三個理由仍成立——pytest 仍只在 requirements-dev.lock（requirements.lock 稽核 0 findings）；
+#   開發主機只有一個一般使用者（howard，uid>=1000 只有一筆），CI 仍是一次性 runner；主機上的 docker 容器
+#   都不是 privileged，也沒有任何容器掛載主機 /tmp，容器內行程碰不到 /tmp/pytest-of-howard（已存在、700）。
+#   測試數從 711 長到約 2000（ADR-037／038 期間新增），升 pytest 9 不在 12 月底 ADR-038 上線前做。
+#   延到上線後一個月再判斷。**提早失效條件**：開發主機新增使用者、有容器掛載主機 /tmp、或 CI 改用共用 runner
+#   → 立即重審，不等 REVIEW-BY。
+# REVIEW-BY: 2027-01-31
 PYSEC-2026-1845

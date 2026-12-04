@@ -406,3 +406,11 @@
 - 影響：AI 建議的第二次彎腰（`b4`）不進草稿，人要自己補；不影響 TMU 計算正確性（被丟的值不進計算）。
 - 建議做法：評估 compile／plan 加 `b4` 的參數與 plan adapter 對應。會動 `nlp-compiler`，需過黃金 `run_all.py`（GM=28／CM=29）與 compiler 單元測試；契約或 plan JSON 變動走加法演進（ADR-011）。
 - 對應文件：[ai-service-integration-plan](roadmap/ai-service-integration-plan.md)〈真實量測〉落差 2、[ADR-037](decisions/ADR-037-ai-service-integration.md) D3。
+
+## BL-ENG-24 — 升級 pytest 9＋pytest-asyncio，移除 PYSEC-2026-1845 豁免
+
+- **現況**：`requirements-dev.lock` 的 pytest 8.4.2 有 PYSEC-2026-1845（`/tmp/pytest-of-{user}` 可預測，同機其他本機使用者可 DoS／提權），修正版 9.0.3 超出 `pyproject.toml` 的 `pytest>=8.3,<9.0`。`.pip-audit-ignore` 具名豁免，2026-12-04 複查後延到 REVIEW-BY 2027-01-31。
+- **要做**：放寬到 pytest 9、確認 pytest-asyncio 相容版本，`./scripts/lock_deps.sh --upgrade-package pytest` 重鎖；unit、integration、contract 全跑過；移除豁免。
+- **時機**：ADR-038 12 月底上線後，2027-01-31 前。
+- **出處**：2026-12-04 CI 依賴稽核因豁免到期變紅（PR #37）。
+
