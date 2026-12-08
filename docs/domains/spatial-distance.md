@@ -40,3 +40,8 @@
   - 重新同步 DSX 後，已 `confirmed` 的列不自動退回，畫面只提示「請重新算距離比對」，沒有逐列比對（W8 第 10 項部分完成）。
   - DSX 方需確認的事項見 [dsx-changes-for-adr-038.md](../architecture/dsx-changes-for-adr-038.md)（待 DSX 回覆，特別是 `anchor_cm` 是否已含旋轉與人端偏移）。
   - a6 的 DSX 實測風險（終點幾何中心造成全落 A24）改用區域中心後預期改善，但**未實測**。
+
+## 開發用假 DSX（2026-12-05）
+
+DSX 開不起來時，用 `scripts/dsx_dummy_server.py` 代替：它照 `dsx_client` 用到的三支端點（`/api/v1/objects`、`/api/v1/placements`、`/api/v1/distance`）回一個虛構標準工作站的固定物件與站內座標（公分，原點＝作業員站位，Z 朝上）。正式程式不改，只把 `DDM_DSX_API_BASE_URL` 指過去；`--revision`、`--station` 可模擬重新同步後的變化。座標是虛構的，只能驗證流程，不能當工時依據；整體驗收要改回真 DSX。`tests/unit/test_dsx_dummy_server.py` 確認正式 client 讀得懂它的回應。
+
