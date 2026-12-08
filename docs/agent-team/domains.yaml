@@ -399,6 +399,8 @@ domains:
       - "migrations/versions_v2/v2_0054_sku_zones.py"
       - "tests/integration/test_zones.py"
       - "tests/unit/test_dsx_client_w7.py"
+      - "scripts/dsx_dummy_server.py"
+      - "tests/unit/test_dsx_dummy_server.py"
       # W7b：算距離、建議、套用、距離設定
       - "src/ddm_v2/services/v2/distance_service.py"
       - "src/ddm_v2/api/routes/v2/distance.py"
