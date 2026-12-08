@@ -5,6 +5,7 @@
 🟢 **accepted**（2026-11-23，Howard 核可）。方向與待定參數 P1–P6 由 Howard 於 2026-11-23 逐項裁決（見 §7）。
 欄位與 migration 細節於實作計畫展開；§10 的既有文件回寫隨本次核可一併進行。
 
+- **追記（2026-12-08，ADR-039，Howard 核可）**：規則不變。工作區畫面依 [ADR-039](ADR-039-worksheet-centered-flow.md) D5 改為步驟 1（輸入與審核）、步驟 2（動作與距離）。
 - **關聯**：
   [ADR-021](ADR-021-ia-restructure-v3-parity.md)（IA：不得靠加 tab 承載新功能）、
   [ADR-022](ADR-022-workbench-two-layer-correction.md)（工作台動作/WI 兩層模型；**本 ADR 取代其 UI 部分**，見 D4）、

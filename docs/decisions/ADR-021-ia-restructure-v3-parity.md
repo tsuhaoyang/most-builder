@@ -2,6 +2,7 @@
 
 - **狀態**：Accepted（使用者/IE 裁決於 2026-07-13）
 - **決策者**：Howard（IE）＋ 審查總召
+- **追記（2026-12-08，ADR-039，Howard 核可）**：側欄（7+2）與「分析案件情境頁」的畫面配置由 [ADR-039](ADR-039-worksheet-centered-flow.md) 取代。側欄改為首頁、工時表、主數據管理、使用者管理、MOST 字典；Level 收進工時表頁步驟 3；核准匯出移到步驟 4。其餘決策不變。實作依 ADR-039 §5 U1–U5，尚未上線。
 - **關聯**：[Frontend UX Spec](../architecture/frontend-ux-spec.md)、ADR-014（值權威）、ADR-022（後續工作台修正）
 - **本文件是所有前端派工的必讀母版。任何前端 agent 動工前必須讀完本文件。**
 
