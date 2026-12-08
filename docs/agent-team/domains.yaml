@@ -197,8 +197,10 @@ domains:
       - docs/decisions/ADR-020-simo-contribution-semantics.md
       - docs/decisions/ADR-037-ai-service-integration.md
       - docs/decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md
+      - docs/decisions/ADR-039-worksheet-centered-flow.md
     keywords: [worksheet, 工時表, wi_row, most_cycle, simo, clone, 另存, revision, 版本衝突, cycle]
     invariants:
+      - 畫面以一份工時表為主軸（ADR-039）：一份工時表的輸入、距離、Level、核准、匯出都在同一頁的步驟分頁，不得再分散到側欄其他項目（2026-12-08，ADR-039，Howard 核可）
       - SIMO 標記列（simo_group_id 非空）貢獻 0，時間由未標記主列吸收；不取 group max（ADR-020，對齊 v3 認證版）
       - most_cycle.wi_row_id 為 1:1（worksheet 情境）；clone 必須保留全部 LB tag 欄與 wi_group
       - 前端不算 TMU；儲存 body 由 buildSaveBody 產出，derive() 的 null（非鏈首層級）須忠實保留
