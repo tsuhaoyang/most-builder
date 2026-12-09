@@ -1551,7 +1551,7 @@ const en: Widen<typeof zhTW> = {
       level: 'Process relations (Level) are checked on approval',
       goStep: 'Go to step {{step}}',
       approveTitle: 'Approval',
-      notLatest: 'This is not the latest version of its line, so it cannot be approved or retired.',
+      notLatest: 'This is not the latest version of its line, so it cannot be approved.',
       needApprover: 'Approval requires the approver role or higher.',
       saveFirst: 'There are unsaved changes. Approval applies to the saved version; save in step 2 first.',
       approved: 'This version is approved. To change it, use "New worksheet" in the list to copy it into a new version.',

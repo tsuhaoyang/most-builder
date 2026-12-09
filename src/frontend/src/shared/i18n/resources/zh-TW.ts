@@ -1493,7 +1493,7 @@ const zhTW = {
       level: '工序關係（Level）在核准時檢查',
       goStep: '前往步驟 {{step}}',
       approveTitle: '核准',
-      notLatest: '這不是該線別的最新版，不能核准或退役。',
+      notLatest: '這不是該線別的最新版，不能核准。',
       needApprover: '核准需要主管（approver）以上權限。',
       saveFirst: '表上還有未存檔的修改。核准的是已存檔的版本，請先到步驟 2 存檔。',
       approved: '這一版已核准。要修改請在清單「新增工時表」從這一版複製開新版本。',

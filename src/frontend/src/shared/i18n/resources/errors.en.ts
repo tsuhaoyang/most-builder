@@ -72,6 +72,7 @@ const errorsEn: ErrorCatalog = {
   LEVEL_VALIDATION_FAILED: 'Level System validation failed',
   LEVEL_VALIDATION_REQUIRED: 'Level System validation is required first',
   // ── Distance completeness check (ADR-038 D6) ────────────────────────────
+  WORKSHEET_NOT_LATEST: 'This is not the latest version of its line; only the latest ({{latest_version_no}}) can be approved',
   DISTANCE_STATUS_MISSING: 'Some rows have no distance status yet, so the worksheet cannot be approved',
   // ── Workspace drafts (ADR-038 D3) ───────────────────────────────────────
   DRAFT_INCOMPLETE: 'Some drafts were parsed incompletely; fill them in before confirming',

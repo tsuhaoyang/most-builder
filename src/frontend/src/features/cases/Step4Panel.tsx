@@ -2,7 +2,7 @@
 //
 // 檢查清單只是提示（以畫面上的列為準，含未存檔）；能不能核准一律由後端決定。
 // 核准被擋時依錯誤碼指回對應步驟：DISTANCE_STATUS_MISSING → 步驟 2（列出列號）；level 相關 → 步驟 3。
-// 狀態流轉只在該線別最新版上（守則 §1：避免同一線別出現兩個已核准版）。
+// 核准只在該線別最新版上（守則 §1；後端同樣擋，BL-ENG-25）；退役不限。
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../shared/api/client'
 import { useMe, canPublish, isAdmin } from '../../shared/auth/useMe'
@@ -57,7 +57,8 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
   const block = approve.isError ? approveBlock(approve.error) : null
 
   const canApprove = status === 'draft' && canPublish(me) && latest
-  const canRetire = status === 'approved' && isAdmin(me) && latest
+  // 退役不限最新版：核准新版不會自動退役舊的已核准版（BL-ENG-25）
+  const canRetire = status === 'approved' && isAdmin(me)
 
   // 核准／退役後同步狀態列的狀態
   const syncMeta = (next: string) => {
