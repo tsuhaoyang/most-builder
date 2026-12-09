@@ -146,6 +146,12 @@ DSX 目前開不起來：開發與流程整理用假 DSX（`scripts/dsx_dummy_se
 - U4 實作完成：Level 在步驟 3，核准、匯出、歷程在步驟 4，清單詳情操作與標頭匯入已移除，內容見 D5 U4 追記。驗收項（核准被 `DISTANCE_STATUS_MISSING` 擋下時檢查清單指到該列並可跳過去）對應步驟 4 的錯誤列出與「前往步驟 2」。
 - 已知缺口：「只能在最新版核准／退役」只有前端判斷（U4 前的清單詳情也一樣，不是新缺口），後端 `publish_worksheet` 只檢查 `status=draft`。列為 BL-ENG-25，12 月底整體驗收前處理。
 
+**追記（2026-12-09，BL-ENG-25，依審查建議，Howard 授權）**
+
+- 後端已擋：`POST /worksheets/{id}/publish` 在鎖工時表列之後檢查該版是否為同 SKU＋同線別（`coalesce(model_label,'')`，NULL 與空字串同一線別）的最新版（`created_at desc, id desc`，與清單代表版及前端判斷一致）；不是就 409 `WORKSHEET_NOT_LATEST`，detail 帶 `latest_worksheet_id`、`latest_version_no`。測試：`tests/integration/test_publish_latest_only.py`。
+- **取代**上方 U4 追記「核准／退役只在該線別最新版」中退役的部分：退役不限最新版（前端步驟 4 同步修改）。理由：核准新版不會自動退役舊的已核准版，若退役也限最新版，舊的已核准版會永遠退不掉。核准仍只限最新版。
+- 仍有的狀況：同一線別可先後核准 v1、v2（各自在核准當下是最新版），因此會同時有兩個已核准版。「核准時是否自動退役舊的已核准版」待 Howard 裁決，併入 BL-ENG-26 一併評估。
+
 **追記（2026-12-09，U5，依審查建議，Howard 授權）**
 
 - U5 實作完成，ADR-039 的 U1–U5 全部完成。首頁內容見 D2 U5 追記（與上表「待我核准」不同，實作為「待核准」，列所有草稿）；清單待辦與「只看我的」見 D3 U5 追記。

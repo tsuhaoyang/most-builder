@@ -414,16 +414,20 @@
 - **時機**：ADR-038 12 月底上線後，2027-01-31 前。
 - **出處**：2026-12-04 CI 依賴稽核因豁免到期變紅（PR #37）。
 
-## BL-ENG-25 — 後端擋「只能在該線別最新版核准／退役」
+## BL-ENG-25 — 後端擋「只能在該線別最新版核准」（已完成 2026-12-09）
 
-- **現況**：「只能在該線別最新版核准／退役」只在前端判斷（U4 前的清單詳情也是如此，不是新缺口）。後端 `publish_worksheet` 只檢查 `status=draft`，直接打 API 可核准舊版，造成同一線別有兩個已核准版。
-- **要做**：`publish`／`retire` 在後端檢查該版是否為同 SKU＋同線別（`coalesce(model_label,'')`）的最新版，不是就回 409；補 integration 測試（舊版核准、舊版退役被擋，最新版照常）。
-- **時機**：12 月底整體驗收前。
-- **對應文件**：[ADR-039](decisions/ADR-039-worksheet-centered-flow.md) D5（U4 追記）。
+- **現況（原）**：「只能在該線別最新版核准／退役」只在前端判斷，後端 `publish_worksheet` 只檢查 `status=draft`，直接打 API 可核准舊版。
+- **結果（2026-12-09，依審查建議，Howard 授權）**：
+  - `POST /worksheets/{id}/publish` 在鎖工時表列之後，檢查該版是否為同 SKU＋同線別（`coalesce(model_label,'')`，NULL 與空字串視為同一線別）的最新版（`created_at desc, id desc`，與工時表清單代表版及前端判斷一致）。不是就回 409 `WORKSHEET_NOT_LATEST`，detail 帶 `latest_worksheet_id`、`latest_version_no`。
+  - **退役不限最新版**：審查指出核准新版不會自動退役舊的已核准版，若退役也限最新版，舊的已核准版會永遠退不掉。前端步驟 4 的退役同步改為不限最新版。
+  - 測試：`tests/integration/test_publish_latest_only.py`。
+- **仍有的已知狀況**：同一線別可先後核准 v1、v2（各自在核准當下是最新版），結果同時有兩個已核准版。是否在核准時自動退役舊的已核准版，已併入 BL-ENG-26 評估，待 Howard 裁決。
+- **對應文件**：[ADR-039](decisions/ADR-039-worksheet-centered-flow.md) D5（U4 追記與 BL-ENG-25 追記）。
 
 ## BL-ENG-26 — 「送核」狀態，讓首頁「待核准」只列真正送核的工時表
 
 - **現況**：系統沒有「已送核」的概念。首頁「待核准」卡列的是所有草稿（含還在編輯的），approver 以上才看得到、點了開到步驟 4。
 - **要做**：若要真正的待核准清單，需新增「送核」動作與狀態。這是狀態機決策，需 Howard 核可，可能要新開 ADR；定案後再改 `GET /api/v2/cases` 與首頁卡的篩選。
+- **一併評估（BL-ENG-25 衍生）**：核准時是否自動退役同線別舊的已核准版。現況同一線別可先後核准 v1、v2 而同時有兩個已核准版（退役不限最新版，可手動退）。需 Howard 裁決，同屬狀態機決策。
 - **時機**：12 月底上線後評估。
 - **對應文件**：[ADR-039](decisions/ADR-039-worksheet-centered-flow.md) D2、§5（U5 追記）。
