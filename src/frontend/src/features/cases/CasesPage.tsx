@@ -1,19 +1,13 @@
 // Cases page — G-01 案件清單 + G-02 詳情面板 (L-04 SOP tab 取代)
-// ADR-021：匯出動作（wi-preview / excel / lb-csv / report.xlsx）併入案件詳情操作區
+// ADR-039 U4：核准、退役、匯出、簽核歷程移到工時表頁步驟 4，清單只留檢視與打開
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Trans, useTranslation } from 'react-i18next'
-import { useMe, canPublish, canEdit, isAdmin } from '../../shared/auth/useMe'
+import { useTranslation } from 'react-i18next'
+import { useMe, canEdit } from '../../shared/auth/useMe'
 import { useWorkspace, type ActiveCaseMeta } from '../../shared/workspace'
-import { ApiError, apiGet } from '../../shared/api/client'
-import { TMU_SEC } from '../../shared/config'
-import { downloadExcel, downloadCsv, useLbApi, type WiPreview } from '../export/api'
-import { StatusBadge, useStatusLabel } from './status'
+import { StatusBadge } from './status'
 import { NewCaseModal } from './NewCaseModal'
 import {
   useCases,
-  useCaseAuditLog,
-  useApproveWorksheet,
-  useRetireWorksheet,
   type CaseOut,
   type CaseStatus,
   type CaseVersionBrief,
@@ -29,8 +23,6 @@ const STATUS_TABS: { value: CaseStatus; labelKey: string }[] = [
   { value: 'retired', labelKey: 'status.retired' },
 ]
 
-/** 稽核日誌有標籤的 action 代碼；其餘（後端新增的動作）原樣顯示代碼，不假造中文。 */
-const TRANSLATED_ACTIONS = ['publish', 'approve', 'retire', 'create', 'update', 'clone']
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 // StatusBadge 抽至 ./status（WorksheetPage 共用，ADR-021 Phase 3）
@@ -157,124 +149,6 @@ function CaseItem({
 // 檔案下載走 window.open（vite proxy / gateway 注入身分），
 // wi-preview 走 apiGet 顯示摘要。worksheet id 直接用案件的 worksheet_id，不依賴全域 activeWs。
 
-interface ExportActionsProps {
-  worksheetId: string
-}
-
-function ExportActions({ worksheetId }: ExportActionsProps) {
-  const { t } = useTranslation()
-  const [preview, setPreview] = useState<WiPreview | null>(null)
-  const [previewState, setPreviewState] = useState<'idle' | 'loading' | 'error'>('idle')
-  const [previewError, setPreviewError] = useState('')
-  const lbApi = useLbApi(worksheetId)
-  const [lbResult, setLbResult] = useState('')
-
-  const handlePreview = async () => {
-    setPreviewState('loading')
-    try {
-      const data = await apiGet<WiPreview>(`/api/v2/worksheets/${worksheetId}/export/wi-preview`)
-      setPreview(data)
-      setPreviewState('idle')
-    } catch (e) {
-      setPreviewError((e as Error).message)
-      setPreviewState('error')
-    }
-  }
-
-  return (
-    <div>
-      <h3 className="font-semibold text-sm text-slate-700 mb-2">{t('cases.exportPanel.title')}</h3>
-      <div className="flex flex-wrap gap-2">
-        <button
-          disabled={previewState === 'loading'}
-          onClick={handlePreview}
-          className="px-3 py-1.5 bg-slate-600 text-white rounded text-sm disabled:opacity-40 hover:bg-slate-700 transition-colors"
-        >
-          {previewState === 'loading' ? t('cases.exportPanel.loading') : t('cases.exportPanel.wiPreview')}
-        </button>
-        <button
-          onClick={() => downloadExcel(worksheetId)}
-          className="px-3 py-1.5 bg-emerald-600 text-white rounded text-sm hover:bg-emerald-700 transition-colors"
-        >
-          {t('cases.exportPanel.downloadExcel')}
-        </button>
-        <button
-          onClick={() => downloadCsv(worksheetId)}
-          className="px-3 py-1.5 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 transition-colors"
-        >
-          {t('cases.exportPanel.downloadCsv')}
-        </button>
-        <button
-          onClick={() => window.open(`/api/v2/worksheets/${worksheetId}/export/report.xlsx`, '_blank')}
-          className="px-3 py-1.5 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 transition-colors"
-        >
-          {t('cases.exportPanel.downloadReport')}
-        </button>
-        <button
-          disabled={lbApi.isPending}
-          onClick={() =>
-            lbApi.mutate(undefined, {
-              onSuccess: (r) => setLbResult(JSON.stringify(r, null, 2)),
-              onError: (e) => setLbResult(t('cases.exportPanel.lbFailed', { message: (e as Error).message })),
-            })
-          }
-          className="px-3 py-1.5 bg-violet-600 text-white rounded text-sm disabled:opacity-40 hover:bg-violet-700 transition-colors"
-        >
-          {t('cases.exportPanel.sendLbApi')}
-        </button>
-      </div>
-      {previewState === 'error' && (
-        <p className="mt-2 text-sm text-red-600">{t('cases.exportPanel.previewFailed', { message: previewError })}</p>
-      )}
-      {preview && previewState !== 'error' && (
-        <div className="mt-2 space-y-2" data-testid="wi-preview-rows">
-          <p className="text-sm text-slate-600">
-            <Trans
-              i18nKey="cases.exportPanel.summary"
-              components={{ b: <b className="text-emerald-600" /> }}
-              values={{
-                count: preview.rows.length,
-                tmu: preview.total_tmu,
-                seconds: (preview.total_tmu * TMU_SEC).toFixed(2),
-                status: preview.status,
-              }}
-            />
-          </p>
-          {preview.rows.length > 0 && (
-            <div className="max-h-72 overflow-auto border-y">
-              <table className="w-full text-xs">
-                <thead className="sticky top-0 bg-slate-100 text-left text-slate-500">
-                  <tr>
-                    <th className="w-12 px-2 py-1.5">{t('cases.exportPanel.thStep')}</th>
-                    <th className="px-2 py-1.5">{t('cases.exportPanel.thContent')}</th>
-                    <th className="px-2 py-1.5">METHOD</th>
-                    <th className="w-20 px-2 py-1.5 text-right">TMU</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.rows.map((row, index) => (
-                    <tr key={`${row.seq_no ?? index}-${index}`} className="border-t align-top">
-                      <td className="px-2 py-1.5 text-slate-400">{row.seq_no ?? index + 1}</td>
-                      <td className="px-2 py-1.5 text-slate-700">{row.sub_activity || '—'}</td>
-                      <td className="px-2 py-1.5 text-slate-500">{row.method || '—'}</td>
-                      <td className="px-2 py-1.5 text-right font-medium text-emerald-700">
-                        {row.tmu ?? '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-      {lbResult && (
-        <pre className="mt-2 font-mono text-xs bg-slate-50 p-2 rounded max-h-72 overflow-auto">{lbResult}</pre>
-      )}
-    </div>
-  )
-}
-
 interface DetailPanelProps {
   item: CaseOut
   /** 目前檢視的版本（預設＝代表版，可由左側展開列指定歷史版） */
@@ -283,39 +157,16 @@ interface DetailPanelProps {
 }
 
 /**
- * 案件詳情：所有操作（核准/退役/編輯工時表/匯出/簽核歷程）都綁**目前檢視版本**的
- * worksheet_id / process_version_id，不固定用代表版。
+ * 工時表詳情（清單右側）：只顯示版本資訊與「編輯工時表」（ADR-039 U4）。
  * 可用性仍沿用既有 status 規則（歷史版通常非 draft/approved 代表版狀態，自然不可操作），
  * 不自創權限。
  */
-/** 核准被 DISTANCE_STATUS_MISSING 擋下：取出缺狀態的列號（後端只列前幾列，總數看 missing_count）。 */
-function missingDistanceRows(e: unknown): { list: string; count: number } | null {
-  if (!(e instanceof ApiError) || e.code !== 'DISTANCE_STATUS_MISSING') return null
-  const d = (e.detail as { detail?: { rows?: Array<{ seq_no: number }>; missing_count?: number } } | null)?.detail
-  if (!d?.rows?.length) return null
-  const seqs = d.rows.map(r => r.seq_no).filter(n => Number.isInteger(n))
-  if (!seqs.length) return null
-  return { list: seqs.map(n => `#${n}`).join(', '), count: Number.isInteger(d.missing_count) ? d.missing_count! : seqs.length }
-}
-
 function DetailPanel({ item, view, onOpenWorkbench }: DetailPanelProps) {
   const { t, i18n } = useTranslation()
-  const statusLabel = useStatusLabel()
-  const { data: me } = useMe()
-  const approve = useApproveWorksheet(view.worksheet_id)
-  const retire = useRetireWorksheet(view.worksheet_id)
-  const userCanPublish = canPublish(me)
-  const { data: auditData, isLoading: auditLoading } = useCaseAuditLog(
-    view.process_version_id,
-    userCanPublish,
-  )
 
   const isLatest = view.process_version_id === item.process_version_id
   // 守則 §1「案件＝單一當前狀態」：狀態流轉只允許在**代表版（最新版）**上進行。
   // 否則核准一個歷史 draft 會讓同一條版本鏈出現兩個 approved（案件當前狀態不再唯一）。
-  const missingRows = approve.isError ? missingDistanceRows(approve.error) : null
-  const canApprove = view.status === 'draft' && userCanPublish && isLatest
-  const canRetire = view.status === 'approved' && isAdmin(me) && isLatest
 
   return (
     <div className="flex flex-col h-full overflow-y-auto p-4 space-y-4">
@@ -369,24 +220,6 @@ function DetailPanel({ item, view, onOpenWorkbench }: DetailPanelProps) {
 
       {/* Action buttons */}
       <div className="flex flex-wrap gap-2">
-        {canApprove && (
-          <button
-            disabled={approve.isPending}
-            onClick={() => approve.mutate()}
-            className="px-3 py-1.5 bg-emerald-600 text-white rounded text-sm disabled:opacity-40 hover:bg-emerald-700 transition-colors"
-          >
-            {approve.isPending ? t('cases.detail.processing') : t('cases.detail.approve')}
-          </button>
-        )}
-        {canRetire && (
-          <button
-            disabled={retire.isPending}
-            onClick={() => retire.mutate()}
-            className="px-3 py-1.5 bg-slate-600 text-white rounded text-sm disabled:opacity-40 hover:bg-slate-700 transition-colors"
-          >
-            {retire.isPending ? t('cases.detail.processing') : t('cases.detail.retire')}
-          </button>
-        )}
         {/* 歷史版唯讀：直接停用入口，而非讓使用者編輯到存檔才撞後端 NotEditable */}
         <button
           disabled={!isLatest}
@@ -400,57 +233,8 @@ function DetailPanel({ item, view, onOpenWorkbench }: DetailPanelProps) {
           <span className="self-center text-xs text-slate-500">{t('cases.detail.historyReadonlyTip')}</span>
         )}
       </div>
-
-      {/* Mutation error feedback */}
-      {approve.isError && (
-        <p className="text-sm text-red-600" data-testid="approve-error">
-          {t('cases.detail.approveFailed', { message: (approve.error as Error).message })}
-          {missingRows && <span className="block">{t('cases.detail.distanceMissingRows', missingRows)}</span>}
-        </p>
-      )}
-      {retire.isError && (
-        <p className="text-sm text-red-600">{t('cases.detail.retireFailed', { message: (retire.error as Error).message })}</p>
-      )}
-
-      {/* Export actions (ADR-021: absorbed from top-level 匯出 tab)；匯出目前檢視版本 */}
-      <ExportActions key={view.worksheet_id} worksheetId={view.worksheet_id} />
-
-      {/* Audit log timeline */}
-      <div>
-        <h3 className="font-semibold text-sm text-slate-700 mb-2">{t('cases.audit.title')}</h3>
-        {!userCanPublish ? (
-          <p className="text-xs text-slate-400">{t('cases.audit.needApprover')}</p>
-        ) : auditLoading ? (
-          <p className="text-sm text-slate-400">{t('cases.audit.loading')}</p>
-        ) : !auditData?.items.length ? (
-          <p className="text-sm text-slate-400">{t('cases.audit.empty')}</p>
-        ) : (
-          <ol className="relative border-l border-slate-200 space-y-3 ml-1">
-            {auditData.items.map((entry) => (
-              <li key={entry.id} className="pl-4 relative">
-                <span className="absolute -left-1.5 top-1 w-3 h-3 rounded-full bg-slate-300 border-2 border-white" />
-                <p className="text-xs text-slate-400">
-                  {new Date(entry.created_at).toLocaleString(i18n.language)}
-                  <span className="ml-2 font-medium text-slate-600">{entry.actor}</span>
-                </p>
-                <p className="text-sm font-medium text-slate-700">
-                  {TRANSLATED_ACTIONS.includes(entry.action) ? t(`cases.auditAction.${entry.action}`) : entry.action}
-                  {entry.from_status && entry.to_status && (
-                    <span className="ml-1 text-xs text-slate-400 font-normal">
-                      {statusLabel(entry.from_status)}
-                      {' → '}
-                      {statusLabel(entry.to_status)}
-                    </span>
-                  )}
-                </p>
-                {entry.comment && (
-                  <p className="text-xs text-slate-500 mt-0.5">{entry.comment}</p>
-                )}
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
+      {/* ADR-039 U4：核准、退役、匯出、簽核歷程都在工時表頁步驟 4 */}
+      <p className="text-xs text-slate-500" data-testid="detail-step4-hint">{t('cases.detail.step4Hint')}</p>
     </div>
   )
 }

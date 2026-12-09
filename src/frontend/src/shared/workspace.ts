@@ -19,12 +19,12 @@ interface WorkspaceState {
   setActiveWs: (id: string) => void
   /** 進入案件編輯情境：一併寫入 worksheet id 與案件 meta（ADR-021 Phase 3） */
   setActiveCase: (id: string, meta: ActiveCaseMeta) => void
-  /** 標頭「匯入 Excel」要求工作區打開「整份上傳」（ADR-038 W5 後；工作區讀到後清除） */
-  uploadRequested: boolean
-  setUploadRequested: (v: boolean) => void
   /** 工時表頁目前的步驟（ADR-039 D5）：1 輸入與審核、2 動作與距離、3 工序關係、4 核准與匯出 */
   worksheetStep: WorksheetStep
   setWorksheetStep: (s: WorksheetStep) => void
+  /** 核准被擋時要在步驟 2 標出的列（wi_row_id；ADR-039 U4） */
+  focusRowIds: string[]
+  setFocusRowIds: (ids: string[]) => void
 }
 
 export type WorksheetStep = 1 | 2 | 3 | 4
@@ -34,9 +34,10 @@ export const useWorkspace = create<WorkspaceState>((set) => ({
   activeCaseMeta: null,
   setActiveWs: (id) => set({ activeWs: id }),
   // 打開另一份工時表時從步驟 1 開始
-  setActiveCase: (id, meta) => set((s) => ({ activeWs: id, activeCaseMeta: meta, worksheetStep: s.activeWs === id ? s.worksheetStep : 1 })),
-  uploadRequested: false,
-  setUploadRequested: (v) => set({ uploadRequested: v }),
+  setActiveCase: (id, meta) => set((s) => (s.activeWs === id ? { activeWs: id, activeCaseMeta: meta }
+    : { activeWs: id, activeCaseMeta: meta, worksheetStep: 1, focusRowIds: [] })),
   worksheetStep: 1,
   setWorksheetStep: (worksheetStep) => set({ worksheetStep }),
+  focusRowIds: [],
+  setFocusRowIds: (focusRowIds) => set({ focusRowIds }),
 }))

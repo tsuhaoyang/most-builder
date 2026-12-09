@@ -59,12 +59,11 @@ test('sidebar navigation renders each migrated feature', async ({ page }) => {
   await expect(page.getByRole('button', { name: '草稿', exact: true })).toBeVisible()
 })
 
-test('header import button leads to the workspace upload (needs an open worksheet)', async ({ page }) => {
-  // ADR-038 W5 後（Howard 2026-11-24 選 A）：匯入一律在工作區進編輯區；沒有開啟中的工時表時先提示
+test('header has no import button (upload is a step-1 input on the worksheet page)', async ({ page }) => {
+  // ADR-039 U4：整份上傳是工時表頁步驟 1 的一種輸入，標頭不再有入口
   await page.goto('/')
-  await page.getByRole('button', { name: /匯入 Excel/ }).click()
-  await expect(page.getByText('請先從「工時表」清單打開一份工時表')).toBeVisible()
-  await expect(page.getByRole('heading', { name: /匯入 Excel/ })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'MOST Workbench' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /匯入 Excel/ })).toHaveCount(0)
 })
 
 // MOST 工作台（workbench-v3）的冒煙測試隨畫面移除（ADR-038 D4，W6）。

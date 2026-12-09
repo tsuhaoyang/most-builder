@@ -168,6 +168,10 @@ function install(page: Page, fake: FakeDistance) {
       fake.revision += 1
       return json(route, fake.worksheet())
     }
+    if (path === `/api/v2/worksheets/${WS}/versions`)
+      return json(route, { worksheet_id: WS, version_no: 'v1', status: fake.status, sku_id: SKU, process_version_id: 'pv-w8',
+        model_label: null, versions: [{ version_no: 'v1', status: fake.status, worksheet_id: WS, is_current: true,
+          process_version_id: 'pv-w8', model_label: null }] })
     if (path === `/api/v2/worksheets/${WS}/publish` && method === 'POST') {
       fake.publishes += 1
       const missing = fake.rows.filter(r => !r.distance_status)
@@ -243,6 +247,11 @@ test('設區域 → 同步 → 歸區 → 算距離 → 套用 → 標無距離 
 
   await rows.nth(1).getByTestId('distance-mark-na').click()
   await expect(rows.nth(1).getByTestId('distance-status')).toContainText('此動作無距離（未儲存）')
+  // 未存檔時步驟 4 不能核准（核准的是已存檔的版本）
+  await page.getByTestId('ws-step-4').click()
+  await expect(page.getByTestId('step4-save-first')).toBeVisible()
+  await expect(page.getByTestId('step4-approve')).toBeDisabled()
+  await page.getByTestId('ws-step-2').click()
   await page.getByRole('button', { name: '儲存', exact: true }).click()
   await expect(rows.nth(1).getByTestId('distance-status')).not.toContainText('未儲存')
   // 只帶改過的列的距離狀態（r1 沒帶 → 後端保留 confirmed）
@@ -251,11 +260,13 @@ test('設區域 → 同步 → 歸區 → 算距離 → 套用 → 標無距離 
   expect('distance_status' in (saved.find(r => r.id === 'r1') ?? {})).toBe(false)
   expect(fake.rows.map(r => r.distance_status)).toEqual(['confirmed', 'not_applicable'])
 
-  await page.locator('nav').first().getByRole('button', { name: /工時表/ }).first().click()
-  await page.getByText('距離測試').first().click()
-  await page.getByRole('button', { name: '核准', exact: true }).click()
+  // ADR-039 U4：核准在工時表頁步驟 4
+  await page.getByTestId('ws-step-4').click()
+  await expect(page.getByTestId('check-distance')).toHaveAttribute('data-ok', 'true')
+  await page.getByTestId('step4-approve').click()
   await expect.poll(() => fake.status).toBe('approved')
   await expect(page.getByTestId('approve-error')).toHaveCount(0)
+  await expect(page.getByTestId('case-context-bar')).toContainText('已核准')
 })
 
 test('缺距離狀態時核准被擋，並指出是哪一列', async ({ page }) => {
@@ -266,9 +277,19 @@ test('缺距離狀態時核准被擋，並指出是哪一列', async ({ page }) 
   await page.waitForLoadState('networkidle')
   await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
   await page.getByText('距離測試').click()
-  await page.getByRole('button', { name: '核准', exact: true }).click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.getByTestId('ws-step-4').click()
+  await expect(page.getByTestId('check-distance')).toHaveAttribute('data-ok', 'false')
+  await page.getByTestId('step4-approve').click()
   await expect(page.getByTestId('approve-error')).toContainText('共 1 列還沒標距離狀態：#2')
   expect(fake.status).toBe('draft')
+  // 指回步驟 2
+  await page.getByTestId('approve-error-go').click()
+  await expect(page.getByTestId('ws-step-2')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('distance-panel')).toBeVisible()
+  // 指到該列：r1 有標 manual，r2 缺 → 第 2 列被標出
+  await expect(page.locator('[data-testid="distance-row"][data-focus="true"]')).toHaveCount(1)
+  await expect(page.getByTestId('distance-row').nth(1)).toHaveAttribute('data-focus', 'true')
 })
 
 test('DSX 連不到、站別不同、同一物件綁多個區域、套用 409 列出原因', async ({ page }) => {

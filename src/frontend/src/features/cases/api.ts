@@ -102,6 +102,8 @@ export function useApproveWorksheet(worksheetId: string) {
     mutationFn: () => apiPost<unknown>(`/api/v2/worksheets/${worksheetId}/publish`),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['cases'] })
+      qc.invalidateQueries({ queryKey: ['worksheet-versions', worksheetId] })
+      qc.invalidateQueries({ queryKey: ['worksheet', worksheetId] })
       qc.invalidateQueries({ queryKey: ['audit-log', 'process_version'] })
     },
   })
@@ -113,7 +115,44 @@ export function useRetireWorksheet(worksheetId: string) {
     mutationFn: () => apiPost<unknown>(`/api/v2/worksheets/${worksheetId}/retire`),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['cases'] })
+      qc.invalidateQueries({ queryKey: ['worksheet-versions', worksheetId] })
+      qc.invalidateQueries({ queryKey: ['worksheet', worksheetId] })
       qc.invalidateQueries({ queryKey: ['audit-log', 'process_version'] })
     },
   })
+}
+
+// ─── 一份工時表的版本資訊（ADR-039 U4：步驟 4 用）──────────────────────────────
+
+export interface WorksheetVersionSibling {
+  version_no: string
+  status: string
+  worksheet_id: string | null
+  is_current: boolean
+  process_version_id?: string
+  model_label?: string | null
+}
+export interface WorksheetVersions {
+  worksheet_id: string
+  version_no: string
+  status: string
+  sku_id: string
+  process_version_id?: string
+  model_label?: string | null
+  versions: WorksheetVersionSibling[]
+}
+
+export const useWorksheetVersions = (worksheetId: string) =>
+  useQuery({
+    queryKey: ['worksheet-versions', worksheetId],
+    queryFn: () => apiGet<WorksheetVersions>(`/api/v2/worksheets/${worksheetId}/versions`),
+    enabled: !!worksheetId,
+  })
+
+/** 這一版是不是它的線別（SKU＋線別）的最新版：狀態流轉只能在最新版上（守則 §1）。後端以 coalesce(model_label, '') 聚合。 */
+export function isLatestOfLine(v: WorksheetVersions | undefined): boolean {
+  if (!v || !Array.isArray(v.versions)) return false
+  const line = v.model_label ?? ''
+  const same = v.versions.filter((x) => (x.model_label ?? '') === line)
+  return same.length > 0 && same[same.length - 1].is_current
 }

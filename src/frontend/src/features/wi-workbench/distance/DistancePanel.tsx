@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../../shared/api/client'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { useWiStore } from '../store'
+import { useWorkspace } from '../../../shared/workspace'
 import { useRowNarr } from '../useRowNarr'
 import {
   useCategories, useDistanceMutations, useDistanceSettings, useDsxObjects, useSuggestions, useWorksheetObjects,
@@ -40,7 +41,9 @@ export function DistancePanel({ worksheetId, editable, admin, checkRequired }: {
   const { t } = useTranslation()
   const unmarked = useWiStore(st => st.rows.filter(r => !r.distanceStatus).length)
   // 核准要做距離檢查的工時表預設展開；其餘（舊工時表）收起，需要時再打開
-  const [open, setOpen] = useState(checkRequired)
+  // 核准被擋時從步驟 4 帶過來的列：展開面板
+  const focusCount = useWorkspace((s) => s.focusRowIds.length)
+  const [open, setOpen] = useState(checkRequired || focusCount > 0)
   // 工時表資料晚到，或寫入後才開啟檢查：轉成 true 時自動展開一次
   useEffect(() => { if (checkRequired) setOpen(true) }, [checkRequired])
   const objects = useWorksheetObjects(worksheetId)
@@ -268,6 +271,10 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
   const rows = useWiStore(s => s.rows)
   const updateRows = useWiStore(s => s.updateRows)
   const rowNarr = useRowNarr()
+  // 步驟 4 核准被 DISTANCE_STATUS_MISSING 擋下時帶過來的列：標出並捲到第一列
+  const focus = useWorkspace((st) => st.focusRowIds)
+  const focusRef = useRef<HTMLTableRowElement | null>(null)
+  useEffect(() => { if (focus.length) focusRef.current?.scrollIntoView({ block: 'center' }) }, [focus])
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [msg, setMsg] = useState<Msg>(null)
   const [flags, setFlags] = useState<Record<string, string>>({})
@@ -354,7 +361,9 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
             const sm = byRow.get(r.id)
             const ok = applicable(r.id)
             return (
-              <tr key={r.id} className={`border-t ${flags[r.id] ? 'bg-red-50' : ''}`} data-testid="distance-row" data-flag={flags[r.id]}>
+              <tr key={r.id} ref={focus.includes(r.id) ? focusRef : undefined}
+                className={`border-t ${flags[r.id] ? 'bg-red-50' : focus.includes(r.id) ? 'bg-amber-50 ring-2 ring-amber-400' : ''}`}
+                data-testid="distance-row" data-flag={flags[r.id]} data-focus={focus.includes(r.id) || undefined}>
                 <td>
                   {editable && ok && r.distanceStatus !== 'not_applicable' && (
                     <input type="checkbox" checked={picked.has(r.id)} data-testid="distance-pick"

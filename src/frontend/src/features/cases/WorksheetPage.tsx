@@ -13,6 +13,7 @@ import { useDrafts } from '../wi-workbench/drafts/api'
 import { WiWorkbench } from '../wi-workbench/WiWorkbench'
 import { LevelSystem } from '../level-system/LevelSystem'
 import { StatusBadge } from './status'
+import { Step4Panel } from './Step4Panel'
 
 const STEPS: WorksheetStep[] = [1, 2, 3, 4]
 
@@ -108,14 +109,7 @@ export function WorksheetPage() {
       {/* 步驟 1、2：WiWorkbench 一直掛著 */}
       <WiWorkbench step={step} />
       {step === 3 && <LevelSystem />}
-      {step === 4 && (
-        <div className="bg-white rounded-xl border p-6 text-sm text-slate-600 space-y-2" data-testid="ws-step-4-panel">
-          <p>{t('cases.page.step4Hint')}</p>
-          <button type="button" onClick={goList} className="px-3 py-1.5 border rounded hover:bg-slate-50">
-            {t('cases.page.step4Go')}
-          </button>
-        </div>
-      )}
+      {step === 4 && <Step4Panel worksheetId={ws} />}
 
       {step < 4 && (
         <div className="flex justify-end">

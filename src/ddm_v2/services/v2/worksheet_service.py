@@ -489,14 +489,19 @@ async def _version_info(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[
         raise WorksheetNotFound(str(worksheet_id))
     pv = await session.get(ProcessVersion, ws.process_version_id)
     # 同 SKU 的所有版本 + 各自的 worksheet id
-    pvs = (await session.execute(select(ProcessVersion).where(ProcessVersion.sku_id == pv.sku_id).order_by(ProcessVersion.created_at))).scalars().all()
+    # id 當次要排序：同一時間建立的版本順序也固定（前端以最後一筆判斷是否該線別最新版）
+    pvs = (await session.execute(select(ProcessVersion).where(ProcessVersion.sku_id == pv.sku_id)
+                                 .order_by(ProcessVersion.created_at, ProcessVersion.id))).scalars().all()
     siblings = []
     for v in pvs:
         w = (await session.execute(select(MostWorksheet).where(MostWorksheet.process_version_id == v.id))).scalar_one_or_none()
+        # ADR-039 U4（加法）：工時表頁步驟 4 要知道這一版的 process_version（簽核歷程）與線別（判斷是否該線別最新版）
         siblings.append({"version_no": v.version_no, "status": v.status,
-                         "worksheet_id": str(w.id) if w else None, "is_current": v.id == pv.id})
+                         "worksheet_id": str(w.id) if w else None, "is_current": v.id == pv.id,
+                         "process_version_id": str(v.id), "model_label": w.model_label if w else None})
     return {"worksheet_id": str(worksheet_id), "version_no": pv.version_no, "status": pv.status,
-            "sku_id": str(pv.sku_id), "versions": siblings}
+            "sku_id": str(pv.sku_id), "versions": siblings,
+            "process_version_id": str(pv.id), "model_label": ws.model_label}
 
 
 MAX_MISSING_ROWS_REPORTED = 200

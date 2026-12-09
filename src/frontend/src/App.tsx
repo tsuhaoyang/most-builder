@@ -57,11 +57,7 @@ export default function App() {
       activeTab={tab}
       onTabChange={setTab}
       me={me}
-      canEdit={canEdit(me)}
-      // ADR-038 W5 後（Howard 2026-11-24 選 A）：匯入一律在工作區進編輯區；舊的「範本採用後直接寫入」不再有入口。
-      // 沒有開啟中的工時表時，工作區頁顯示「請先從分析案件開啟工時表」，且不留下「要上傳」的旗標
-      // （否則之後開任一份工時表都會自動跳到上傳）。
-      onImportClick={() => { if (activeWs) useWorkspace.getState().setUploadRequested(true); setTab('wi') }}
+      // ADR-039 U4：標頭的「匯入 Excel」移除，整份上傳是工時表頁步驟 1 的一種輸入
     >
       {/* key={tab} remounts the boundary on tab switch → error state auto-clears.
           reset 目標與當前 tab 相同時 setTab 是 no-op → 改 full reload（review #4）。
