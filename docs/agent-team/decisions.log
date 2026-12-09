@@ -54,3 +54,4 @@
 2026-12-04	ci	.pip-audit-ignore, docs/BACKLOG.md	PYSEC-2026-1845（pytest，dev lock）豁免到期：複查後延到 2027-01-31，加提早失效條件；升 pytest 9 排 BL-ENG-24	fix/pip-audit-review-pytest
 2026-12-05	spatial-distance	scripts/dsx_dummy_server.py, tests/unit/test_dsx_dummy_server.py, .env.example, docs/domains/spatial-distance.md, domains.yaml	DSX 開不起來：開發與流程整理改用假 DSX 服務（只指 base URL，正式程式不改）；整體驗收改回真 DSX	feat/dsx-dummy
 2026-12-08	wi-workbench	ADR-039, ADR-021, ADR-038, DOC_REGISTRY.md, decisions/README.md, domains.yaml	ADR-039 accepted：畫面以一份工時表為主軸，輸入／距離／Level／核准／匯出收進同一頁步驟分頁，取代 ADR-021 的側欄與案件情境畫面（ADR-038 規則不變）	docs/adr-039-flow
+2026-12-09	wi-workbench	ADR-039 §5, Sidebar.tsx, CasesPage.tsx, CaseContextBar.tsx, App.tsx, i18n, e2e	U1：側欄依 D2（Level 移出、分析案件改名工時表）、清單顯示 SKU＋線別＋產品與產品篩選；Level 暫由工時表頁頂部切換；待辦欄與只看我的延到 U5	feat/u1-sidebar-worksheets

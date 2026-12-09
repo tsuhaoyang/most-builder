@@ -305,7 +305,8 @@ async function gotoAndWait(page: Page) {
 
 // ─── Helper: click a nav button and wait for new content ─────────────────────
 async function clickNavAndWait(page: Page, name: RegExp | string) {
-  await page.getByRole('button', { name }).first().click()
+  // 只在側欄裡找：工時表頁本身也有「編輯工時表」等按鈕
+  await page.locator('nav').first().getByRole('button', { name }).first().click()
   // 等待 StrictMode remount 完成，以及新 tab 組件的初始 API 呼叫
   await page.waitForLoadState('networkidle')
 }
@@ -362,13 +363,13 @@ test.describe('§A-01 Sidebar 結構 (UX spec §1.1–1.2)', () => {
     await expect(sidebar).toHaveCSS('background-color', 'rgb(48, 65, 86)')
   })
 
-  test('A-01-3: admin 展開時看到 6 個導覽項目（ADR-021，ADR-038 W6 移除兩項；順序固定）', async ({ page }) => {
+  test('A-01-3: admin 展開時看到 5 個導覽項目（ADR-039 D2；順序固定）', async ({ page }) => {
     await gotoAndWait(page)
-    // ADR-021 目標 IA：儀表板 / Level System / 分析案件 / 主數據管理(analyst+) / 使用者管理(admin) / MOST 字典(admin)
+    // ADR-039 D2：首頁 / 工時表 / 主數據管理(analyst+) / 使用者管理(admin) / MOST 字典(admin)；Level 不在側欄
     // ADR-024：「字典管理」更名為「主數據管理」（「字典」在 v2 只指 MOST 規則值）
     // ADR-038 D4（W6）：MOST 工作台與 WI 專案建立移除
     const nav = page.locator('nav').first()
-    const labels = ['儀表板', 'Level System', '分析案件', '主數據管理', '使用者管理', 'MOST 字典']
+    const labels = ['首頁', '工時表', '主數據管理', '使用者管理', 'MOST 字典']
     for (const label of labels) {
       await expect(nav.getByRole('button', { name: new RegExp(label) })).toBeVisible()
     }
@@ -377,7 +378,7 @@ test.describe('§A-01 Sidebar 結構 (UX spec §1.1–1.2)', () => {
     // 順序固定（ADR-021）
     const texts = await nav.getByRole('button').allInnerTexts()
     expect(texts.map(t => t.replace(/\s+/g, ' ').trim())).toEqual([
-      '表 儀表板', 'L Level System', '案 分析案件', '主 主數據管理', '人 使用者管理', '字 MOST 字典',
+      '首 首頁', '工 工時表', '主 主數據管理', '人 使用者管理', '字 MOST 字典',
     ])
   })
 
@@ -484,7 +485,7 @@ test.describe('§A-04 儀表板 (ADR-021)', () => {
   test('A-04-1: 預設 tab 為儀表板，三張卡齊備', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_2)
     await gotoAndWait(page)
-    await expect(page.getByRole('heading', { name: '儀表板' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '首頁' })).toBeVisible()
     // 卡 1：MOST 字典總覽（mock: MINIMOST_FACTORY_V2 published+active → 啟用中徽章）
     await expect(page.getByText('MOST 字典總覽')).toBeVisible()
     await expect(page.getByText('MINIMOST_FACTORY_V2')).toBeVisible()
@@ -514,7 +515,7 @@ test.describe('§C-01 動作清單 12 欄表格結構 (checklist C-01)', () => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
     // ADR-021：wi tab 已無側欄入口，經「分析案件 → 編輯工時表」到達 — 驗證功能未回歸
-    await clickNavAndWait(page, /分析案件/)
+    await clickNavAndWait(page, /工時表/)
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
     await page.waitForLoadState('networkidle')
@@ -539,7 +540,7 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
   test('H-DSX-1: a3 modal 查詢建議距離 → integration_disabled 顯示對應訊息，且 request 不帶 wi_row_id', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
+    await clickNavAndWait(page, /工時表/)
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
     await page.waitForLoadState('networkidle')
@@ -585,7 +586,7 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
     // 可以同時帶著 DSX 建議值；同時驗新增的 horizontal_cm／vertical_cm 分量有顯示。
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
+    await clickNavAndWait(page, /工時表/)
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
     await page.waitForLoadState('networkidle')
@@ -667,7 +668,7 @@ async function gotoWorksheet(page: Page, dsxUiUrl: string | null, identity = ADM
     body: JSON.stringify({ url: dsxUiUrl }),
   }))
   await gotoAndWait(page)
-  await clickNavAndWait(page, /分析案件/)
+  await clickNavAndWait(page, /工時表/)
   await page.getByText('組裝站作業').click()
   // 「編輯工時表」只依 isLatest 停用，不看 canEdit（見 CasesPage.tsx 的
   // 「歷史版唯讀」註解）——viewer 也能點進來，只是進去後是唯讀模式。
@@ -743,7 +744,7 @@ test.describe('§G-01 分析案件清單 (checklist G-01)', () => {
   test.beforeEach(async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_2)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
+    await clickNavAndWait(page, /工時表/)
   })
 
   test('G-01-1: 狀態篩選 Tab 存在（全部/草稿/已核准/已退役）', async ({ page }) => {
@@ -793,7 +794,7 @@ test.describe('§G-01b 案件清單版本折疊 (P1-C)', () => {
   test.beforeEach(async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_MULTIVERSION)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
+    await clickNavAndWait(page, /工時表/)
   })
 
   test('G-01b-1: 三版的 SKU 只出現一列案件，帶「3 版」徽章與代表版（最新 v3）', async ({ page }) => {
@@ -801,7 +802,7 @@ test.describe('§G-01b 案件清單版本折疊 (P1-C)', () => {
     await expect(page.getByText('3 版')).toBeVisible()
     await expect(page.getByText('最新 v3')).toBeVisible()
     // footer 計數語意＝案件數
-    await expect(page.getByText('共 1 件案件')).toBeVisible()
+    await expect(page.getByText('共 1 份工時表（一個 SKU＋線別一份）')).toBeVisible()
     // 未展開時不顯示版本列
     await expect(page.getByTestId('case-versions')).toHaveCount(0)
   })
@@ -865,7 +866,7 @@ test.describe('§G-02 動作按鈕角色 gating (checklist G-01)', () => {
   test('G-02-1: approver + draft → 顯示「核准」按鈕', async ({ page }) => {
     await setupRoutes(page, APPROVER_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
+    await clickNavAndWait(page, /工時表/)
     // Click the draft case
     await page.getByText('組裝站作業').click()
     // canApprove = (status==='draft') && canPublish (level>=2) → true
@@ -892,7 +893,7 @@ test.describe('§G-02 動作按鈕角色 gating (checklist G-01)', () => {
     }
     await setupRoutes(page, VIEWER_ME, approvedCases)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
+    await clickNavAndWait(page, /工時表/)
     await page.getByText('壓合站作業').click()
     // canRetire = (status==='approved') && isAdmin (level>=3) → false for viewer
     // exact:true avoids matching '已退役' status-filter tab (which IS visible and contains '退役')
@@ -948,7 +949,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
   test('G-03-1: 編輯工時表 → 案件情境列（返回鈕/案件名/產品鏈/狀態 badge）→ 返回分析案件', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
+    await clickNavAndWait(page, /工時表/)
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
     await page.waitForLoadState('networkidle')
@@ -956,7 +957,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     // 案件情境列（CaseContextBar）：返回鈕 + 案件名 + 產品/SKU/版本 + 狀態 badge
     const bar = page.getByTestId('case-context-bar')
     await expect(bar).toBeVisible()
-    await expect(bar.getByRole('button', { name: '← 返回分析案件' })).toBeVisible()
+    await expect(bar.getByRole('button', { name: '← 返回工時表清單' })).toBeVisible()
     await expect(bar.getByText('組裝站作業')).toBeVisible()
     await expect(bar.getByText('Product X / SKU 001 · 版本 v1')).toBeVisible()
     await expect(bar.getByText('草稿')).toBeVisible()
@@ -965,7 +966,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
 
     // 返回動線：情境列返回鈕 → 分析案件清單
-    await bar.getByRole('button', { name: '← 返回分析案件' }).click()
+    await bar.getByRole('button', { name: '← 返回工時表清單' }).click()
     await page.waitForLoadState('networkidle')
     await expect(page.getByRole('button', { name: '全部', exact: true })).toBeVisible()
   })
@@ -973,10 +974,10 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
   test('G-03-2: 新建案件 modal（選產品→SKU→line 名稱）→ 建立後直接進入編輯情境', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
+    await clickNavAndWait(page, /工時表/)
 
     // 清單上方「＋ 新建案件」按鈕（analyst+）
-    await page.getByRole('button', { name: '＋ 新建案件' }).click()
+    await page.getByRole('button', { name: '＋ 新增工時表' }).click()
     const dialog = page.getByRole('dialog')
     await expect(dialog.getByText('新建案件')).toBeVisible()
 
@@ -1007,8 +1008,8 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
   test('G-03-2b: 同 SKU ＋同 model_label（命中既有案件）→ 繼續編輯草稿／建立新版本（守則 §6）', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT, MOCK_SKU_WORKSHEETS)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
-    await page.getByRole('button', { name: '＋ 新建案件' }).click()
+    await clickNavAndWait(page, /工時表/)
+    await page.getByRole('button', { name: '＋ 新增工時表' }).click()
 
     const dialog = page.getByRole('dialog')
     await dialog.locator('select').first().selectOption('p1')
@@ -1040,8 +1041,8 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
   test('G-03-2c: 同 SKU 但 model_label 不同 → 資訊性提示＋主按鈕維持「建立新案件」（review #2）', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT, MOCK_SKU_WORKSHEETS)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
-    await page.getByRole('button', { name: '＋ 新建案件' }).click()
+    await clickNavAndWait(page, /工時表/)
+    await page.getByRole('button', { name: '＋ 新增工時表' }).click()
 
     const dialog = page.getByRole('dialog')
     await dialog.locator('select').first().selectOption('p1')
@@ -1065,18 +1066,51 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
   test('G-03-3: viewer 不顯示「新建案件」按鈕（RBAC gating）', async ({ page }) => {
     await setupRoutes(page, VIEWER_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /分析案件/)
-    await expect(page.getByRole('button', { name: '＋ 新建案件' })).not.toBeVisible()
+    await clickNavAndWait(page, /工時表/)
+    await expect(page.getByRole('button', { name: '＋ 新增工時表' })).not.toBeVisible()
   })
 
-  test('G-03-6: Level System 無 activeWs → 空狀態提示＋跳轉鈕', async ({ page }) => {
+  test('G-03-6: Level 不在側欄，從工時表頁頂部切換進入，可切回工時表（ADR-039 U1）', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
-    await clickNavAndWait(page, /Level System/)
-    await expect(page.getByText('請先從分析案件開啟工時表')).toBeVisible()
-    await page.getByRole('button', { name: '前往分析案件' }).click()
-    await page.waitForLoadState('networkidle')
-    await expect(page.getByRole('button', { name: '全部', exact: true })).toBeVisible()
+    await expect(page.locator('nav').first().getByRole('button', { name: /Level/ })).toHaveCount(0)
+    await clickNavAndWait(page, /工時表/)
+    await page.getByTestId('case-row').first().click()
+    await page.getByRole('button', { name: '編輯工時表' }).click()
+    await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
+    await page.getByTestId('context-step-level').click()
+    await expect(page.getByTestId('context-step-level')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('thead').getByText('Base TMU')).toHaveCount(0)  // 編輯器已換成 Level 頁
+    await expect(page.getByTestId('case-context-bar')).toBeVisible()
+    await page.getByTestId('context-step-wi').click()
+    await expect(page.getByTestId('context-step-wi')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
+  })
+
+  test('G-03-7: 清單一列一個 SKU＋線別；線別空白顯示「預設線別」（ADR-039 D3）', async ({ page }) => {
+    await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
+    await gotoAndWait(page)
+    await clickNavAndWait(page, /工時表/)
+    const row = page.getByTestId('case-row').first()
+    await expect(row.getByTestId('case-row-sku')).toHaveText('組裝站作業')
+    await expect(row.getByTestId('case-row-line')).toHaveText('線別：預設線別')
+    await expect(row).toContainText('Product X')
+  })
+
+  test('G-03-8: 產品篩選；切狀態分頁後篩選值失效時視同全部產品', async ({ page }) => {
+    const two = { total: 2, items: [
+      MOCK_CASES_DRAFT.items[0],
+      { ...MOCK_CASES_DRAFT.items[0], worksheet_id: 'ws-002', process_version_id: 'pv-002', product_id: 'p2',
+        product_name: 'Product Y', sku_name: 'SKU 002', process_name: '測試站作業', model_label: 'L2',
+        versions: [{ ...MOCK_CASES_DRAFT.items[0].versions[0], worksheet_id: 'ws-002', process_version_id: 'pv-002' }] },
+    ] }
+    await setupRoutes(page, ADMIN_ME, two)
+    await gotoAndWait(page)
+    await clickNavAndWait(page, /工時表/)
+    await expect(page.getByTestId('case-row')).toHaveCount(2)
+    await page.getByTestId('case-product-filter').selectOption({ label: 'Product Y' })
+    await expect(page.getByTestId('case-row')).toHaveCount(1)
+    await expect(page.getByTestId('case-row').first().getByTestId('case-row-line')).toHaveText('線別：L2')
   })
 })
 

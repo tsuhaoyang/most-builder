@@ -64,7 +64,7 @@ function installRoutes(page: Page, defaultRuleSet: Drs) {
 async function enterWorksheetContext(page: Page) {
   await page.goto('/')
   await page.waitForLoadState('networkidle')
-  await page.getByRole('button', { name: /分析案件/ }).click()
+  await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
   await page.waitForLoadState('networkidle')
   await page.getByText('組裝站作業').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()

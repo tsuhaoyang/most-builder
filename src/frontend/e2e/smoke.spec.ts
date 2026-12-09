@@ -10,7 +10,7 @@ test('app loads, identity + dashboard cards (ADR-021 default tab)', async ({ pag
   await expect(page.getByText(/IEC141289/)).toBeVisible()               // 身分（/api/v2/me）
   // ADR-038 D4（W6）：側欄不再有 MOST 工作台
   await expect(page.getByRole('button', { name: /MOST 工作台/ })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: /分析案件/ })).toBeVisible()
+  await expect(page.locator('nav').first().getByRole('button', { name: /工時表/ })).toBeVisible()
   // 預設 tab = 儀表板：三張卡（資料來自真實 DB 種子）
   await expect(page.getByText('MOST 字典總覽')).toBeVisible()
   await expect(page.getByText('案件狀態統計')).toBeVisible()
@@ -53,7 +53,7 @@ test('sidebar navigation renders each migrated feature', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '主數據管理' })).toBeVisible()
 
   // 分析案件 tab — smoke check (G-01)
-  await page.getByRole('button', { name: /分析案件/ }).click()
+  await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
   // Case list renders filter tabs（exact:true 避免匹配到案件列 button 內含「草稿」badge）
   await expect(page.getByRole('button', { name: '全部', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '草稿', exact: true })).toBeVisible()
@@ -63,7 +63,7 @@ test('header import button leads to the workspace upload (needs an open workshee
   // ADR-038 W5 後（Howard 2026-11-24 選 A）：匯入一律在工作區進編輯區；沒有開啟中的工時表時先提示
   await page.goto('/')
   await page.getByRole('button', { name: /匯入 Excel/ }).click()
-  await expect(page.getByText('請先從分析案件開啟工時表')).toBeVisible()
+  await expect(page.getByText('請先從「工時表」清單打開一份工時表')).toBeVisible()
   await expect(page.getByRole('heading', { name: /匯入 Excel/ })).toHaveCount(0)
 })
 

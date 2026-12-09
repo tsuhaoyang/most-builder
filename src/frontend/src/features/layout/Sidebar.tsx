@@ -4,13 +4,13 @@ import type { Me } from '../../shared/auth/useMe'
 import { canEdit, isAdmin } from '../../shared/auth/useMe'
 import type { NavItem } from './sidebar.types'
 
-// ─── Nav item definitions (ADR-021 target IA §側欄, fixed order: 7 + 2 admin) ─
+// ─── Nav item definitions（ADR-039 D2：首頁、工時表、主數據管理、使用者管理、MOST 字典）─
+// Level 不在側欄：它是一份工時表的步驟（ADR-039 D5；U3／U4 前由工時表頁頂部的切換進入）。
 // label/shortLabel 是 i18n key（`nav.*`／`navShort.*`），不是字面值——
 // NavButton 用 t() 解析（ADR-032 Phase A：側欄導航是本輪明列的高頻外殼字串）。
 
 const PRIMARY_NAV: NavItem[] = [
   { id: 'dashboard',    labelKey: 'nav.dashboard',    shortLabelKey: 'navShort.dashboard' },
-  { id: 'level',        labelKey: 'nav.level',        shortLabelKey: 'navShort.level' },
   { id: 'case',         labelKey: 'nav.case',         shortLabelKey: 'navShort.case' },
   { id: 'dictionaries', labelKey: 'nav.dictionaries', shortLabelKey: 'navShort.dictionaries', minRole: 'analyst' },
   { id: 'users',        labelKey: 'nav.users',        shortLabelKey: 'navShort.users', minRole: 'admin' },

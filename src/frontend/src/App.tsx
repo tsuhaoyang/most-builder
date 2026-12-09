@@ -41,13 +41,14 @@ export default function App() {
       case 'wi':
         return activeWs ? (
           <>
-            <CaseContextBar />
+            <CaseContextBar current="wi" />
             <WiWorkbench />
           </>
         ) : (
           <WorksheetRequiredNotice />
         )
-      case 'level':   return <LevelSystem />
+      // ADR-039 U1：Level 不在側欄，只從工時表頁頂部切過來（沒開工時表時 LevelSystem 自己提示）
+      case 'level':   return activeWs ? (<><CaseContextBar current="level" /><LevelSystem /></>) : <LevelSystem />
       case 'ruleset': return <DictionaryPage />
       case 'case':    return <CasesPage />
       case 'users':        return <UsersPanel />
