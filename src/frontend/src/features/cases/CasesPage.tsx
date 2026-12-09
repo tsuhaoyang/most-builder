@@ -1,6 +1,6 @@
 // Cases page — G-01 案件清單 + G-02 詳情面板 (L-04 SOP tab 取代)
 // ADR-021：匯出動作（wi-preview / excel / lb-csv / report.xlsx）併入案件詳情操作區
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { useMe, canPublish, canEdit, isAdmin } from '../../shared/auth/useMe'
 import { useWorkspace, type ActiveCaseMeta } from '../../shared/workspace'
@@ -87,17 +87,16 @@ function CaseItem({
       <div className="flex items-stretch">
         <button onClick={onSelect} className="flex-1 min-w-0 text-left px-3 py-2.5 hover:bg-slate-100/60 transition-colors">
           <div className="flex items-start justify-between gap-2">
-            <span className="font-medium text-sm text-slate-800 leading-tight truncate flex-1">
+            {/* ADR-039 D3：一列＝一個 SKU＋線別；線別空白＝預設線別。process_name 後端就是 SKU 名稱（cases_service） */}
+            <span className="font-medium text-sm text-slate-800 leading-tight truncate flex-1" data-testid="case-row-sku">
               {item.process_name}
-              {item.model_label && (
-                <span className="ml-1 font-normal text-slate-500">· {item.model_label}</span>
-              )}
             </span>
             <StatusBadge status={item.status} />
           </div>
-          <div className="mt-0.5 text-xs text-slate-500 truncate">
-            {item.product_name} / {item.sku_name}
+          <div className="mt-0.5 text-xs text-slate-600 truncate" data-testid="case-row-line">
+            {t('cases.item.line', { line: item.model_label || t('cases.item.defaultLine') })}
           </div>
+          <div className="mt-0.5 text-xs text-slate-500 truncate">{item.product_name}</div>
           <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
             <span>{t('cases.item.latestVersion', { version: item.version_no })}</span>
             {item.total_tmu != null && (
@@ -467,11 +466,22 @@ export function CasesPage() {
   const [viewVersionId, setViewVersionId] = useState<string | null>(null)
   const [expandedIds, setExpandedIds] = useState<string[]>([])
   const [showNewCase, setShowNewCase] = useState(false)
+  const [productFilter, setProductFilter] = useState('')
   const activeWs = useWorkspace((s) => s.activeWs)
   const setActiveCase = useWorkspace((s) => s.setActiveCase)
   const selectedActiveWs = useRef<string | null>(null)
 
   const { data, isLoading, error } = useCases({ status: statusFilter })
+
+  const products = useMemo(() => {
+    const seen = new Map<string, string>()
+    for (const i of data?.items ?? []) seen.set(i.product_id, i.product_name)
+    return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]))
+  }, [data])
+  // 切換狀態分頁後產品可能不在清單裡：視同「全部產品」，不讓清單卡在空白。
+  // 只篩已載入的資料（API 預設上限 100 筆，畫面沒有分頁）。
+  const activeProduct = products.some(([id]) => id === productFilter) ? productFilter : ''
+  const items = (data?.items ?? []).filter((i) => !activeProduct || i.product_id === activeProduct)
 
   const selectedItem = data?.items.find((i) => i.worksheet_id === selectedId) ?? null
   // 目前檢視版本：展開列指定者，否則代表版
@@ -561,6 +571,19 @@ export function CasesPage() {
           ))}
         </div>
 
+        {/* 產品篩選（ADR-039 D3；在已載入的清單上篩，不改 API） */}
+        {products.length > 1 && (
+          <div className="border-b px-3 py-1.5 bg-slate-50 flex items-center gap-2 text-xs">
+            <label htmlFor="case-product-filter" className="text-slate-500">{t('cases.list.productFilter')}</label>
+            <select id="case-product-filter" data-testid="case-product-filter" value={activeProduct}
+              onChange={(e) => { setProductFilter(e.target.value); setSelectedId(null); setViewVersionId(null) }}
+              className="flex-1 border rounded px-1 py-0.5">
+              <option value="">{t('cases.list.allProducts')}</option>
+              {products.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </div>
+        )}
+
         {/* List content */}
         <div className="flex-1 overflow-y-auto">
           {isLoading && (
@@ -569,10 +592,10 @@ export function CasesPage() {
           {error && (
             <p className="p-4 text-sm text-red-600">{t('cases.list.loadFailed', { message: (error as Error).message })}</p>
           )}
-          {!isLoading && !error && data?.items.length === 0 && (
+          {!isLoading && !error && items.length === 0 && (
             <p className="p-4 text-sm text-slate-400">{t('cases.list.empty')}</p>
           )}
-          {data?.items.map((item) => (
+          {items.map((item) => (
             <CaseItem
               key={item.worksheet_id}
               item={item}

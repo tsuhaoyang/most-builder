@@ -70,7 +70,7 @@ test('capture Level System LB tags UI', async ({ page, request }) => {
   // 等 Level System 標題出現（非空狀態）再截；截圖是設計產物，不作硬性斷言 gate
   await page.getByText('Level System').first().waitFor({ timeout: 5000 }).catch(() => {})
   await page.screenshot({ path: shot(), fullPage: true })
-  const emptyNotice = await page.getByText('請先從分析案件開啟工時表').count().catch(() => 0)
+  const emptyNotice = await page.getByText('請先從「工時表」清單打開一份工時表').count().catch(() => 0)
   if (emptyNotice > 0) console.warn('[wp12-screenshot] rendered empty-state; check activeWs/rows timing')
   expect(true).toBe(true)
 })
