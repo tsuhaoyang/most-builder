@@ -82,6 +82,15 @@ Howard 2026-12-05 指出畫面流程看不懂。實讀程式後確認的問題�
 - 完成標示：步驟 1＝工時表有列，且編輯區沒有待確認或已確認未寫入的草稿；步驟 2＝有列，且工時表不需距離檢查或全部列已標距離；步驟 3 不標（Level 完整性由核准檢查把關）；步驟 4＝已核准。標示以畫面上的列為準（含未存檔），只是提示，不是核准依據；U4 的檢查清單以後端為準。
 - 狀態列的待辦（編輯區未寫入列數；需距離檢查時的未標距離列數）可點，跳到對應步驟。`CaseContextBar` 已刪除，狀態列併入 `WorksheetPage.tsx`。
 
+**追記（2026-12-09，U4，依審查建議，Howard 授權）**
+
+- U4 實作完成（分支 `feat/u4-step4-approve`）：步驟 4（`src/frontend/src/features/cases/Step4Panel.tsx`）有核准前檢查、核准／退役、匯出（`ExportActions`）、簽核歷程（`AuditTimeline`）。
+- 核准前檢查：工時表列數、未存檔、編輯區未寫入、距離狀態；Level 只在核准時由後端檢查。檢查只是提醒，每項可點跳到對應步驟。
+- 核准／退役只在該線別最新版出現；有未存檔修改時核准停用並提示先存檔。這條「最新版」限制目前只在前端判斷，後端未擋（BL-ENG-25）。
+- 核准被 `DISTANCE_STATUS_MISSING` 擋下時，列出 `#列號`，按「前往步驟 2」會在距離面板標出並捲到該列。`LEVEL_VALIDATION_FAILED`／`LEVEL_VALIDATION_REQUIRED`／`LEVEL_POLICY_MISMATCH` 指回步驟 3。
+- 清單詳情只留版本資訊與「編輯工時表」；標頭「匯入 Excel」移除。
+- 後端 `GET /worksheets/{id}/versions` 加法加欄 `process_version_id`、`model_label`（本版與各版）；版本排序加 `id` 當次要鍵（ADR-011）。
+
 ### D6 DSX
 
 DSX 目前開不起來：開發與流程整理用假 DSX（`scripts/dsx_dummy_server.py`，PR #39）。整體驗收改回真 DSX。本 ADR 不改距離規則。
@@ -120,6 +129,11 @@ DSX 目前開不起來：開發與流程整理用假 DSX（`scripts/dsx_dummy_se
 - U3 實作完成（分支 `feat/u3-step-tabs`）：`src/frontend/src/features/cases/WorksheetPage.tsx` 有固定狀態列（線別、產品／SKU／版本、狀態、未存檔標示、待辦）、四個步驟分頁與每頁「下一步」。
 - 驗收中的「未存檔切換提示」改為「切換步驟不遺失未存檔修改，離開工時表頁才確認」（見 D5 追記）。
 - 過渡：步驟 2 的距離仍是工時表上方的「區域與距離」面板（標準工作站、物件歸區、逐列建議與標示），尚未併成工時表內的欄。步驟 4 暫為指回清單的提示，核准、匯出、歷程在 U4 搬入。`ddm:switch-tab 'level'` 改導到工時表頁步驟 3；U1 追記的「頂部工時表／工序關係切換」過渡由步驟分頁取代。
+
+**追記（2026-12-09，U4，依審查建議，Howard 授權）**
+
+- U4 實作完成：Level 在步驟 3，核准、匯出、歷程在步驟 4，清單詳情操作與標頭匯入已移除，內容見 D5 U4 追記。驗收項（核准被 `DISTANCE_STATUS_MISSING` 擋下時檢查清單指到該列並可跳過去）對應步驟 4 的錯誤列出與「前往步驟 2」。
+- 已知缺口：「只能在最新版核准／退役」只有前端判斷（U4 前的清單詳情也一樣，不是新缺口），後端 `publish_worksheet` 只檢查 `status=draft`。列為 BL-ENG-25，12 月底整體驗收前處理。
 
 ## 6. Howard 確認（2026-12-08，全部同意）
 
