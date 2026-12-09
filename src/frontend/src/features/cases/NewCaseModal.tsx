@@ -1,100 +1,126 @@
-// 新建案件 modal（ADR-021 Phase 3；P1-C 語意修正，守則 §6/§7-2）。
+// 新增工時表（ADR-039 D4）：選產品 → SKU → 線別，沒有的就地新增；依「這個 SKU＋線別」已有的版本決定動作。
 //
-// 修正重點：
-// 1. **不自動預選第一個產品/SKU** —— 舊行為會讓每次「新建案件」默默在同一個 SKU 上 +1 版
-//    （demo SKU 版本爆量的成因之一）。產品/SKU 預設空、必選。
-// 2. 引導以 **P1-A 聚合鍵 `(sku_id, model_label)` 精確比對**（review #2）：
-//    - 同 SKU ＋同 model_label ⇒ 命中既有案件 → 「繼續編輯該案件的草稿」／「建立新版本」
-//    - 同 SKU 但 model_label 不同 ⇒ 這是**該 SKU 底下的另一個案件** → 只給資訊性提示，
-//      不列別的案件的草稿（點下去會跳到別的案件），主按鈕維持「建立新案件」
-//    故 model_label 輸入欄必須排在 SKU 之後、引導區塊之前。
-//    版本資料來源＝既有 catalog hook `useWorksheetsBySku`（GET /api/v2/skus/{id}/worksheets）：
-//    它本來就是 SKU 範圍且直接給 worksheet_id/version_no/status/model_label，
-//    比從 /api/v2/cases 聚合結果反查同 sku_id 案件更直接（cases 需先分頁命中該案件）。
-// 3. SKU 尚無版本＝真正的新案件。
+// - 沒有版本 → 建立。
+// - 最新版是草稿 → 只給「繼續編輯」（不另開空白版，免得同一線別疊出多個草稿）。
+// - 最新版已核准／退役 → 預設「從最新版複製開新版本」（POST /worksheets/{id}/clone，列、cycle、level、距離檢查開關
+//   一起複製），另可開空白新版本；若還有較舊的草稿，另列「繼續編輯（較舊草稿）」。
 //
-// ⚠️ 版號來源：後端 catalog_service.create_worksheet 以 **SKU 範圍**的 process_versions
-//    COUNT+1 產號（非 per model_label），故按鈕上的版號一律用 `wss.length + 1`
-//    ——即使是該 SKU 的新案件也可能是 v12。不在此處假造 v1。
-import { useState } from 'react'
-import { Trans, useTranslation } from 'react-i18next'
+// 守則（沿用 P1-C）：產品、SKU 不自動預選（舊行為會默默在同一 SKU 上多一版）。
+// 版號由後端以 SKU 範圍的版本數＋1 產生，所以按鈕上的版號用 `wss.length + 1`，不假造 v1。
+// 線別空白＝預設線別；後端 model_label 為 NULL 與空字串視為同一個線別（cases_service 以 coalesce 聚合）。
+import { useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
-import { useProducts, useSkus, useWorksheetsBySku, useCreateWorksheet, type WorksheetSummary } from '../catalog/api'
+import {
+  useProducts, useSkus, useSites, useWorksheetsBySku, useCreateWorksheet, useCreateProduct, useCreateSku,
+  useCloneWorksheet, type WorksheetSummary,
+} from '../catalog/api'
 import { useMe } from '../../shared/auth/useMe'
-import { StatusBadge } from './status'
+import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import type { ActiveCaseMeta } from '../../shared/workspace'
 
 interface NewCaseModalProps {
   onClose: () => void
-  /** 開啟某個工序表的編輯情境（新建成功 或 選擇繼續編輯現有草稿） */
+  /** 打開某份工時表（新建、複製或繼續草稿） */
   onOpenWorksheet: (worksheetId: string, meta: ActiveCaseMeta) => void
 }
 
+const NEW = '__new__'
+const norm = (v: string | null | undefined) => (v ?? '').trim()
+
 export function NewCaseModal({ onClose, onOpenWorksheet }: NewCaseModalProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { data: me } = useMe()
   const qc = useQueryClient()
   const { data: products = [] } = useProducts()
+  const { data: sites = [] } = useSites()
   const [pid, setPid] = useState('')
-  const { data: skus = [] } = useSkus(pid || undefined)
+  const { data: skus = [] } = useSkus(pid && pid !== NEW ? pid : undefined)
   const [sid, setSid] = useState('')
-  const { data: wss = [], isLoading: wssLoading } = useWorksheetsBySku(sid || undefined)
+  const skuReady = !!sid && sid !== NEW
+  const { data: wss = [], isLoading: wssLoading } = useWorksheetsBySku(skuReady ? sid : undefined)
   const createWs = useCreateWorksheet()
-  const [label, setLabel] = useState('')
+  const cloneWs = useCloneWorksheet()
+  const createProduct = useCreateProduct()
+  const createSku = useCreateSku()
+
+  const [line, setLine] = useState('')
   const [analyst, setAnalyst] = useState('')
+  const [newProduct, setNewProduct] = useState({ name: '', site: '' })
+  const [newSku, setNewSku] = useState({ code: '', name: '' })
+  const [err, setErr] = useState<string | null>(null)
 
   const product = products.find((p) => p.id === pid)
   const sku = skus.find((s) => s.id === sid)
   const skuLabel = sku ? (sku.name_zh ? `${sku.sku_code}（${sku.name_zh}）` : sku.sku_code) : ''
+  const siteId = newProduct.site || (sites.length === 1 ? sites[0].id : '')
 
-  // 聚合鍵比對：後端 model_label 為 NULL 時等同空字串（cases_service 以 coalesce 併入 case_key）
-  const normLabel = (v: string | null | undefined) => (v ?? '').trim()
-  const caseLabel = normLabel(label)
-  const ready = !!sid && !wssLoading
-  /** 同 SKU ＋同 model_label ＝同一個案件的版本鏈 */
-  const sameCase = wss.filter((w) => normLabel(w.model_label) === caseLabel)
-  /** 同 SKU 但不同 model_label ＝該 SKU 底下的其他案件（僅資訊，不可點選） */
-  const otherCaseLabels = [...new Set(
-    wss.filter((w) => normLabel(w.model_label) !== caseLabel).map((w) => normLabel(w.model_label)),
-  )]
-
-  const isExistingCase = ready && sameCase.length > 0
-  const hasOtherCases = ready && otherCaseLabels.length > 0
-  const drafts = sameCase.filter((w) => w.status === 'draft')
-  // 後端產號＝該 SKU 的 process_versions COUNT+1（見檔頭註記），不是 per-case 計數
+  const lineKey = norm(line)
+  const existingLines = useMemo(() => [...new Set(wss.map((w) => norm(w.model_label)))], [wss])
+  // 後端依建立時間由舊到新排序：最後一筆是最新版
+  const sameLine = wss.filter((w) => norm(w.model_label) === lineKey)
+  const latest = sameLine.at(-1)
+  const latestIsDraft = latest?.status === 'draft'
+  const olderDraft = latestIsDraft ? undefined : [...sameLine].reverse().find((w) => w.status === 'draft')
   const nextVersion = wss.length + 1
+  const ready = skuReady && !wssLoading
+  const busy = createWs.isPending || cloneWs.isPending
+  const lineText = lineKey || t('cases.item.defaultLine')
 
-  function doCreate() {
-    if (!sid || !sku || !product) return
-    createWs.mutate(
-      { skuId: sid, body: { model_label: label.trim() || undefined, analyst: analyst.trim() || undefined } },
-      {
-        onSuccess: (r) => {
-          qc.invalidateQueries({ queryKey: ['cases'] })
-          onOpenWorksheet(r.worksheet_id, {
-            processName: label.trim() || t('cases.newCase.worksheetFallbackName', { sku: sku.sku_code }),
-            productName: product.name_zh,
-            skuName: skuLabel,
-            versionNo: r.version_no,
-            status: r.status,
-          })
-        },
-      },
-    )
-  }
+  const meta = (versionNo: string, status: string): ActiveCaseMeta => ({
+    processName: t('cases.item.line', { line: lineText }),
+    productName: product?.name_zh ?? '',
+    skuName: skuLabel,
+    versionNo,
+    status,
+  })
+  const fail = (e: unknown) => setErr(resolveErrorMessage(e, i18n))
 
-  function doContinue(ws: WorksheetSummary) {
-    if (!sku || !product) return
-    onOpenWorksheet(ws.worksheet_id, {
-      processName: ws.model_label || t('cases.newCase.worksheetFallbackName', { sku: sku.sku_code }),
-      productName: product.name_zh,
-      skuName: skuLabel,
-      versionNo: ws.version_no,
-      status: ws.status,
-    })
+  async function addProduct() {
+    setErr(null)
+    try {
+      const p = await createProduct.mutateAsync({ site_id: siteId, name_zh: newProduct.name.trim() })
+      setNewProduct({ name: '', site: '' })
+      setPid(p.id)
+      setSid('')
+    } catch (e) { fail(e) }
   }
+  async function addSku() {
+    setErr(null)
+    try {
+      const s = await createSku.mutateAsync({
+        product_id: pid, sku_code: newSku.code.trim(), name_zh: newSku.name.trim() || undefined,
+      })
+      setNewSku({ code: '', name: '' })
+      setSid(s.id)
+    } catch (e) { fail(e) }
+  }
+  async function createBlank() {
+    if (!skuReady) return
+    setErr(null)
+    try {
+      const r = await createWs.mutateAsync({
+        skuId: sid, body: { model_label: lineKey || undefined, analyst: analyst.trim() || undefined },
+      })
+      void qc.invalidateQueries({ queryKey: ['cases'] })
+      onOpenWorksheet(r.worksheet_id, meta(r.version_no, r.status))
+    } catch (e) { fail(e) }
+  }
+  async function cloneLatest(from: WorksheetSummary) {
+    setErr(null)
+    try {
+      const r = await cloneWs.mutateAsync({ worksheetId: from.worksheet_id, skuId: sid })
+      void qc.invalidateQueries({ queryKey: ['cases'] })
+      onOpenWorksheet(r.new_worksheet_id, meta(r.version_no, r.status))
+    } catch (e) { fail(e) }
+  }
+  const continueDraft = (w: WorksheetSummary) => onOpenWorksheet(w.worksheet_id, meta(w.version_no, w.status))
 
   const selCls = 'border rounded px-2 py-1.5 text-sm bg-white w-full'
+  const inCls = 'border rounded px-2 py-1 text-sm w-full'
+  const primary = 'px-3 py-1.5 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 disabled:opacity-40'
+  const secondary = 'px-3 py-1.5 border rounded text-sm hover:bg-slate-50 disabled:opacity-40'
+
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={onClose}>
       <div
@@ -102,129 +128,140 @@ export function NewCaseModal({ onClose, onOpenWorksheet }: NewCaseModalProps) {
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
+        aria-labelledby="new-ws-title"
       >
-        <h2 className="font-semibold text-slate-800">{t('cases.newCase.title')}</h2>
-        <p className="text-xs text-slate-500">
-          {t('cases.newCase.subtitle')}
-        </p>
+        <h2 id="new-ws-title" className="font-semibold text-slate-800">{t('cases.newCase.title')}</h2>
+        <p className="text-xs text-slate-500">{t('cases.newCase.subtitle')}</p>
 
+        {/* 1. 產品 */}
         <label className="block text-sm">
           <span className="text-slate-600">{t('cases.newCase.product')}</span>
-          <select className={selCls} value={pid} onChange={(e) => { setPid(e.target.value); setSid('') }}>
-            <option value="">{products.length === 0 ? t('cases.newCase.noProducts') : t('cases.newCase.selectProduct')}</option>
+          <select className={selCls} value={pid} data-testid="new-ws-product"
+            onChange={(e) => { setPid(e.target.value); setSid(''); setErr(null) }}>
+            <option value="">{t('cases.newCase.selectProduct')}</option>
             {products.map((p) => (
               <option key={p.id} value={p.id}>{p.name_zh}{p.is_active ? '' : t('cases.newCase.inactiveSuffix')}</option>
             ))}
+            <option value={NEW}>{t('cases.newCase.addProduct')}</option>
           </select>
         </label>
+        {pid === NEW && (
+          <div className="rounded border bg-slate-50 p-2 space-y-1.5" data-testid="new-product-form">
+            <input className={inCls} maxLength={200} placeholder={t('cases.newCase.productNamePlaceholder')}
+              value={newProduct.name} onChange={(e) => setNewProduct({ ...newProduct, name: e.target.value })}
+              data-testid="new-product-name" />
+            {sites.length === 0 && <p className="text-xs text-amber-700" data-testid="new-product-no-site">{t('cases.newCase.noSites')}</p>}
+            {sites.length > 1 && (
+              <select className={selCls} value={newProduct.site} data-testid="new-product-site"
+                onChange={(e) => setNewProduct({ ...newProduct, site: e.target.value })}>
+                <option value="">{t('cases.newCase.selectSite')}</option>
+                {sites.map((s) => <option key={s.id} value={s.id}>{s.name_zh}</option>)}
+              </select>
+            )}
+            <button type="button" className={secondary} data-testid="new-product-submit"
+              disabled={!newProduct.name.trim() || !siteId || createProduct.isPending} onClick={addProduct}>
+              {t('cases.newCase.createProduct')}
+            </button>
+          </div>
+        )}
 
+        {/* 2. SKU */}
         <label className="block text-sm">
           <span className="text-slate-600">{t('cases.newCase.sku')}</span>
-          <select className={selCls} value={sid} onChange={(e) => setSid(e.target.value)} disabled={!pid}>
-            <option value="">
-              {!pid ? t('cases.newCase.selectProductFirst') : skus.length === 0 ? t('cases.newCase.noSkus') : t('cases.newCase.selectSku')}
-            </option>
+          <select className={selCls} value={sid} disabled={!pid || pid === NEW} data-testid="new-ws-sku"
+            onChange={(e) => { setSid(e.target.value); setErr(null) }}>
+            <option value="">{!pid || pid === NEW ? t('cases.newCase.selectProductFirst') : t('cases.newCase.selectSku')}</option>
             {skus.map((s) => (
               <option key={s.id} value={s.id}>{s.sku_code}{s.name_zh ? `（${s.name_zh}）` : ''}</option>
             ))}
+            {pid && pid !== NEW && <option value={NEW}>{t('cases.newCase.addSku')}</option>}
           </select>
         </label>
+        {sid === NEW && (
+          <div className="rounded border bg-slate-50 p-2 space-y-1.5" data-testid="new-sku-form">
+            <input className={inCls} maxLength={100} placeholder={t('cases.newCase.skuCodePlaceholder')}
+              value={newSku.code} onChange={(e) => setNewSku({ ...newSku, code: e.target.value })} data-testid="new-sku-code" />
+            <input className={inCls} maxLength={200} placeholder={t('cases.newCase.skuNamePlaceholder')}
+              value={newSku.name} onChange={(e) => setNewSku({ ...newSku, name: e.target.value })} data-testid="new-sku-name" />
+            <button type="button" className={secondary} data-testid="new-sku-submit"
+              disabled={!newSku.code.trim() || createSku.isPending} onClick={addSku}>
+              {t('cases.newCase.createSku')}
+            </button>
+          </div>
+        )}
 
-        {/* 機種/線別名稱＝聚合鍵的一半，必須在引導區塊之前（review #2） */}
+        {/* 3. 線別 */}
         <label className="block text-sm">
-          <span className="text-slate-600">{t('cases.newCase.modelLabel')}</span>
-          <input
-            className="border rounded px-2 py-1.5 text-sm w-full"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            placeholder={t('cases.newCase.modelLabelPlaceholder')}
-          />
+          <span className="text-slate-600">{t('cases.newCase.line')}</span>
+          <input className={inCls} maxLength={100} value={line} onChange={(e) => setLine(e.target.value)}
+            placeholder={t('cases.newCase.linePlaceholder')} disabled={!skuReady} data-testid="new-ws-line" />
         </label>
+        {ready && existingLines.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 text-xs" data-testid="new-ws-existing-lines">
+            <span className="text-slate-500">{t('cases.newCase.existingLines')}</span>
+            {existingLines.map((l) => (
+              <button key={l || '_'} type="button" onClick={() => setLine(l)} aria-pressed={l === lineKey}
+                className={`px-1.5 py-0.5 rounded border ${l === lineKey ? 'bg-sky-600 text-white' : 'hover:bg-slate-50'}`}>
+                {l || t('cases.item.defaultLine')}
+              </button>
+            ))}
+          </div>
+        )}
 
-        {/* A. 命中既有案件（同 SKU ＋同 model_label）：不默默 +1 版（守則 §6） */}
-        {isExistingCase && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2" data-testid="existing-versions-guide">
-            <p className="text-sm font-medium text-amber-900">
-              {t('cases.newCase.existingTitle', {
-                label: caseLabel || t('cases.newCase.unnamed'),
-                count: sameCase.length,
-              })}
-            </p>
-            <p className="text-xs text-amber-800">
-              {t('cases.newCase.existingHint')}
-            </p>
-
-            <div>
-              <p className="text-xs font-medium text-slate-600 mb-1">{t('cases.newCase.continueDraftTitle')}</p>
-              {drafts.length === 0 ? (
-                <p className="text-xs text-slate-500">{t('cases.newCase.noDrafts')}</p>
-              ) : (
-                <ul className="space-y-1">
-                  {drafts.map((w) => (
-                    <li key={w.worksheet_id}>
-                      <button
-                        onClick={() => doContinue(w)}
-                        className="w-full flex items-center gap-2 px-2 py-1.5 bg-white border rounded text-sm text-left hover:bg-slate-50 transition-colors"
-                      >
-                        <span className="font-medium text-slate-700">{w.version_no}</span>
-                        <StatusBadge status={w.status} />
-                        <span className="flex-1 truncate text-xs text-slate-500">{w.model_label ?? '—'}</span>
-                        <span className="text-xs text-sky-600 shrink-0">{t('cases.newCase.continueEdit')}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+        {/* 4. 依這個 SKU＋線別的現況給動作 */}
+        {ready && (
+          <div className="rounded-lg border p-3 space-y-2 text-sm" data-testid="new-ws-plan">
+            {!latest && <p className="text-slate-700">{t('cases.newCase.planNew', { line: lineText, n: nextVersion })}</p>}
+            {latest && latestIsDraft && (
+              <p className="text-slate-700">{t('cases.newCase.planDraft', { line: lineText, count: sameLine.length, v: latest.version_no })}</p>
+            )}
+            {latest && !latestIsDraft && (
+              <p className="text-slate-700">{t('cases.newCase.planApproved', { line: lineText, v: latest.version_no })}</p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {!latest && (
+                <button type="button" className={primary} disabled={busy} onClick={createBlank} data-testid="new-ws-create">
+                  {t('cases.newCase.create', { n: nextVersion })}
+                </button>
+              )}
+              {latest && latestIsDraft && (
+                <button type="button" className={primary} disabled={busy} onClick={() => continueDraft(latest)} data-testid="new-ws-continue">
+                  {t('cases.newCase.continueDraft', { v: latest.version_no })}
+                </button>
+              )}
+              {latest && !latestIsDraft && (
+                <>
+                  <button type="button" className={primary} disabled={busy} onClick={() => cloneLatest(latest)} data-testid="new-ws-clone">
+                    {t('cases.newCase.cloneLatest', { v: latest.version_no, n: nextVersion })}
+                  </button>
+                  <button type="button" className={secondary} disabled={busy} onClick={createBlank} data-testid="new-ws-blank">
+                    {t('cases.newCase.blankVersion', { n: nextVersion })}
+                  </button>
+                  {olderDraft && (
+                    <button type="button" className={secondary} disabled={busy} onClick={() => continueDraft(olderDraft)}
+                      data-testid="new-ws-continue-older">
+                      {t('cases.newCase.continueOlderDraft', { v: olderDraft.version_no })}
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
         )}
 
-        {/* B. 同 SKU 但 model_label 不同＝另一個案件：純資訊，不列別案件的草稿 */}
-        {!isExistingCase && hasOtherCases && (
-          <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 space-y-1" data-testid="other-cases-info">
-            <p className="text-sm font-medium text-sky-900">
-              {t('cases.newCase.otherCasesTitle', { count: otherCaseLabels.length })}
-            </p>
-            <p className="text-xs text-sky-800">
-              <Trans i18nKey="cases.newCase.otherCasesHint" components={{ b: <b /> }} />
-            </p>
-            <ul className="text-xs text-slate-600 list-disc list-inside">
-              {otherCaseLabels.map((l) => (
-                <li key={l || '(unnamed)'}>{l || t('cases.newCase.unnamedItem')}</li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <details className="text-sm">
+          <summary className="text-xs text-slate-500 cursor-pointer">{t('cases.newCase.more')}</summary>
+          <label className="block mt-1">
+            <span className="text-slate-600">{t('cases.newCase.analyst')}</span>
+            <input className={inCls} maxLength={50} value={analyst} onChange={(e) => setAnalyst(e.target.value)}
+              placeholder={me?.employee_no} />
+          </label>
+        </details>
 
-        <label className="block text-sm">
-          <span className="text-slate-600">{t('cases.newCase.analyst')}</span>
-          <input
-            className="border rounded px-2 py-1.5 text-sm w-full"
-            value={analyst}
-            onChange={(e) => setAnalyst(e.target.value)}
-            placeholder={me?.employee_no}
-          />
-        </label>
+        {err && <p className="text-sm text-red-600" role="alert" data-testid="new-ws-error">{err}</p>}
 
-        {createWs.isError && (
-          <p className="text-sm text-red-600">{t('cases.newCase.createFailed', { message: (createWs.error as Error).message })}</p>
-        )}
-
-        <div className="flex justify-end gap-2 pt-1">
-          <button onClick={onClose} className="px-3 py-1.5 border rounded text-sm">{t('cases.newCase.cancel')}</button>
-          <button
-            disabled={!sid || wssLoading || createWs.isPending}
-            onClick={doCreate}
-            className={`px-3 py-1.5 text-white rounded text-sm disabled:opacity-40 transition-colors ${
-              isExistingCase ? 'bg-slate-600 hover:bg-slate-700' : 'bg-blue-600 hover:bg-blue-700'
-            }`}
-          >
-            {createWs.isPending
-              ? t('cases.newCase.creating')
-              : isExistingCase
-                ? t('cases.newCase.createVersion', { n: nextVersion })
-                : t('cases.newCase.createCase', { n: nextVersion })}
-          </button>
+        <div className="flex justify-end pt-1">
+          <button type="button" onClick={onClose} className={secondary}>{t('cases.newCase.cancel')}</button>
         </div>
       </div>
     </div>

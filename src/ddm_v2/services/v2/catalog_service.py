@@ -5,6 +5,7 @@ import uuid
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.exceptions import ConflictError, NotFoundError
@@ -52,8 +53,12 @@ async def create_product(session: AsyncSession, payload) -> dict:
             raise ConflictError(f"external_code 已存在：{payload.external_code}")
     p = Product(id=uuid.uuid4(), site_id=payload.site_id, name_zh=payload.name_zh,
                 external_code=payload.external_code, name_en=payload.name_en, description=payload.description)
-    session.add(p)
-    await session.flush()
+    try:
+        async with session.begin_nested():  # 並發建同一個 external_code：唯一約束兜底，回 409
+            session.add(p)
+            await session.flush()
+    except IntegrityError:
+        raise ConflictError(f"external_code 已存在：{payload.external_code}") from None
     return _product(p)
 
 
@@ -89,8 +94,13 @@ async def create_sku(session: AsyncSession, payload) -> dict:
         raise ConflictError(f"此產品下 sku_code 已存在：{payload.sku_code}")
     s = Sku(id=uuid.uuid4(), product_id=payload.product_id, sku_code=payload.sku_code,
             name_zh=payload.name_zh, name_en=payload.name_en)
-    session.add(s)
-    await session.flush()
+    try:
+        # 兩人同時建同一個 SKU：先查後寫擋不住，靠唯一約束；輸的一方回 409 而不是 500
+        async with session.begin_nested():
+            session.add(s)
+            await session.flush()
+    except IntegrityError:
+        raise ConflictError(f"此產品下 sku_code 已存在：{payload.sku_code}") from None
     return _sku(s)
 
 

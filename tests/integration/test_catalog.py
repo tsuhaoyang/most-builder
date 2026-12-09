@@ -59,3 +59,19 @@ async def test_notfound(client):
     assert (await client.post("/api/v2/skus", json={"product_id": missing, "sku_code": "x"})).status_code == 404
     assert (await client.get(f"/api/v2/skus/{missing}/worksheets")).status_code == 404
     assert (await client.post(f"/api/v2/skus/{missing}/worksheets", json={})).status_code == 404
+
+
+async def test_names_and_codes_are_trimmed_and_bounded(client):
+    site = await _a_site(client)
+    if not site:
+        pytest.skip("無 site（先跑 dev_seed_v2.py）")
+    assert (await client.post("/api/v2/products", json={"site_id": site, "name_zh": "   "})).status_code == 422
+    assert (await client.post("/api/v2/products", json={"site_id": site, "name_zh": "x" * 201})).status_code == 422
+    p = await client.post("/api/v2/products", json={"site_id": site, "name_zh": "  U2產品  "})
+    assert p.status_code == 201 and p.json()["name_zh"] == "U2產品"
+    pid = p.json()["id"]
+    assert (await client.post("/api/v2/skus", json={"product_id": pid, "sku_code": " "})).status_code == 422
+    sfx = uuid.uuid4().hex[:6]
+    s = await client.post("/api/v2/skus", json={"product_id": pid, "sku_code": f" U2-{sfx} "})
+    assert s.status_code == 201 and s.json()["sku_code"] == f"U2-{sfx}"
+    assert (await client.post("/api/v2/skus", json={"product_id": pid, "sku_code": f"U2-{sfx}"})).status_code == 409

@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 import uuid
+from typing import Annotated
 
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
+
+# ADR-039 U2：新增工時表時 analyst 可就地建產品與 SKU，所以名稱與代碼在 API 邊界就要擋空白與超長
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
 class SiteOut(BaseModel):
@@ -16,8 +21,8 @@ class SiteOut(BaseModel):
 
 class ProductIn(BaseModel):
     site_id: uuid.UUID
-    name_zh: str
-    external_code: str | None = None
+    name_zh: Name
+    external_code: Code | None = None
     name_en: str | None = None
     description: str | None = None
 
@@ -41,8 +46,8 @@ class ProductOut(BaseModel):
 
 class SkuIn(BaseModel):
     product_id: uuid.UUID
-    sku_code: str
-    name_zh: str | None = None
+    sku_code: Code
+    name_zh: Name | None = None
     name_en: str | None = None
 
 

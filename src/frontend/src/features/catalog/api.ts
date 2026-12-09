@@ -45,3 +45,12 @@ export function useCreateWorksheet() {
     onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: ['sku-worksheets', v.skuId] }),
   })
 }
+/** 從某一版複製開新版本（列、cycle、level 一起複製；ADR-039 D4）。 */
+export function useCloneWorksheet() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ worksheetId }: { worksheetId: string; skuId: string }) =>
+      apiPost<{ new_worksheet_id: string; version_no: string; status: string }>(`/api/v2/worksheets/${worksheetId}/clone`),
+    onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: ['sku-worksheets', v.skuId] }),
+  })
+}
