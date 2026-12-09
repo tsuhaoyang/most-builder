@@ -269,7 +269,30 @@ async function setupRoutes(
         body: JSON.stringify(MOCK_TEMPLATES) })
     }
 
-    // 產品/SKU 階層＋建立工序表（NewCaseModal, ADR-021 Phase 3 新建案件流程）
+    // 新增工時表（ADR-039 D4）：就地建產品／SKU、從最新版複製
+    if (url.match(/\/api\/v2\/sites(\?|$)/)) {
+      return route.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify([{ id: 's1', external_code: null, name_zh: 'Site A', name_en: null, is_active: true }]) })
+    }
+    if (url.match(/\/api\/v2\/products$/) && route.request().method() === 'POST') {
+      const b = JSON.parse(route.request().postData() ?? '{}')
+      return route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ id: 'p-new', site_id: b.site_id, external_code: null, name_zh: b.name_zh,
+          name_en: null, description: null, is_active: true }) })
+    }
+    if (url.match(/\/api\/v2\/skus$/) && route.request().method() === 'POST') {
+      const b = JSON.parse(route.request().postData() ?? '{}')
+      return route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ id: 'sk-new', product_id: b.product_id, sku_code: b.sku_code,
+          name_zh: b.name_zh ?? null, name_en: null, is_active: true }) })
+    }
+    if (url.includes('/api/v2/worksheets/') && url.endsWith('/clone')) {
+      return route.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ new_worksheet_id: 'ws-clone-001', version_no: 'v4', status: 'draft',
+          source_version_no: 'v1', revision_no: 1, content_hash: null }) })
+    }
+
+    // 產品/SKU 階層＋建立工序表（NewCaseModal）
     if (url.match(/\/api\/v2\/products(\?|$)/)) {
       return route.fulfill({ status: 200, contentType: 'application/json',
         body: JSON.stringify([{ id: 'p1', site_id: 's1', external_code: null,
@@ -971,99 +994,119 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(page.getByRole('button', { name: '全部', exact: true })).toBeVisible()
   })
 
-  test('G-03-2: 新建案件 modal（選產品→SKU→line 名稱）→ 建立後直接進入編輯情境', async ({ page }) => {
+  test('G-03-2: 新增工時表：不預選產品／SKU；新的 SKU＋線別 → 建立並進入工時表', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
     await clickNavAndWait(page, /工時表/)
-
-    // 清單上方「＋ 新建案件」按鈕（analyst+）
     await page.getByRole('button', { name: '＋ 新增工時表' }).click()
-    const dialog = page.getByRole('dialog')
-    await expect(dialog.getByText('新建案件')).toBeVisible()
+    const dialog = page.getByRole('dialog', { name: '新增工時表' })
+    await expect(dialog.getByTestId('new-ws-product')).toHaveValue('')
+    await expect(dialog.getByTestId('new-ws-sku')).toBeDisabled()
+    await expect(dialog.getByTestId('new-ws-plan')).toHaveCount(0)
 
-    // P1-C 守則 §6：產品/SKU **不自動預選**（舊行為會默默在同一 SKU 上 +1 版），
-    // 未選 SKU 前建立鈕停用
-    await expect(dialog.locator('select').first()).toHaveValue('')
-    await expect(dialog.locator('select').nth(1)).toHaveValue('')
-    await expect(dialog.getByRole('button', { name: /建立/ })).toBeDisabled()
-
-    // 明確選產品 → SKU（此 SKU 尚無工序表 ⇒ 真正的新案件，不出現引導區塊）
-    await dialog.locator('select').first().selectOption('p1')
-    await dialog.locator('select').nth(1).selectOption('sk1')
-    await expect(dialog.getByTestId('existing-versions-guide')).toHaveCount(0)
-
-    // 輸入 line 名稱 → 建立（v1：此 SKU 尚無工序表）
-    await dialog.getByPlaceholder('可空').first().fill('L1 線')
-    await dialog.getByRole('button', { name: /建立新案件（v1）/ }).click()
+    await dialog.getByTestId('new-ws-product').selectOption('p1')
+    await dialog.getByTestId('new-ws-sku').selectOption('sk1')
+    await dialog.getByTestId('new-ws-line').fill('L1 線')
+    await expect(dialog.getByTestId('new-ws-plan')).toContainText('「L1 線」還沒有工時表，將建立 v1。')
+    await dialog.getByTestId('new-ws-create').click()
     await page.waitForLoadState('networkidle')
 
-    // 建立成功 → 直接進入案件編輯情境（情境列顯示新案件名與草稿 badge）
     const bar = page.getByTestId('case-context-bar')
-    await expect(bar).toBeVisible()
-    await expect(bar.getByText('L1 線')).toBeVisible()
+    await expect(bar.getByText('線別：L1 線')).toBeVisible()
     await expect(bar.getByText(/Product X \/ SKU001（機種一） · 版本 v1/)).toBeVisible()
-    await expect(bar.getByText('草稿')).toBeVisible()
   })
 
-  test('G-03-2b: 同 SKU ＋同 model_label（命中既有案件）→ 繼續編輯草稿／建立新版本（守則 §6）', async ({ page }) => {
+  test('G-03-2a: 新增工時表：就地新增產品與 SKU（單一廠區自動帶入）', async ({ page }) => {
+    await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
+    // 建立後重新讀清單會看到新的產品／SKU（後註冊的 route 優先）
+    let made = { product: false, sku: false }
+    await page.route(/\/api\/v2\/(products|skus)(\?.*)?$/, (route) => {
+      const r = route.request()
+      if (r.method() === 'POST') {
+        if (r.url().includes('/products')) made = { ...made, product: true }; else made = { ...made, sku: true }
+        return route.fallback()
+      }
+      const body = r.url().includes('/products')
+        ? [{ id: 'p1', site_id: 's1', external_code: null, name_zh: 'Product X', name_en: null, description: null, is_active: true },
+          ...(made.product ? [{ id: 'p-new', site_id: 's1', external_code: null, name_zh: '新產品', name_en: null, description: null, is_active: true }] : [])]
+        : (made.sku ? [{ id: 'sk-new', product_id: 'p-new', sku_code: 'SKU-NEW', name_zh: null, name_en: null, is_active: true }] : [])
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    })
+    const posts: Array<{ url: string; body: unknown }> = []
+    page.on('request', (r) => { if (r.method() === 'POST') posts.push({ url: r.url(), body: r.postDataJSON() }) })
+    await gotoAndWait(page)
+    await clickNavAndWait(page, /工時表/)
+    await page.getByRole('button', { name: '＋ 新增工時表' }).click()
+    const dialog = page.getByRole('dialog', { name: '新增工時表' })
+    await dialog.getByTestId('new-ws-product').selectOption('__new__')
+    await expect(dialog.getByTestId('new-product-site')).toHaveCount(0)  // 只有一個廠區
+    await dialog.getByTestId('new-product-name').fill('新產品')
+    await dialog.getByTestId('new-product-submit').click()
+    await expect(dialog.getByTestId('new-ws-product')).toHaveValue('p-new')
+    await dialog.getByTestId('new-ws-sku').selectOption('__new__')
+    await dialog.getByTestId('new-sku-code').fill('SKU-NEW')
+    await dialog.getByTestId('new-sku-submit').click()
+    await expect(dialog.getByTestId('new-ws-sku')).toHaveValue('sk-new')
+    expect(posts.find((p) => p.url.endsWith('/api/v2/products'))?.body).toEqual({ site_id: 's1', name_zh: '新產品' })
+    expect(posts.find((p) => p.url.endsWith('/api/v2/skus'))?.body).toEqual({ product_id: 'p-new', sku_code: 'SKU-NEW' })
+  })
+
+  test('G-03-2b: 該線別有草稿 → 預設繼續編輯最新草稿；其他線別不混進來', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT, MOCK_SKU_WORKSHEETS)
     await gotoAndWait(page)
     await clickNavAndWait(page, /工時表/)
     await page.getByRole('button', { name: '＋ 新增工時表' }).click()
-
-    const dialog = page.getByRole('dialog')
-    await dialog.locator('select').first().selectOption('p1')
-    await dialog.locator('select').nth(1).selectOption('sk1')
-    // 聚合鍵的另一半：填入既有案件的 model_label 才算命中（review #2）
-    await dialog.getByPlaceholder('可空').first().fill('L1 線')
-
-    // 引導區塊：計數與草稿清單都限縮在**該案件**（L1 線 = v1 approved + v2 draft）
-    const guide = dialog.getByTestId('existing-versions-guide')
-    await expect(guide).toBeVisible()
-    await expect(guide.getByText('此機種/線別（L1 線）的案件已有 2 個版本')).toBeVisible()
-    await expect(guide.getByRole('button', { name: /v2/ })).toBeVisible()
-    await expect(guide.getByRole('button', { name: /v1/ })).toHaveCount(0)  // approved 非草稿
-    await expect(guide.getByRole('button', { name: /v3/ })).toHaveCount(0)  // 屬於 L2 線案件，不得列出
-    // 別的案件的資訊區塊不出現（已命中既有案件）
-    await expect(dialog.getByTestId('other-cases-info')).toHaveCount(0)
-
-    // 主要動作＝建立新版本；版號＝後端 SKU 範圍 COUNT+1（3 筆 → v4）
-    await expect(dialog.getByRole('button', { name: '建立新版本（v4）' })).toBeVisible()
-
-    // 選「繼續編輯 v2 草稿」→ 不建版，直接進入該工序表編輯情境
-    await guide.getByRole('button', { name: /v2/ }).click()
+    const dialog = page.getByRole('dialog', { name: '新增工時表' })
+    await dialog.getByTestId('new-ws-product').selectOption('p1')
+    await dialog.getByTestId('new-ws-sku').selectOption('sk1')
+    // 已有線別可點選帶入
+    await dialog.getByTestId('new-ws-existing-lines').getByRole('button', { name: 'L1 線' }).click()
+    await expect(dialog.getByTestId('new-ws-line')).toHaveValue('L1 線')
+    await expect(dialog.getByTestId('new-ws-plan')).toContainText('「L1 線」已有 2 個版本，最新草稿是 v2。')
+    await expect(dialog.getByTestId('new-ws-blank')).toHaveCount(0)  // 最新版是草稿：不另開空白版
+    await dialog.getByTestId('new-ws-continue').click()
     await page.waitForLoadState('networkidle')
-    const bar = page.getByTestId('case-context-bar')
-    await expect(bar).toBeVisible()
-    await expect(bar.getByText(/版本 v2/)).toBeVisible()
+    await expect(page.getByTestId('case-context-bar').getByText(/版本 v2/)).toBeVisible()
   })
 
-  test('G-03-2c: 同 SKU 但 model_label 不同 → 資訊性提示＋主按鈕維持「建立新案件」（review #2）', async ({ page }) => {
-    await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT, MOCK_SKU_WORKSHEETS)
+  test('G-03-2c: 該線別只有已核准版 → 從最新版複製開新版本', async ({ page }) => {
+    const approvedOnly = [MOCK_SKU_WORKSHEETS[0], MOCK_SKU_WORKSHEETS[2]]  // L1 線 v1 approved；L2 線 v3 draft
+    await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT, approvedOnly)
+    const clones: string[] = []
+    page.on('request', (r) => { if (r.url().endsWith('/clone')) clones.push(r.url()) })
     await gotoAndWait(page)
     await clickNavAndWait(page, /工時表/)
     await page.getByRole('button', { name: '＋ 新增工時表' }).click()
-
-    const dialog = page.getByRole('dialog')
-    await dialog.locator('select').first().selectOption('p1')
-    await dialog.locator('select').nth(1).selectOption('sk1')
-    // 全新的機種/線別＝該 SKU 底下的新案件
-    await dialog.getByPlaceholder('可空').first().fill('L3 線')
-
-    // 不得宣稱「這不是新案件」，也不得列出別案件的草稿
-    await expect(dialog.getByTestId('existing-versions-guide')).toHaveCount(0)
-    const info = dialog.getByTestId('other-cases-info')
-    await expect(info).toBeVisible()
-    await expect(info.getByText('此 SKU 底下另有 2 個其他機種/線別的案件')).toBeVisible()
-    await expect(info.getByText('L1 線')).toBeVisible()
-    await expect(info.getByText('L2 線')).toBeVisible()
-    await expect(info.getByRole('button')).toHaveCount(0)  // 純資訊，不可誤點
-
-    // 主按鈕語意＝建立新案件（版號仍由後端 SKU 範圍 COUNT+1 決定＝v4，前端不假造 v1）
-    await expect(dialog.getByRole('button', { name: '建立新案件（v4）' })).toBeVisible()
+    const dialog = page.getByRole('dialog', { name: '新增工時表' })
+    await dialog.getByTestId('new-ws-product').selectOption('p1')
+    await dialog.getByTestId('new-ws-sku').selectOption('sk1')
+    await dialog.getByTestId('new-ws-line').fill('L1 線')
+    await expect(dialog.getByTestId('new-ws-continue')).toHaveCount(0)
+    await expect(dialog.getByTestId('new-ws-blank')).toHaveText('空白新版本（v3）')  // 版號＝SKU 範圍版本數＋1
+    await dialog.getByTestId('new-ws-clone').click()
+    await page.waitForLoadState('networkidle')
+    expect(clones).toEqual([expect.stringContaining('/api/v2/worksheets/ws-101/clone')])
+    await expect(page.getByTestId('case-context-bar').getByText(/版本 v4/)).toBeVisible()
   })
 
-  test('G-03-3: viewer 不顯示「新建案件」按鈕（RBAC gating）', async ({ page }) => {
+  test('G-03-2d2: 較舊的草稿＋較新的核准版 → 預設從核准版複製，另可繼續較舊草稿', async ({ page }) => {
+    const mixed = [
+      { worksheet_id: 'ws-201', version_no: 'v1', status: 'draft', analyst: null, model_label: null },
+      { worksheet_id: 'ws-202', version_no: 'v2', status: 'approved', analyst: null, model_label: null },
+    ]
+    await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT, mixed)
+    await gotoAndWait(page)
+    await clickNavAndWait(page, /工時表/)
+    await page.getByRole('button', { name: '＋ 新增工時表' }).click()
+    const dialog = page.getByRole('dialog', { name: '新增工時表' })
+    await dialog.getByTestId('new-ws-product').selectOption('p1')
+    await dialog.getByTestId('new-ws-sku').selectOption('sk1')
+    await expect(dialog.getByTestId('new-ws-plan')).toContainText('「預設線別」的最新版是 v2')
+    await expect(dialog.getByTestId('new-ws-clone')).toBeVisible()
+    await expect(dialog.getByTestId('new-ws-continue-older')).toHaveText('繼續編輯較舊的 v1 草稿')
+  })
+
+  test('G-03-3: viewer 不顯示「新增工時表」按鈕（RBAC gating）', async ({ page }) => {
     await setupRoutes(page, VIEWER_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
     await clickNavAndWait(page, /工時表/)
