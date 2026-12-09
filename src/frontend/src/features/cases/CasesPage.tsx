@@ -33,7 +33,7 @@ const STATUS_TABS: { value: CaseStatus; labelKey: string }[] = [
 const TRANSLATED_ACTIONS = ['publish', 'approve', 'retire', 'create', 'update', 'clone']
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
-// StatusBadge 抽至 ./status（CaseContextBar 共用，ADR-021 Phase 3）
+// StatusBadge 抽至 ./status（WorksheetPage 共用，ADR-021 Phase 3）
 
 /**
  * 代表版（最新版）的版本摘要。後端 `versions[]` 必含代表版；
@@ -513,7 +513,7 @@ export function CasesPage() {
   const toggleExpand = (id: string) =>
     setExpandedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
 
-  // 「編輯工時表」（ADR-021 Phase 3）：寫入 activeWs＋案件情境 meta（CaseContextBar 用），
+  // 「編輯工時表」（ADR-021 Phase 3）：寫入 activeWs＋案件情境 meta（WorksheetPage 狀態列用），
   // 再切到 wi tab（WiWorkbench 工時表編輯器）。custom event 讓 App.tsx 切 tab，免 prop drilling。
   // C-1：帶**目前檢視版本**的 worksheet_id，不固定用代表版。
   const handleOpenWorkbench = (item: CaseOut, view: CaseVersionBrief) => {

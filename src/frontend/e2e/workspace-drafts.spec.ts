@@ -255,8 +255,9 @@ test('手動新增進編輯區（不直接進工時表）→ 確認 → 寫入�
   await page.getByTestId('draft-commit').click()
   await expect(page.getByTestId('draft-msg')).toContainText('已寫入 1 列')
   expect(fake.commits).toEqual([{ base_revision: 1 }])
-  await expect(page.getByText('已寫入 d1')).toBeVisible()  // 重新讀回工時表
   await expect(page.getByTestId('draft-row')).toHaveCount(0)  // 已寫入的紀錄預設隱藏
+  await page.getByTestId('ws-step-2').click()
+  await expect(page.getByText('已寫入 d1')).toBeVisible()  // 重新讀回工時表（步驟 2）
 })
 
 test('單句 → 一組草稿 → 整組確認 → 寫入；AI 降級時提示', async ({ page }) => {
@@ -331,10 +332,17 @@ test('表上有未存檔的修改時擋「寫入工時表」', async ({ page }) 
   fake.add({ cycle: GM, narrative: '甲' }, { status: 'confirmed', confirmed_by: 'x', confirmed_at: 'x' })
   await install(page, fake)
   await enterWorkspace(page)
+  await page.getByTestId('ws-step-2').click()
   await expect(page.getByText('既有列')).toBeVisible()
   // 在表上刪掉既有列（本地修改、尚未存檔）
   page.once('dialog', d => d.accept())
   await page.getByRole('row').filter({ hasText: '既有列' }).getByRole('button').last().click()
+  await expect(page.getByTestId('ws-unsaved')).toBeVisible()
+  // 經過步驟 3（Level 會再掛載讀工時表的 hook）再回來：未存檔修改不能被伺服器資料蓋掉
+  await page.getByTestId('ws-step-3').click()
+  await page.getByTestId('ws-step-2').click()
+  await expect(page.getByText('既有列')).toHaveCount(0)
+  await page.getByTestId('ws-step-1').click()  // 切回步驟 1：未存檔修改仍在
   await page.getByTestId('draft-commit').click()
   await expect(page.getByTestId('draft-msg')).toContainText('先按「儲存」')
   expect(fake.commits).toHaveLength(0)
@@ -350,6 +358,7 @@ test('整份存檔不送距離狀態；已確認的距離被後端退回時提�
       slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] }, level: null, lb_tags: null })
   await install(page, fake)
   await enterWorkspace(page)
+  await page.getByTestId('ws-step-2').click()
   await expect(page.getByText('既有列')).toBeVisible()
   await page.getByRole('button', { name: '儲存', exact: true }).click()
   await expect(page.getByText('距離狀態已退回未標示')).toBeVisible()
@@ -484,4 +493,26 @@ test('AI 回了不認得的代碼：草稿列顯示要逐格核對的提示', as
   await expect(rows.nth(1).getByTestId('draft-unknown-code')).toHaveCount(0)
   await expect(rows.nth(0).getByTestId('draft-issues')).toHaveText(/ai_candidate_preview/)
   await expect(rows.nth(0).getByTestId('draft-issues')).not.toContainText('ai_unknown_code')
+})
+
+
+test('有未存檔修改時返回清單：確認離開後再打開同一份，修改不會復活', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push({ wi_row_id: 'r0', seq_no: 1, hand: 'RH', sub_activity: null, key_parts: null,
+    object_vocab_id: null, from_vocab_id: null, to_vocab_id: null, tool_vocab_id: null, frequency: 1,
+    simo_group_id: null, wi_group: null, distance_status: null, source_module_id: null, source_module_version: null,
+    cycle: { seq_kind: 'GM', total_tmu: 10, total_seconds: 0.36, narrative: '既有列', narrative_en: null,
+      slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] }, level: null, lb_tags: null })
+  await install(page, fake)
+  await enterWorkspace(page)
+  page.on('dialog', d => void d.accept())  // 刪列確認與「放棄修改」確認都接受
+  await page.getByTestId('ws-step-2').click()
+  await page.getByRole('row').filter({ hasText: '既有列' }).getByRole('button').last().click()
+  await expect(page.getByText('既有列')).toHaveCount(0)
+  await page.getByRole('button', { name: '← 返回工時表清單' }).click()
+  await page.getByText('工作區測試').click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.getByTestId('ws-step-2').click()
+  await expect(page.getByText('既有列')).toBeVisible()
+  await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
 })

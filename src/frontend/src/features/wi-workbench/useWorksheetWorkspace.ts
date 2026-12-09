@@ -15,8 +15,14 @@ export function useWorksheetWorkspace(worksheetId: string) {
       setRows([])
       setRevisionMeta({ revisionNo: null, contentHash: null })
       useLevelStore.getState().hydrate({}, {}, 0)
+      useWiStore.setState({ loadedWsId: null })
       return
     }
+    // ADR-039 D5：工時表頁的步驟之間切換時，其他步驟的元件（例：Level）會再掛載一次這個 hook。
+    // 同一份、同一 revision 而且表上有未存檔修改 → 不重讀，免得把使用者的修改蓋掉。
+    const st = useWiStore.getState()
+    if (st.loadedWsId === worksheetId && st.revisionNo === (worksheet.revision_no ?? 1) && st.hasUnsaved()) return
+    useWiStore.setState({ loadedWsId: worksheetId })
 
     setRows(worksheet.rows.map((row) => ({
       id: row.wi_row_id,

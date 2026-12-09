@@ -198,6 +198,7 @@ async function enterWorkspace(page: Page) {
   await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
   await page.getByText('距離測試').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.getByTestId('ws-step-2').click()  // ADR-039：距離在步驟 2
   await expect(page.getByTestId('distance-panel')).toBeVisible()
 }
 
@@ -333,6 +334,7 @@ test('不需距離檢查的舊工時表：區域與距離預設收起，可展�
   await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
   await page.getByText('距離測試').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.getByTestId('ws-step-2').click()
   await expect(page.getByTestId('distance-unmarked')).toHaveText('2 列未標距離狀態')
   await expect(page.getByTestId('distance-row')).toHaveCount(0)
   await page.getByTestId('distance-toggle').click()

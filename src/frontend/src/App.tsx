@@ -2,15 +2,13 @@ import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMe, canEdit } from './shared/auth/useMe'
 import { useLocaleSync } from './shared/i18n/useLocaleSync'
-import { WiWorkbench } from './features/wi-workbench/WiWorkbench'
-import { LevelSystem } from './features/level-system/LevelSystem'
 import { DictionaryPage } from './features/dictionary/DictionaryPage'
 import { UsersPanel } from './features/users/UsersPanel'
 import { AppLayout } from './features/layout/AppLayout'
 import { DashboardPage } from './features/dashboard/DashboardPage'
 import { CasesPage } from './features/cases/CasesPage'
 import { DictionariesPage } from './features/dictionaries/DictionariesPage'
-import { CaseContextBar } from './features/cases/CaseContextBar'
+import { WorksheetPage } from './features/cases/WorksheetPage'
 import { ErrorBoundary } from './shared/ui/ErrorBoundary'
 import { WorksheetRequiredNotice } from './shared/ui/WorksheetRequiredNotice'
 import { useWorkspace } from './shared/workspace'
@@ -26,6 +24,8 @@ export default function App() {
   useEffect(() => {
     const handler = (e: Event) => {
       const target = (e as CustomEvent<string>).detail
+      // ADR-039：Level 是工時表頁的步驟 3，不再是獨立 tab
+      if (target === 'level') { useWorkspace.getState().setWorksheetStep(3); setTab('wi'); return }
       if (target) setTab(target)
     }
     window.addEventListener('ddm:switch-tab', handler)
@@ -36,19 +36,9 @@ export default function App() {
     switch (tab) {
       case 'dashboard':    return <DashboardPage />
       // MOST 工作台（workbench-v3）與 WI 專案（wi-project）依 ADR-038 D4 移除畫面（W6）；後端與資料保留
-      // 'wi'（WiWorkbench 工時表編輯器）僅由分析案件的「編輯工時表／新建案件」入口到達
-      //（ADR-021 Phase 3：案件情境頁＝CaseContextBar＋編輯器；無 activeWs 時導回分析案件）
+      // 'wi'＝工時表頁（ADR-039 D5：狀態列＋四個步驟），只從工時表清單或新增工時表進入
       case 'wi':
-        return activeWs ? (
-          <>
-            <CaseContextBar current="wi" />
-            <WiWorkbench />
-          </>
-        ) : (
-          <WorksheetRequiredNotice />
-        )
-      // ADR-039 U1：Level 不在側欄，只從工時表頁頂部切過來（沒開工時表時 LevelSystem 自己提示）
-      case 'level':   return activeWs ? (<><CaseContextBar current="level" /><LevelSystem /></>) : <LevelSystem />
+        return activeWs ? <WorksheetPage /> : <WorksheetRequiredNotice />
       case 'ruleset': return <DictionaryPage />
       case 'case':    return <CasesPage />
       case 'users':        return <UsersPanel />

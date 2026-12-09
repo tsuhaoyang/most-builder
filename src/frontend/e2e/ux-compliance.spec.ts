@@ -542,6 +542,7 @@ test.describe('§C-01 動作清單 12 欄表格結構 (checklist C-01)', () => {
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
     await page.waitForLoadState('networkidle')
+    await page.getByTestId('ws-step-2').click()  // ADR-039：工時表在步驟 2
     const tableHead = page.locator('thead')
     await expect(tableHead.getByText('#')).toBeVisible()
     await expect(tableHead.getByText('手')).toBeVisible()
@@ -697,6 +698,7 @@ async function gotoWorksheet(page: Page, dsxUiUrl: string | null, identity = ADM
   // 「歷史版唯讀」註解）——viewer 也能點進來，只是進去後是唯讀模式。
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.waitForLoadState('networkidle')
+  await page.getByTestId('ws-step-2').click()  // DSX 3D 入口在工時表標頭（步驟 2）
 }
 
 test.describe('§H-DSX3D DSX 3D 擺放介面入口', () => {
@@ -985,7 +987,8 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(bar.getByText('Product X / SKU 001 · 版本 v1')).toBeVisible()
     await expect(bar.getByText('草稿')).toBeVisible()
 
-    // 情境列下方即 WiWorkbench 編輯器（工時表表頭存在）
+    // 步驟 2 是工時表
+    await page.getByTestId('ws-step-2').click()
     await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
 
     // 返回動線：情境列返回鈕 → 分析案件清單
@@ -1113,21 +1116,28 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(page.getByRole('button', { name: '＋ 新增工時表' })).not.toBeVisible()
   })
 
-  test('G-03-6: Level 不在側欄，從工時表頁頂部切換進入，可切回工時表（ADR-039 U1）', async ({ page }) => {
+  test('G-03-6: 工時表頁四個步驟分頁；Level 是步驟 3；切步驟不遺失未存檔修改（ADR-039 D5）', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
     await expect(page.locator('nav').first().getByRole('button', { name: /Level/ })).toHaveCount(0)
     await clickNavAndWait(page, /工時表/)
     await page.getByTestId('case-row').first().click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
+    const tabs = page.getByRole('tablist', { name: '工時表步驟' }).getByRole('tab')
+    await expect(tabs).toHaveText(['1. 輸入與審核', '2. 動作與距離', '3. 工序關係', '4. 核准與匯出'])
+    await expect(page.getByTestId('ws-step-1')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByTestId('editor-add')).toBeVisible()           // 步驟 1：編輯器
+    await expect(page.locator('thead').getByText('Base TMU')).toHaveCount(0)
+    await page.getByTestId('ws-next').click()                            // 下一步 → 步驟 2
+    await expect(page.getByTestId('ws-step-2')).toHaveAttribute('aria-selected', 'true')
     await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
-    await page.getByTestId('context-step-level').click()
-    await expect(page.getByTestId('context-step-level')).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.locator('thead').getByText('Base TMU')).toHaveCount(0)  // 編輯器已換成 Level 頁
-    await expect(page.getByTestId('case-context-bar')).toBeVisible()
-    await page.getByTestId('context-step-wi').click()
-    await expect(page.getByTestId('context-step-wi')).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
+    await page.getByTestId('ws-step-3').click()
+    await expect(page.getByTestId('editor-add')).toHaveCount(0)
+    await page.getByTestId('ws-step-4').click()
+    await expect(page.getByTestId('ws-step-4-panel')).toBeVisible()
+    await expect(page.getByTestId('ws-next')).toHaveCount(0)
+    await page.getByTestId('ws-step-1').click()
+    await expect(page.getByTestId('editor-add')).toBeVisible()
   })
 
   test('G-03-7: 清單一列一個 SKU＋線別；線別空白顯示「預設線別」（ADR-039 D3）', async ({ page }) => {

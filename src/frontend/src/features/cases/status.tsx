@@ -1,4 +1,4 @@
-// 案件狀態顯示（CasesPage 與 CaseContextBar 共用，ADR-021 Phase 3 抽出）
+// 案件狀態顯示（CasesPage 與 WorksheetPage 共用，ADR-021 Phase 3 抽出）
 //
 // 狀態**標籤**（文字）與**徽章配色**在此分家：文字進 i18n 的 `status.*`（ADR-032
 // Phase A 第 4 批），配色留在各自的元件——儀表板的 rule-set 卡多一個 `published`

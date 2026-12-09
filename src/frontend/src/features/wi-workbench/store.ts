@@ -50,6 +50,8 @@ interface WiState {
   /** R1：server revision；save 時作 base_revision */
   revisionNo: number | null
   contentHash: string | null
+  /** 目前表上載入的是哪一份工時表（同一份、同一 revision 又有未存檔修改時，重新掛載的元件不得用伺服器資料蓋掉） */
+  loadedWsId: string | null
   addRow: (r: Row) => void
   delRow: (id: string) => void
   setRows: (rows: Row[]) => void
@@ -71,6 +73,7 @@ export const useWiStore = create<WiState>((set, get) => ({
   levelBaseline: null,
   revisionNo: null,
   contentHash: null,
+  loadedWsId: null,
   addRow: (r) => set((s) => ({ rows: [...s.rows, r], dirty: true })),
   delRow: (id) => set((s) => ({ rows: s.rows.filter((x) => x.id !== id), dirty: true })),
   setRows: (rows) => set({ rows, dirty: true }),
