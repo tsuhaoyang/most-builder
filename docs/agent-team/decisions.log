@@ -58,3 +58,4 @@
 2026-12-09	wi-workbench	NewCaseModal.tsx, catalog/api.ts, schemas/v2/catalog.py, catalog_service.py, ADR-039 §5	U2：新增工時表依最新版決定動作（草稿→只繼續；已核准→複製＋空白＋較舊草稿）；就地建產品與 SKU；後端名稱代碼檢查與並發 409	feat/u2-new-worksheet
 2026-12-09	wi-workbench	WorksheetPage.tsx, WiWorkbench.tsx, useWorksheetWorkspace.ts, store.ts, workspace.ts, App.tsx, ADR-039 D5/§5	U3：工時表頁狀態列＋四步驟分頁；切步驟不遺失未存檔修改、離開才確認；完成標示僅提示；距離面板與步驟 4 為過渡	feat/u3-step-tabs
 2026-12-09	wi-workbench	Step4Panel.tsx, ExportActions.tsx, AuditTimeline.tsx, CasesPage.tsx, AppLayout.tsx, worksheet_service._version_info, ADR-039, BACKLOG BL-ENG-25	U4：核准、退役、匯出、歷程移到步驟 4；核准錯誤指回並標出該列；標頭匯入移除；最新版限制後端補擋列 BL-ENG-25	feat/u4-step4-approve
+2026-12-09	wi-workbench	DashboardPage.tsx, CasesPage.tsx, cases/open.ts, cases_service.py, schemas/v2/cases.py, routes/v2/cases.py, ADR-039, BACKLOG BL-ENG-26	U5：首頁我的草稿／待核准（所有草稿）／最近編輯；清單待辦欄與只看我的；/cases 加法欄位與 mine、order；送核狀態列 BL-ENG-26；ADR-039 U1–U5 完成	feat/u5-home
