@@ -1,0 +1,151 @@
+// 工時表頁步驟 4：核准與匯出（ADR-039 D5）。
+//
+// 檢查清單只是提示（以畫面上的列為準，含未存檔）；能不能核准一律由後端決定。
+// 核准被擋時依錯誤碼指回對應步驟：DISTANCE_STATUS_MISSING → 步驟 2（列出列號）；level 相關 → 步驟 3。
+// 狀態流轉只在該線別最新版上（守則 §1：避免同一線別出現兩個已核准版）。
+import { useTranslation } from 'react-i18next'
+import { ApiError } from '../../shared/api/client'
+import { useMe, canPublish, isAdmin } from '../../shared/auth/useMe'
+import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
+import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
+import { useWiStore } from '../wi-workbench/store'
+import { useLevelStore } from '../level-system/store'
+import { useWorksheet } from '../wi-workbench/api'
+import { useDrafts } from '../wi-workbench/drafts/api'
+import { useApproveWorksheet, useRetireWorksheet, useWorksheetVersions, isLatestOfLine } from './api'
+import { ExportActions } from './ExportActions'
+import { AuditTimeline } from './AuditTimeline'
+
+const LEVEL_CODES = new Set(['LEVEL_VALIDATION_FAILED', 'LEVEL_VALIDATION_REQUIRED', 'LEVEL_POLICY_MISMATCH'])
+
+/** 核准錯誤要指回哪一步、列出哪些列號（後端只列前幾列，總數看 missing_count）。 */
+function approveBlock(e: unknown): { step: WorksheetStep; rows?: { list: string; count: number }; ids?: string[] } | null {
+  if (!(e instanceof ApiError)) return null
+  if (LEVEL_CODES.has(e.code ?? '')) return { step: 3 }
+  if (e.code !== 'DISTANCE_STATUS_MISSING') return null
+  const d = (e.detail as { detail?: { rows?: Array<{ seq_no: number; wi_row_id?: string }>; missing_count?: number } } | null)?.detail
+  const ids = (d?.rows ?? []).map((r) => r.wi_row_id).filter((x): x is string => typeof x === 'string')
+  const seqs = (d?.rows ?? []).map((r) => r.seq_no).filter((n) => Number.isInteger(n))
+  if (!seqs.length) return { step: 2, ids }
+  return {
+    step: 2, ids,
+    rows: { list: seqs.map((n) => `#${n}`).join(', '), count: Number.isInteger(d?.missing_count) ? d!.missing_count! : seqs.length },
+  }
+}
+
+export function Step4Panel({ worksheetId }: { worksheetId: string }) {
+  const { t, i18n } = useTranslation()
+  const { data: me } = useMe()
+  const setStep = useWorkspace((s) => s.setWorksheetStep)
+  const versions = useWorksheetVersions(worksheetId)
+  const { data: wsData } = useWorksheet(worksheetId)
+  const { data: drafts } = useDrafts(worksheetId)
+  const rows = useWiStore((s) => s.rows)
+  // 表、level 任一變動都要重算「未存檔」（hasUnsaved 也比對 level 快照）
+  useWiStore((s) => s.dirty)
+  useWiStore((s) => s.levelBaseline)
+  useLevelStore((s) => s.levelMap)
+  const unsaved = useWiStore.getState().hasUnsaved()
+  const approve = useApproveWorksheet(worksheetId)
+  const retire = useRetireWorksheet(worksheetId)
+
+  const status = versions.data?.status ?? wsData?.status ?? ''
+  const latest = isLatestOfLine(versions.data)
+  const checkRequired = !!wsData?.distance_check_required
+  const unmarked = checkRequired ? rows.filter((r) => !r.distanceStatus).length : 0
+  const openDrafts = (drafts?.items ?? []).filter((d) => d.status === 'pending' || d.status === 'confirmed').length
+  const block = approve.isError ? approveBlock(approve.error) : null
+
+  const canApprove = status === 'draft' && canPublish(me) && latest
+  const canRetire = status === 'approved' && isAdmin(me) && latest
+
+  // 核准／退役後同步狀態列的狀態
+  const syncMeta = (next: string) => {
+    const meta = useWorkspace.getState().activeCaseMeta
+    if (meta) useWorkspace.getState().setActiveCase(worksheetId, { ...meta, status: next })
+  }
+
+  // ok：true 已就緒、false 要處理、null 由核准時後端檢查（畫面無法事先判斷）
+  type Item = { key: string; ok: boolean | null; text: string; step?: WorksheetStep }
+  const items: Item[] = [
+    { key: 'rows', ok: rows.length > 0, text: rows.length > 0 ? t('cases.step4.rowsOk', { count: rows.length }) : t('cases.step4.rowsNone'), step: 1 },
+    { key: 'unsaved', ok: !unsaved, text: unsaved ? t('cases.step4.unsaved') : t('cases.step4.saved'), step: 2 },
+    { key: 'drafts', ok: openDrafts === 0, text: openDrafts ? t('cases.step4.drafts', { count: openDrafts }) : t('cases.step4.draftsNone'), step: 1 },
+    {
+      key: 'distance', ok: unmarked === 0, step: 2,
+      text: !checkRequired ? t('cases.step4.distanceNotRequired') : unmarked ? t('cases.step4.distance', { count: unmarked }) : t('cases.step4.distanceOk'),
+    },
+    { key: 'level', ok: null, text: t('cases.step4.level'), step: 3 },
+  ]
+
+  return (
+    <div className="space-y-4" data-testid="ws-step-4-panel">
+      <section className="bg-white rounded-xl border p-4 space-y-2">
+        <h2 className="font-semibold">{t('cases.step4.checkTitle')}</h2>
+        <p className="text-xs text-slate-500">{t('cases.step4.checkHint')}</p>
+        <ul className="space-y-1 text-sm" data-testid="ws-checklist">
+          {items.map((it) => (
+            <li key={it.key} className="flex items-center gap-2" data-testid={`check-${it.key}`} data-ok={it.ok}>
+              <span className={it.ok ? 'text-emerald-600' : it.ok === false ? 'text-amber-600' : 'text-slate-400'} aria-hidden>
+                {it.ok ? '✓' : it.ok === false ? '!' : '·'}
+              </span>
+              <span className="flex-1">{it.text}</span>
+              {it.step && it.ok !== true && (
+                <button type="button" className="text-xs text-sky-700 underline" onClick={() => setStep(it.step!)}>
+                  {t('cases.step4.goStep', { step: it.step })}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="bg-white rounded-xl border p-4 space-y-2">
+        <h2 className="font-semibold">{t('cases.step4.approveTitle')}</h2>
+        {!latest && versions.data && <p className="text-sm text-amber-700" data-testid="step4-not-latest">{t('cases.step4.notLatest')}</p>}
+        {/* 核准的是伺服器上的版本：表上還有未存檔修改時先存檔 */}
+        {canApprove && unsaved && <p className="text-sm text-amber-700" data-testid="step4-save-first">{t('cases.step4.saveFirst')}</p>}
+        {status === 'draft' && !canPublish(me) && <p className="text-xs text-slate-500">{t('cases.step4.needApprover')}</p>}
+        <div className="flex flex-wrap gap-2">
+          {canApprove && (
+            <button type="button" disabled={approve.isPending || unsaved} data-testid="step4-approve"
+              onClick={() => approve.mutate(undefined, { onSuccess: () => syncMeta('approved') })}
+              className="px-3 py-1.5 bg-emerald-600 text-white rounded text-sm disabled:opacity-40 hover:bg-emerald-700">
+              {approve.isPending ? t('cases.detail.processing') : t('cases.detail.approve')}
+            </button>
+          )}
+          {canRetire && (
+            <button type="button" disabled={retire.isPending} data-testid="step4-retire"
+              onClick={() => { if (window.confirm(t('cases.step4.retireConfirm'))) retire.mutate(undefined, { onSuccess: () => syncMeta('retired') }) }}
+              className="px-3 py-1.5 bg-slate-600 text-white rounded text-sm disabled:opacity-40 hover:bg-slate-700">
+              {retire.isPending ? t('cases.detail.processing') : t('cases.detail.retire')}
+            </button>
+          )}
+          {status === 'approved' && <span className="text-sm text-emerald-700" data-testid="step4-approved">{t('cases.step4.approved')}</span>}
+        </div>
+        {approve.isError && (
+          <div className="text-sm text-red-600" data-testid="approve-error" role="alert">
+            {t('cases.detail.approveFailed', { message: resolveErrorMessage(approve.error, i18n) })}
+            {block?.rows && <span className="block">{t('cases.detail.distanceMissingRows', block.rows)}</span>}
+            {block && (
+              <button type="button" className="block text-sky-700 underline" data-testid="approve-error-go" onClick={() => { useWorkspace.getState().setFocusRowIds(block.ids ?? []); setStep(block.step) }}>
+                {t('cases.step4.goStep', { step: block.step })}
+              </button>
+            )}
+          </div>
+        )}
+        {retire.isError && (
+          <p className="text-sm text-red-600">{t('cases.detail.retireFailed', { message: resolveErrorMessage(retire.error, i18n) })}</p>
+        )}
+      </section>
+
+      <section className="bg-white rounded-xl border p-4">
+        <ExportActions key={worksheetId} worksheetId={worksheetId} />
+      </section>
+
+      <section className="bg-white rounded-xl border p-4">
+        <AuditTimeline processVersionId={versions.data?.process_version_id ?? null} userCanPublish={canPublish(me)} />
+      </section>
+    </div>
+  )
+}

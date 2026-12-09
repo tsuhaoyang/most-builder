@@ -29,6 +29,9 @@ const VIEWER_ME = { employee_no: 'TEST_VIEWER', roles: [], level: 0 }
 /** approver 身分 (level=2, canPublish=true) */
 const APPROVER_ME = { employee_no: 'TEST_APPROVER', roles: ['approver'], level: 2 }
 
+/** analyst 身分 (level=1, canEdit=true, canPublish=false) */
+const ANALYST_ME = { employee_no: 'TEST_ANALYST', roles: ['analyst'], level: 1 }
+
 // ─── Minimal valid RuleSetOptions (prevents ActionModuleWorkspace spinner) ────
 
 const MOCK_OPTS = {
@@ -196,9 +199,22 @@ async function setupRoutes(
   cases: unknown = { total: 0, items: [] },
   /** GET /api/v2/skus/{id}/worksheets — NewCaseModal 判斷「此 SKU 是否已有版本」 */
   skuWorksheets: unknown = [],
+  /** GET /api/v2/worksheets/{id}/versions — 步驟 4 判斷狀態與是否該線別最新版（預設：唯一一版、草稿） */
+  versionsInfo: { status?: string; latest?: boolean } = {},
 ) {
   await page.route('/api/**', route => {
     const url = route.request().url()
+
+    if (url.match(/\/api\/v2\/worksheets\/[^/]+\/versions$/)) {
+      const ws = url.split('/worksheets/')[1].split('/')[0]
+      const status = versionsInfo.status ?? 'draft'
+      const cur = { version_no: 'v1', status, worksheet_id: ws, is_current: true, process_version_id: 'pv-001', model_label: null }
+      const versions = versionsInfo.latest === false
+        ? [cur, { ...cur, version_no: 'v2', worksheet_id: 'ws-newer', is_current: false, process_version_id: 'pv-newer' }]
+        : [cur]
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        worksheet_id: ws, version_no: 'v1', status, sku_id: 'sk1', process_version_id: 'pv-001', model_label: null, versions }) })
+    }
 
     // Identity
     if (url.includes('/api/v2/me')) {
@@ -789,17 +805,19 @@ test.describe('§G-01 分析案件清單 (checklist G-01)', () => {
     await expect(page.getByText('已核准').first()).toBeVisible()
   })
 
-  test('G-01-3: 點選案件後出現右側詳情面板', async ({ page }) => {
-    // Click on the first case item
+  test('G-01-3: 點選後右側詳情只有版本資訊與「編輯工時表」（核准、匯出在步驟 4，ADR-039 U4）', async ({ page }) => {
     await page.getByText('組裝站作業').click()
-    // Detail panel shows case name as heading and action buttons
     await expect(page.getByRole('heading', { name: '組裝站作業' })).toBeVisible()
-    await expect(page.getByRole('button', { name: '下載報表' })).toBeVisible()
     await expect(page.getByRole('button', { name: '編輯工時表' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '下載報表' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '核准', exact: true })).toHaveCount(0)
+    await expect(page.getByTestId('detail-step4-hint')).toBeVisible()
   })
 
-  test('G-01-4: 案件詳情含匯出操作區（ADR-021：原頂層匯出 tab 的五種操作）', async ({ page }) => {
+  test('G-01-4: 步驟 4 含五種匯出操作與 WI 預覽（ADR-039 U4）', async ({ page }) => {
     await page.getByText('組裝站作業').click()
+    await page.getByRole('button', { name: '編輯工時表' }).click()
+    await page.getByTestId('ws-step-4').click()
     // 五種匯出操作：wi-preview / excel / lb-csv / report.xlsx / lb-api dry-run
     await expect(page.getByRole('button', { name: 'WI 預覽' })).toBeVisible()
     await expect(page.getByRole('button', { name: '下載 Excel' })).toBeVisible()
@@ -862,8 +880,8 @@ test.describe('§G-01b 案件清單版本折疊 (P1-C)', () => {
   // review #1：狀態流轉只允許在代表版（守則 §1 案件＝單一當前狀態）
   test('G-01b-4: 歷史版不可狀態流轉／不可編輯（admin：代表版 draft 有核准鈕，歷史 draft 沒有）', async ({ page }) => {
     await page.getByText('組裝站作業').click()
-    // 代表版 v3 = draft + admin → 核准鈕在（exact:true 避開狀態篩選 tab「已核准」/「已退役」）
-    await expect(page.getByRole('button', { name: '核准', exact: true })).toBeVisible()
+    // ADR-039 U4：清單詳情不再有核准／退役；代表版可編輯
+    await expect(page.getByRole('button', { name: '核准', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: '編輯工時表' })).toBeEnabled()
 
     await page.getByRole('button', { name: '展開版本歷史' }).click()
@@ -888,15 +906,48 @@ test.describe('§G-01b 案件清單版本折疊 (P1-C)', () => {
 // ─── § G-02: 動作按鈕角色 gating ─────────────────────────────────────────────
 
 test.describe('§G-02 動作按鈕角色 gating (checklist G-01)', () => {
-  test('G-02-1: approver + draft → 顯示「核准」按鈕', async ({ page }) => {
+  test('G-02-1: approver + draft（該線別最新版）→ 步驟 4 顯示「核准」', async ({ page }) => {
     await setupRoutes(page, APPROVER_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
     await clickNavAndWait(page, /工時表/)
-    // Click the draft case
     await page.getByText('組裝站作業').click()
-    // canApprove = (status==='draft') && canPublish (level>=2) → true
-    // exact:true avoids matching '已核准' status-filter tab which contains '核准'
-    await expect(page.getByRole('button', { name: '核准', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '編輯工時表' }).click()
+    await page.getByTestId('ws-step-4').click()
+    await expect(page.getByTestId('step4-approve')).toBeVisible()
+    await expect(page.getByTestId('ws-checklist')).toBeVisible()
+  })
+
+  test('G-02-1b: analyst + draft → 步驟 4 沒有核准、提示需要主管權限', async ({ page }) => {
+    await setupRoutes(page, ANALYST_ME, MOCK_CASES_DRAFT)
+    await gotoAndWait(page)
+    await clickNavAndWait(page, /工時表/)
+    await page.getByText('組裝站作業').click()
+    await page.getByRole('button', { name: '編輯工時表' }).click()
+    await page.getByTestId('ws-step-4').click()
+    await expect(page.getByTestId('step4-approve')).toHaveCount(0)
+    await expect(page.getByText('核准需要主管（approver）以上權限。')).toBeVisible()
+  })
+
+  test('G-02-1c: 不是該線別最新版 → 步驟 4 不能核准（守則 §1）', async ({ page }) => {
+    await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT, [], { latest: false })
+    await gotoAndWait(page)
+    await clickNavAndWait(page, /工時表/)
+    await page.getByText('組裝站作業').click()
+    await page.getByRole('button', { name: '編輯工時表' }).click()
+    await page.getByTestId('ws-step-4').click()
+    await expect(page.getByTestId('step4-not-latest')).toBeVisible()
+    await expect(page.getByTestId('step4-approve')).toHaveCount(0)
+  })
+
+  test('G-02-1d: admin + 已核准（最新版）→ 步驟 4 有退役', async ({ page }) => {
+    await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT, [], { status: 'approved' })
+    await gotoAndWait(page)
+    await clickNavAndWait(page, /工時表/)
+    await page.getByText('組裝站作業').click()
+    await page.getByRole('button', { name: '編輯工時表' }).click()
+    await page.getByTestId('ws-step-4').click()
+    await expect(page.getByTestId('step4-retire')).toBeVisible()
+    await expect(page.getByTestId('step4-approved')).toBeVisible()
   })
 
   test('G-02-2: viewer + approved → 不顯示「退役」按鈕', async ({ page }) => {

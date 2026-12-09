@@ -75,3 +75,20 @@ async def test_names_and_codes_are_trimmed_and_bounded(client):
     s = await client.post("/api/v2/skus", json={"product_id": pid, "sku_code": f" U2-{sfx} "})
     assert s.status_code == 201 and s.json()["sku_code"] == f"U2-{sfx}"
     assert (await client.post("/api/v2/skus", json={"product_id": pid, "sku_code": f"U2-{sfx}"})).status_code == 409
+
+
+async def test_versions_carry_process_version_and_line(client):
+    """ADR-039 U4（加法）：/worksheets/{id}/versions 帶這一版的 process_version_id 與線別，各版也帶。"""
+    site = await _a_site(client)
+    if not site:
+        pytest.skip("無 site（先跑 dev_seed_v2.py）")
+    p = await client.post("/api/v2/products", json={"site_id": site, "name_zh": "U4產品"})
+    s = await client.post("/api/v2/skus", json={"product_id": p.json()["id"], "sku_code": f"U4-{uuid.uuid4().hex[:6]}"})
+    sid = s.json()["id"]
+    a = (await client.post(f"/api/v2/skus/{sid}/worksheets", json={"model_label": "L1"})).json()["worksheet_id"]
+    b = (await client.post(f"/api/v2/skus/{sid}/worksheets", json={})).json()["worksheet_id"]
+    v = (await client.get(f"/api/v2/worksheets/{a}/versions")).json()
+    assert v["model_label"] == "L1" and v["process_version_id"]
+    assert [(x["model_label"], x["is_current"]) for x in v["versions"]] == [("L1", True), (None, False)]
+    assert all(x["process_version_id"] for x in v["versions"])
+    assert (await client.get(f"/api/v2/worksheets/{b}/versions")).json()["model_label"] is None

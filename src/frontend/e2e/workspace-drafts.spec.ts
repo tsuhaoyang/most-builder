@@ -455,32 +455,6 @@ test('匯入草稿顯示 Excel 數量的預填依據', async ({ page }) => {
 })
 
 
-test('標頭「匯入 Excel」直接打開工作區的整份上傳（不再有直接寫入的舊流程）', async ({ page }) => {
-  const fake = new FakeDrafts()
-  await install(page, fake)
-  await enterWorkspace(page)
-  await page.getByTestId('input-mode-manual').click()
-  await page.getByRole('button', { name: /匯入 Excel/ }).click()
-  await expect(page.getByTestId('upload-entry')).toBeVisible()
-  await expect(page.getByTestId('input-mode-upload')).toHaveAttribute('aria-selected', 'true')
-  await expect(page.getByRole('heading', { name: /匯入 Excel/ })).toHaveCount(0)
-})
-
-
-test('沒有開啟工時表時按標頭「匯入 Excel」：之後開工時表不會自動跳到上傳', async ({ page }) => {
-  const fake = new FakeDrafts()
-  await install(page, fake)
-  await page.goto('/')
-  await page.waitForLoadState('networkidle')
-  await page.getByRole('button', { name: /匯入 Excel/ }).click()
-  await expect(page.getByText('請先從「工時表」清單打開一份工時表')).toBeVisible()
-  await page.getByRole('button', { name: '前往工時表清單' }).click()
-  await page.getByText('工作區測試').click()
-  await page.getByRole('button', { name: '編輯工時表' }).click()
-  await expect(page.getByTestId('draft-area')).toBeVisible()
-  await expect(page.getByTestId('input-mode-manual')).toHaveAttribute('aria-selected', 'true')
-})
-
 test('AI 回了不認得的代碼：草稿列顯示要逐格核對的提示', async ({ page }) => {
   const fake = new FakeDrafts()
   fake.add({ cycle: GM, narrative: '按壓卡扣' }, { source: 'ai_service',

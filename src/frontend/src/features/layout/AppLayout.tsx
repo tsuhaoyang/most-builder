@@ -9,9 +9,6 @@ interface AppLayoutProps {
   activeTab: string
   onTabChange: (id: string) => void
   me?: Me
-  /** If true, the "匯入 Excel" button is shown in the header */
-  canEdit?: boolean
-  onImportClick?: () => void
   children: ReactNode
 }
 
@@ -32,8 +29,6 @@ export function AppLayout({
   activeTab,
   onTabChange,
   me,
-  canEdit,
-  onImportClick,
   children,
 }: AppLayoutProps) {
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -62,16 +57,8 @@ export function AppLayout({
           <h1 className="font-semibold text-sm tracking-wide m-0 leading-none">{t('header.appTitle')}</h1>
         </div>
 
-        {/* Right: import button (if permitted) + language switcher + user info */}
+        {/* Right: language switcher + user info（ADR-039 U4：標頭不再有匯入按鈕） */}
         <div className="flex items-center gap-3">
-          {canEdit && onImportClick && (
-            <button
-              onClick={onImportClick}
-              className="px-2 py-1 text-xs rounded border border-white/30 text-white/80 hover:bg-white/10 transition-colors"
-            >
-              {t('header.importExcel')}
-            </button>
-          )}
           <LocaleSwitcher />
           <span className="text-xs text-white/70">
             {me?.employee_no ?? '…'}

@@ -7,7 +7,6 @@ const zhTW = {
   header: {
     appTitle: 'MOST Workbench',
     toggleSidebarAria: '開啟/關閉側欄',
-    importExcel: '匯入 Excel',
   },
   nav: {
     dashboard: '首頁',
@@ -1437,6 +1436,7 @@ const zhTW = {
       collapseVersions: '收合版本歷史',
     },
     detail: {
+      step4Hint: '核准、退役、匯出與簽核歷程在工時表頁的步驟 4「核准與匯出」。',
       latest: '最新',
       history: '歷史',
       versionTotal: '（共 {{count}} 版）',
@@ -1477,6 +1477,27 @@ const zhTW = {
       loading: '載入中…',
       empty: '尚無歷程記錄',
     },
+    step4: {
+      checkTitle: '核准前檢查',
+      checkHint: '這裡只是提醒，能不能核准由系統在按下「核准」時檢查。',
+      rowsOk: '工時表有 {{count}} 列',
+      rowsNone: '工時表還沒有列',
+      unsaved: '有未存檔的修改',
+      saved: '沒有未存檔的修改',
+      drafts: '編輯區還有 {{count}} 列沒寫入工時表',
+      draftsNone: '編輯區沒有待寫入的列',
+      distance: '{{count}} 列未標距離狀態',
+      distanceOk: '每一列都已標距離狀態',
+      distanceNotRequired: '這份工時表不要求距離檢查',
+      level: '工序關係（Level）在核准時檢查',
+      goStep: '前往步驟 {{step}}',
+      approveTitle: '核准',
+      notLatest: '這不是該線別的最新版，不能核准或退役。',
+      needApprover: '核准需要主管（approver）以上權限。',
+      saveFirst: '表上還有未存檔的修改。核准的是已存檔的版本，請先到步驟 2 存檔。',
+      approved: '這一版已核准。要修改請在清單「新增工時表」從這一版複製開新版本。',
+      retireConfirm: '確定要退役這一版？',
+    },
     page: {
       step1: '輸入與審核',
       step2: '動作與距離',
@@ -1489,8 +1510,6 @@ const zhTW = {
       unsavedConfirm: '工時表有未存檔的修改，離開這一頁會遺失。確定要離開嗎？',
       todoDrafts: '編輯區還有 {{count}} 列沒寫入',
       todoDistance: '{{count}} 列未標距離',
-      step4Hint: '核准、退役、匯出與簽核歷程目前請在工時表清單點選這份工時表後操作。',
-      step4Go: '前往工時表清單',
     },
     contextBar: {
       back: '← 返回工時表清單',
