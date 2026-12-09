@@ -484,7 +484,8 @@ test('有未存檔修改時返回清單：確認離開後再打開同一份，�
   await page.getByRole('row').filter({ hasText: '既有列' }).getByRole('button').last().click()
   await expect(page.getByText('既有列')).toHaveCount(0)
   await page.getByRole('button', { name: '← 返回工時表清單' }).click()
-  await page.getByText('工作區測試').click()
+  // 清單會自動選回剛開的那份（右側標題同名）：點清單列本身
+  await page.getByTestId('case-row-sku').filter({ hasText: '工作區測試' }).click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.getByTestId('ws-step-2').click()
   await expect(page.getByText('既有列')).toBeVisible()

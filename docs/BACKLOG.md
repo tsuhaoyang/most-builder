@@ -420,3 +420,10 @@
 - **要做**：`publish`／`retire` 在後端檢查該版是否為同 SKU＋同線別（`coalesce(model_label,'')`）的最新版，不是就回 409；補 integration 測試（舊版核准、舊版退役被擋，最新版照常）。
 - **時機**：12 月底整體驗收前。
 - **對應文件**：[ADR-039](decisions/ADR-039-worksheet-centered-flow.md) D5（U4 追記）。
+
+## BL-ENG-26 — 「送核」狀態，讓首頁「待核准」只列真正送核的工時表
+
+- **現況**：系統沒有「已送核」的概念。首頁「待核准」卡列的是所有草稿（含還在編輯的），approver 以上才看得到、點了開到步驟 4。
+- **要做**：若要真正的待核准清單，需新增「送核」動作與狀態。這是狀態機決策，需 Howard 核可，可能要新開 ADR；定案後再改 `GET /api/v2/cases` 與首頁卡的篩選。
+- **時機**：12 月底上線後評估。
+- **對應文件**：[ADR-039](decisions/ADR-039-worksheet-centered-flow.md) D2、§5（U5 追記）。

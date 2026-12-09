@@ -518,32 +518,40 @@ test.describe('§A-03 視覺 Token 主內容區 (checklist A-03)', () => {
   })
 })
 
-// ─── § A-04: 儀表板 (ADR-021 Phase 1 最小儀表板) ─────────────────────────────
+// ─── § A-04: 首頁（ADR-039 U5）───────────────────────────────────────────────
 
-test.describe('§A-04 儀表板 (ADR-021)', () => {
-  test('A-04-1: 預設 tab 為儀表板，三張卡齊備', async ({ page }) => {
+test.describe('§A-04 首頁 (ADR-039 U5)', () => {
+  test('A-04-1: 預設為首頁：我的草稿、待核准、最近編輯、MOST 字典總覽', async ({ page }) => {
+    const seen: string[] = []
+    page.on('request', (r) => { if (r.url().includes('/api/v2/cases')) seen.push(new URL(r.url()).search) })
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_2)
     await gotoAndWait(page)
     await expect(page.getByRole('heading', { name: '首頁' })).toBeVisible()
-    // 卡 1：MOST 字典總覽（mock: MINIMOST_FACTORY_V2 published+active → 啟用中徽章）
     await expect(page.getByText('MOST 字典總覽')).toBeVisible()
-    await expect(page.getByText('MINIMOST_FACTORY_V2')).toBeVisible()
     await expect(page.getByText('啟用中')).toBeVisible()
-    // 卡 2：案件狀態統計
-    await expect(page.getByText('案件狀態統計')).toBeVisible()
-    // 卡 3：近期案件（mock 兩筆）
-    await expect(page.getByText('近期案件')).toBeVisible()
-    await expect(page.getByText('組裝站作業')).toBeVisible()
-    await expect(page.getByText('壓合站作業')).toBeVisible()
+    await expect(page.getByTestId('home-my-drafts')).toBeVisible()
+    await expect(page.getByTestId('home-pending')).toBeVisible()
+    await expect(page.getByTestId('home-recent')).toContainText('組裝站作業')
+    // 我的草稿＝mine+draft；最近編輯＝依最後編輯排序
+    expect(seen).toEqual(expect.arrayContaining([expect.stringContaining('mine=true'), expect.stringContaining('order=edited')]))
   })
 
-  test('A-04-2: 點近期案件 → 切到分析案件 tab', async ({ page }) => {
+  test('A-04-2: 點一筆直接打開工時表頁；待核准的開到步驟 4', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_2)
     await gotoAndWait(page)
-    await page.getByRole('button', { name: /組裝站作業/ }).click()
-    await page.waitForLoadState('networkidle')
-    // CasesPage 的狀態篩選 tab 出現，代表已切到分析案件
-    await expect(page.getByRole('button', { name: '全部', exact: true })).toBeVisible()
+    await page.getByTestId('home-recent-item').filter({ hasText: '組裝站作業' }).click()
+    await expect(page.getByTestId('case-context-bar')).toBeVisible()
+    await expect(page.getByTestId('ws-step-1')).toHaveAttribute('aria-selected', 'true')
+    await page.locator('nav').first().getByRole('button', { name: /首頁/ }).click()
+    await page.getByTestId('home-pending-item').first().click()
+    await expect(page.getByTestId('ws-step-4')).toHaveAttribute('aria-selected', 'true')
+  })
+
+  test('A-04-3: analyst 看不到「待核准」', async ({ page }) => {
+    await setupRoutes(page, ANALYST_ME, MOCK_CASES_2)
+    await gotoAndWait(page)
+    await expect(page.getByTestId('home-my-drafts')).toBeVisible()
+    await expect(page.getByTestId('home-pending')).toHaveCount(0)
   })
 })
 
@@ -781,7 +789,7 @@ test.describe('§H-DSX3D DSX 3D 擺放介面入口', () => {
 
 // ─── § G-01: 分析案件清單 ─────────────────────────────────────────────────────
 
-test.describe('§G-01 分析案件清單 (checklist G-01)', () => {
+test.describe('§G-01 工時表清單 (checklist G-01)', () => {
   test.beforeEach(async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_2)
     await gotoAndWait(page)
@@ -1022,7 +1030,7 @@ test.describe('§I-01 RBAC viewer 無主數據管理入口 (checklist I-01, A-02
 // ─── § G-03: 案件編輯情境頁 (ADR-021 Phase 3) ────────────────────────────────
 
 test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
-  test('G-03-1: 編輯工時表 → 案件情境列（返回鈕/案件名/產品鏈/狀態 badge）→ 返回分析案件', async ({ page }) => {
+  test('G-03-1: 編輯工時表 → 狀態列（返回鈕/名稱/產品鏈/狀態 badge）→ 返回工時表清單', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
     await clickNavAndWait(page, /工時表/)
@@ -1199,6 +1207,21 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(row.getByTestId('case-row-sku')).toHaveText('組裝站作業')
     await expect(row.getByTestId('case-row-line')).toHaveText('線別：預設線別')
     await expect(row).toContainText('Product X')
+  })
+
+  test('G-03-9: 清單待辦欄與「只看我的」（ADR-039 U5）', async ({ page }) => {
+    const withTodo = { total: 1, items: [{ ...MOCK_CASES_DRAFT.items[0], open_draft_count: 2, unmarked_count: 3, distance_check_required: true }] }
+    const seen: string[] = []
+    page.on('request', (r) => { if (r.url().includes('/api/v2/cases')) seen.push(new URL(r.url()).search) })
+    await setupRoutes(page, ADMIN_ME, withTodo)
+    await gotoAndWait(page)
+    await clickNavAndWait(page, /工時表/)
+    const todo = page.getByTestId('case-row').first().getByTestId('case-row-todo')
+    await expect(todo).toContainText('編輯區還有 2 列沒寫入')
+    await expect(todo).toContainText('3 列未標距離')
+    await expect(page.getByText('只看我的')).toBeVisible()
+    await page.getByTestId('case-mine-filter').check()
+    await expect.poll(() => seen.some((q) => q.includes('mine=true'))).toBe(true)
   })
 
   test('G-03-8: 產品篩選；切狀態分頁後篩選值失效時視同全部產品', async ({ page }) => {

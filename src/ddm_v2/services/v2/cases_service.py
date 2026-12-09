@@ -19,10 +19,11 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import String, cast, func, literal, over, select
+from sqlalchemy import String, cast, func, literal, or_, over, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.models.v2.org import Product, Site, Sku
+from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostCycle, MostWorksheet, ProcessVersion, WiRow
 
 
@@ -45,6 +46,20 @@ def _build_ranked_subquery(
         .where(WiRow.simo_group_id.is_(None))
         .group_by(WiRow.worksheet_id)
         .subquery("tmu_agg")
+    )
+
+    # ADR-039 U5（加法）：清單「待辦」欄——未標距離的列數、編輯區還沒寫入的草稿數（各一趟 group by，非 N+1）
+    unmarked_sub = (
+        select(WiRow.worksheet_id.label("ws_id"), func.count().label("n"))
+        .where(WiRow.distance_status.is_(None))
+        .group_by(WiRow.worksheet_id)
+        .subquery("unmarked_agg")
+    )
+    drafts_sub = (
+        select(WiDraftRow.worksheet_id.label("ws_id"), func.count().label("n"))
+        .where(WiDraftRow.status.in_(("pending", "confirmed")))
+        .group_by(WiDraftRow.worksheet_id)
+        .subquery("drafts_agg")
     )
 
     case_key = func.concat(
@@ -73,12 +88,20 @@ def _build_ranked_subquery(
             Site.id.label("site_id"),
             Site.name_zh.label("site_name"),
             tmu_sub.c.total_tmu.label("ws_total_tmu"),
+            ProcessVersion.created_by.label("created_by"),
+            MostWorksheet.last_edited_by.label("last_edited_by"),
+            MostWorksheet.last_edited_at.label("last_edited_at"),
+            MostWorksheet.distance_check_required.label("distance_check_required"),
+            func.coalesce(unmarked_sub.c.n, 0).label("unmarked_count"),
+            func.coalesce(drafts_sub.c.n, 0).label("open_draft_count"),
             case_key,
             over(func.row_number(), partition_by=case_key, order_by=rep_order).label("rn"),
             over(func.count(), partition_by=case_key).label("version_count"),
         )
         .join(MostWorksheet, MostWorksheet.process_version_id == ProcessVersion.id)
         .outerjoin(tmu_sub, tmu_sub.c.ws_id == MostWorksheet.id)
+        .outerjoin(unmarked_sub, unmarked_sub.c.ws_id == MostWorksheet.id)
+        .outerjoin(drafts_sub, drafts_sub.c.ws_id == MostWorksheet.id)
         .join(Sku, Sku.id == ProcessVersion.sku_id)
         .join(Product, Product.id == Sku.product_id)
         .join(Site, Site.id == Product.site_id)
@@ -101,6 +124,8 @@ async def list_cases(
     site_id: uuid.UUID | None = None,
     limit: int = 100,
     offset: int = 0,
+    mine: str | None = None,
+    order: str = "created",
 ) -> dict[str, Any]:
     """案件清單（案件級聚合＋歷史折疊＋分頁）。
 
@@ -108,19 +133,27 @@ async def list_cases(
     - 代表版：最新版（created_at DESC）
     - `status` 篩選代表版狀態（案件的「當前狀態」），`versions[]` 仍給完整歷史
     - `total` / `limit` / `offset` 都在**案件**層級
+    - `mine`（員工編號）：只留代表版由他建立或最後由他編輯的案件（ADR-039 U5「只看我的」「我的草稿」）
+    - `order`：`created`（預設，代表版建立時間）或 `edited`（最後編輯時間，沒編輯過用建立時間；首頁「最近編輯」）
     """
     ranked = _build_ranked_subquery(site_id)
 
     reps_q = select(ranked).where(ranked.c.rn == 1)
     if status:
         reps_q = reps_q.where(ranked.c.status == status)
+    if mine:
+        reps_q = reps_q.where(or_(ranked.c.created_by == mine, ranked.c.last_edited_by == mine))
 
     # total = 案件數（非版本數）
     total: int = (
         await session.execute(select(func.count()).select_from(reps_q.subquery("reps_cnt")))
     ).scalar_one()
 
-    page_q = reps_q.order_by(ranked.c.created_at.desc(), ranked.c.process_version_id.desc()).offset(offset).limit(limit)
+    if order == "edited":
+        sort = (func.coalesce(ranked.c.last_edited_at, ranked.c.created_at).desc(), ranked.c.process_version_id.desc())
+    else:
+        sort = (ranked.c.created_at.desc(), ranked.c.process_version_id.desc())
+    page_q = reps_q.order_by(*sort).offset(offset).limit(limit)
     reps = (await session.execute(page_q)).all()
 
     keys = [r.case_key for r in reps]
@@ -172,6 +205,13 @@ async def list_cases(
             "model_label": row.model_label,
             "version_count": row.version_count,
             "versions": history.get(row.case_key, []),
+            "created_by": row.created_by,
+            "last_edited_by": row.last_edited_by,
+            "last_edited_at": row.last_edited_at,
+            "distance_check_required": bool(row.distance_check_required),
+            # 只有開了距離檢查的工時表，未標距離才是核准待辦
+            "unmarked_count": int(row.unmarked_count) if row.distance_check_required else 0,
+            "open_draft_count": int(row.open_draft_count),
         })
 
     return {"total": total, "items": items}

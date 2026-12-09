@@ -230,3 +230,50 @@ async def test_list_cases_pagination_is_case_level(client, db_session):
     p1 = (await client.get("/api/v2/cases?limit=1&offset=1")).json()["items"]
     if p1:
         assert p0[0]["process_version_id"] != p1[0]["process_version_id"]
+
+
+async def test_list_cases_todo_counts_mine_and_edited_order(client, db_session):
+    """ADR-039 U5（加法）：待辦欄（未標距離只在開了檢查時計）、只看我的（代表版建立者或最後編輯者）、依最後編輯排序。"""
+    from ddm_v2.models.v2.wi_draft import WiDraftRow
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
+
+    sku_a, made_a = await _make_case(db_session, versions=[("v1", "draft", 0)], model_label="U5A")
+    sku_b, made_b = await _make_case(db_session, versions=[("v1", "draft", 1)], model_label="U5B")
+    pv_a = await db_session.get(ProcessVersion, uuid.UUID(made_a[0][0]))
+    pv_a.created_by = "IEC141289"
+    ws_a = await db_session.get(MostWorksheet, uuid.UUID(made_a[0][1]))
+    ws_a.distance_check_required = True
+    ws_b = await db_session.get(MostWorksheet, uuid.UUID(made_b[0][1]))
+    ws_b.last_edited_by = "SOMEONE_ELSE"
+    ws_b.last_edited_at = _dt.datetime(2030, 1, 1, tzinfo=_dt.timezone.utc)
+    for i in range(2):
+        db_session.add(WiRow(worksheet_id=ws_a.id, seq_no=i + 1, frequency=1))
+        db_session.add(WiRow(worksheet_id=ws_b.id, seq_no=i + 1, frequency=1))
+    sku_c, made_c = await _make_case(db_session, versions=[("v1", "draft", 2)], model_label="U5C")
+    ws_c = await db_session.get(MostWorksheet, uuid.UUID(made_c[0][1]))
+    ws_c.last_edited_by = "IEC141289"  # 我最後編輯的（不是我建立的）也算「我的」
+    now = _dt.datetime(2026, 1, 2, tzinfo=_dt.timezone.utc)
+    row_c = WiRow(worksheet_id=ws_c.id, seq_no=1, frequency=1)
+    db_session.add(row_c)
+    await db_session.flush()
+    common = dict(worksheet_id=ws_c.id, group_key="g", sort_order=1, source="manual", content={}, created_by="x")
+    db_session.add(WiDraftRow(**common, status="pending"))
+    db_session.add(WiDraftRow(**common, status="confirmed", confirmed_by="x", confirmed_at=now))
+    db_session.add(WiDraftRow(**common, status="committed", confirmed_by="x", confirmed_at=now,
+                              committed_by="x", committed_at=now, committed_wi_row_id=row_c.id))
+    await db_session.commit()
+
+    items = {i["worksheet_id"]: i for i in (await client.get("/api/v2/cases?limit=200")).json()["items"]}
+    a, b = items[made_a[0][1]], items[made_b[0][1]]
+    assert (a["unmarked_count"], a["distance_check_required"], a["created_by"]) == (2, True, "IEC141289")
+    assert (b["unmarked_count"], b["open_draft_count"], b["last_edited_by"]) == (0, 0, "SOMEONE_ELSE")  # 沒開檢查不計
+
+    c = {i["worksheet_id"]: i for i in (await client.get("/api/v2/cases?limit=200")).json()["items"]}[made_c[0][1]]
+    assert c["open_draft_count"] == 2  # committed 不算
+
+    mine = {i["worksheet_id"] for i in (await client.get("/api/v2/cases?mine=true&limit=200")).json()["items"]}
+    assert made_a[0][1] in mine and made_c[0][1] in mine and made_b[0][1] not in mine
+
+    edited = (await client.get("/api/v2/cases?order=edited&limit=5")).json()["items"]
+    assert edited[0]["worksheet_id"] == made_b[0][1]
+    assert (await client.get("/api/v2/cases?order=bogus")).status_code == 422

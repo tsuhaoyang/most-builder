@@ -39,6 +39,13 @@ class CaseOut(BaseModel):
     model_label: str | None = None       # 聚合鍵之一（MostWorksheet.model_label）
     version_count: int = 1               # 此案件的版本總數
     versions: list[CaseVersionBrief] = []  # 完整版本歷史（含代表版）
+    # ADR-039 U5（加法）：代表版的建立者、最後編輯者與待辦
+    created_by: str | None = None
+    last_edited_by: str | None = None
+    last_edited_at: datetime | None = None
+    distance_check_required: bool = False
+    unmarked_count: int = 0       # 開了距離檢查時，未標距離狀態的列數；沒開為 0
+    open_draft_count: int = 0     # 編輯區待確認＋已確認未寫入的草稿數
 
 
 class CaseListOut(BaseModel):

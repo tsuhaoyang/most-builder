@@ -1,10 +1,12 @@
-// Dashboard — ADR-021 Phase 1 minimal parity with v3 DashboardPage.
-// 三張卡：Rule-set 總覽 / 案件狀態統計 / 近期案件。
-// 一切數據來自後端 API（前端只聚合渲染，不計算 TMU、不寫死預設值）。
+// 首頁（ADR-039 D2）：我的草稿、待我核准（approver 以上）、最近編輯，點一筆直接打開工時表頁；另保留 MOST 字典總覽。
+// 一切數據來自後端 API（前端只渲染，不計算 TMU）。
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useRuleSetVersions } from '../dictionary/api'
 import { useCases, type CaseOut } from '../cases/api'
+import { openWorksheet } from '../cases/open'
+import { useMe, canPublish } from '../../shared/auth/useMe'
+import type { WorksheetStep } from '../../shared/workspace'
 import { useStatusLabel } from '../cases/status'
 
 // ─── Shared bits ──────────────────────────────────────────────────────────────
@@ -84,104 +86,53 @@ function RuleSetCard() {
   )
 }
 
-// ─── Card 2: 案件狀態統計 ─────────────────────────────────────────────────────
+// ─── 工時表清單卡（我的草稿／待我核准／最近編輯）─────────────────────────────
 
-// 標籤走共用的 `status.*`（見檔頭），這裡只列出要統計的狀態與其顏色。
-const COUNT_STYLES: { status: string; color: string }[] = [
-  { status: 'draft',    color: 'text-amber-600' },
-  { status: 'approved', color: 'text-emerald-600' },
-  { status: 'retired',  color: 'text-slate-500' },
-]
-
-/**
- * P1-C 語意檢查：`/api/v2/cases` 自 P1-A 起已是**案件級聚合**（一筆＝一案件，
- * status＝代表版狀態），故此卡計的是「案件數」而非「版本數」——標題「案件狀態統計」正確，
- * 只在副標把口徑寫明（依代表版＝最新版狀態），避免與版本鏈混淆。
- */
-function CaseStatsCard({ items, total, isLoading, error }: {
-  items: CaseOut[] | undefined
-  /** P1-A 契約的權威案件數（items 受後端 limit 截斷，不可用 items.length 代替） */
-  total: number | undefined
-  isLoading: boolean
-  error: unknown
-}) {
-  const { t } = useTranslation()
-  const statusLabel = useStatusLabel()
-  return (
-    <Card title={t('dashboard.caseStatsCard')}>
-      {isLoading ? (
-        <Loading />
-      ) : error ? (
-        <LoadError error={error} />
-      ) : !items?.length ? (
-        <p className="text-sm text-slate-400">{t('dashboard.noCases')}</p>
-      ) : (
-        <>
-          <div className="grid grid-cols-3 gap-2 flex-1">
-            {COUNT_STYLES.map(({ status, color }) => (
-              <div key={status} className="flex flex-col items-center justify-center bg-slate-50 rounded-lg py-3">
-                <span className={`text-2xl font-bold ${color}`}>
-                  {items.filter((i) => i.status === status).length}
-                </span>
-                <span className="text-xs text-slate-500 mt-1">{statusLabel(status)}</span>
-              </div>
-            ))}
-          </div>
-          <p className="text-xs text-slate-400">{t('dashboard.caseTotal', { count: total ?? items.length })}</p>
-        </>
-      )}
-    </Card>
-  )
-}
-
-// ─── Card 3: 近期案件 ─────────────────────────────────────────────────────────
-
-/** 更新時間 = 最近一次狀態變化（核准時間優先，否則建立時間） */
-const updatedAt = (c: CaseOut) => c.approved_at ?? c.created_at
-
-function RecentCasesCard({ items, isLoading, error }: {
-  items: CaseOut[] | undefined
-  isLoading: boolean
-  error: unknown
+function WorksheetListCard({ title, testid, query, step, empty }: {
+  title: string
+  testid: string
+  query: ReturnType<typeof useCases>
+  /** 點一筆後打開的步驟（待我核准 → 步驟 4） */
+  step?: WorksheetStep
+  empty: string
 }) {
   const { t, i18n } = useTranslation()
-  const goCases = () =>
-    window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'case' }))
-
+  const items = query.data?.items ?? []
+  const when = (c: CaseOut) => c.last_edited_at ?? c.approved_at ?? c.created_at
   return (
-    <Card title={t('dashboard.recentCasesCard')}>
-      {isLoading ? (
-        <Loading />
-      ) : error ? (
-        <LoadError error={error} />
-      ) : !items?.length ? (
-        <p className="text-sm text-slate-400">{t('dashboard.noCases')}</p>
-      ) : (
-        <ul className="divide-y">
-          {items.slice(0, 5).map((c) => (
-            <li key={c.worksheet_id}>
-              <button
-                onClick={goCases}
-                className="w-full flex items-center gap-2 py-2 text-left hover:bg-slate-50 transition-colors rounded px-1"
-              >
-                <span className="flex-1 text-sm text-slate-700 truncate">
-                  {c.process_name}
-                  {c.model_label && <span className="text-slate-500"> · {c.model_label}</span>}
-                </span>
-                {c.version_count > 1 && (
-                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-xs whitespace-nowrap">
-                    {t('dashboard.versionCount', { count: c.version_count })}
+    <Card title={title}>
+      <div data-testid={testid} className="flex flex-col gap-1">
+        {query.isLoading ? <Loading /> : query.error ? <LoadError error={query.error} /> : !items.length ? (
+          <p className="text-sm text-slate-400">{empty}</p>
+        ) : (
+          <ul className="divide-y">
+            {items.slice(0, 6).map((c) => (
+              <li key={c.worksheet_id}>
+                <button type="button" onClick={() => openWorksheet(c, undefined, step)} data-testid={`${testid}-item`}
+                  className="w-full flex flex-col gap-0.5 py-2 text-left hover:bg-slate-50 transition-colors rounded px-1">
+                  <span className="flex items-center gap-2">
+                    <span className="flex-1 text-sm text-slate-700 truncate">{c.process_name}</span>
+                    <StatusBadge status={c.status} />
                   </span>
-                )}
-                <StatusBadge status={c.status} />
-                <span className="text-xs text-slate-400 whitespace-nowrap">
-                  {new Date(updatedAt(c)).toLocaleDateString(i18n.language)}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+                  <span className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span>{t('cases.item.line', { line: c.model_label || t('cases.item.defaultLine') })}</span>
+                    <span>{c.version_no}</span>
+                    {(c.open_draft_count ?? 0) > 0 && <span className="text-sky-700">{t('cases.page.todoDrafts', { count: c.open_draft_count })}</span>}
+                    {(c.unmarked_count ?? 0) > 0 && <span className="text-red-600">{t('cases.page.todoDistance', { count: c.unmarked_count })}</span>}
+                    <span className="ml-auto text-slate-400">{new Date(when(c)).toLocaleDateString(i18n.language)}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {(query.data?.total ?? 0) > 6 && (
+          <button type="button" className="text-xs text-sky-700 underline self-start"
+            onClick={() => window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'case' }))}>
+            {t('dashboard.moreInList', { count: query.data!.total })}
+          </button>
+        )}
+      </div>
     </Card>
   )
 }
@@ -190,15 +141,30 @@ function RecentCasesCard({ items, isLoading, error }: {
 
 export function DashboardPage() {
   const { t } = useTranslation()
-  const cases = useCases()
+  const { data: me } = useMe()
+  const approver = canPublish(me)
+  const myDrafts = useCases({ status: 'draft', mine: true, order: 'edited', limit: 20 })
+  const pending = useCases({ status: 'draft', order: 'edited', limit: 20, enabled: approver })
+  const recent = useCases({ order: 'edited', limit: 6 })
 
   return (
     <div className="space-y-4">
-      <h2 className="text-lg font-semibold text-slate-800">{t('dashboard.heading')}</h2>
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-lg font-semibold text-slate-800">{t('dashboard.heading')}</h2>
+        <button type="button" data-testid="home-new-worksheet"
+          onClick={() => window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'case' }))}
+          className="ml-auto px-3 py-1.5 bg-blue-600 text-white rounded text-sm hover:bg-blue-700">
+          {t('dashboard.goList')}
+        </button>
+      </div>
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <WorksheetListCard title={t('dashboard.myDrafts')} testid="home-my-drafts" query={myDrafts} empty={t('dashboard.noMyDrafts')} />
+        {approver && (
+          <WorksheetListCard title={t('dashboard.pendingApproval')} testid="home-pending" query={pending} step={4}
+            empty={t('dashboard.noPending')} />
+        )}
+        <WorksheetListCard title={t('dashboard.recentEdits')} testid="home-recent" query={recent} empty={t('dashboard.noCases')} />
         <RuleSetCard />
-        <CaseStatsCard items={cases.data?.items} total={cases.data?.total} isLoading={cases.isLoading} error={cases.error} />
-        <RecentCasesCard items={cases.data?.items} isLoading={cases.isLoading} error={cases.error} />
       </div>
     </div>
   )
