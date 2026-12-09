@@ -6,6 +6,7 @@ import { useMe, canEdit } from '../../shared/auth/useMe'
 import { useWorkspace, type ActiveCaseMeta } from '../../shared/workspace'
 import { StatusBadge } from './status'
 import { NewCaseModal } from './NewCaseModal'
+import { openWorksheet } from './open'
 import {
   useCases,
   type CaseOut,
@@ -89,6 +90,13 @@ function CaseItem({
             {t('cases.item.line', { line: item.model_label || t('cases.item.defaultLine') })}
           </div>
           <div className="mt-0.5 text-xs text-slate-500 truncate">{item.product_name}</div>
+          {/* 待辦（ADR-039 D3）：編輯區沒寫入的列、開了距離檢查時未標距離的列 */}
+          {((item.open_draft_count ?? 0) > 0 || (item.unmarked_count ?? 0) > 0) && (
+            <div className="mt-0.5 flex flex-wrap gap-2 text-xs" data-testid="case-row-todo">
+              {(item.open_draft_count ?? 0) > 0 && <span className="text-sky-700">{t('cases.page.todoDrafts', { count: item.open_draft_count })}</span>}
+              {(item.unmarked_count ?? 0) > 0 && <span className="text-red-600">{t('cases.page.todoDistance', { count: item.unmarked_count })}</span>}
+            </div>
+          )}
           <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
             <span>{t('cases.item.latestVersion', { version: item.version_no })}</span>
             {item.total_tmu != null && (
@@ -251,11 +259,12 @@ export function CasesPage() {
   const [expandedIds, setExpandedIds] = useState<string[]>([])
   const [showNewCase, setShowNewCase] = useState(false)
   const [productFilter, setProductFilter] = useState('')
+  const [mineOnly, setMineOnly] = useState(false)
   const activeWs = useWorkspace((s) => s.activeWs)
   const setActiveCase = useWorkspace((s) => s.setActiveCase)
   const selectedActiveWs = useRef<string | null>(null)
 
-  const { data, isLoading, error } = useCases({ status: statusFilter })
+  const { data, isLoading, error } = useCases({ status: statusFilter, mine: mineOnly })
 
   const products = useMemo(() => {
     const seen = new Map<string, string>()
@@ -300,16 +309,7 @@ export function CasesPage() {
   // 「編輯工時表」（ADR-021 Phase 3）：寫入 activeWs＋案件情境 meta（WorksheetPage 狀態列用），
   // 再切到 wi tab（WiWorkbench 工時表編輯器）。custom event 讓 App.tsx 切 tab，免 prop drilling。
   // C-1：帶**目前檢視版本**的 worksheet_id，不固定用代表版。
-  const handleOpenWorkbench = (item: CaseOut, view: CaseVersionBrief) => {
-    setActiveCase(view.worksheet_id, {
-      processName: item.process_name,
-      productName: item.product_name,
-      skuName: item.sku_name,
-      versionNo: view.version_no,
-      status: view.status,
-    })
-    window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'wi' }))
-  }
+  const handleOpenWorkbench = (item: CaseOut, view: CaseVersionBrief) => openWorksheet(item, view)
 
   // 「新建案件」（ADR-021 Phase 3，取代已刪除的全域 WorksheetBar ＋新建工序表流程）：
   // 建立成功、或從引導區塊選「繼續編輯現有草稿」，都直接進入該工序表的編輯情境
@@ -355,9 +355,15 @@ export function CasesPage() {
           ))}
         </div>
 
-        {/* 產品篩選（ADR-039 D3；在已載入的清單上篩，不改 API） */}
+        {/* 產品篩選（ADR-039 D3；在已載入的清單上篩）＋只看我的（後端篩） */}
+        <div className="border-b px-3 py-1.5 bg-slate-50 flex items-center gap-2 text-xs">
+          <label className="flex items-center gap-1 text-slate-600 shrink-0">
+            <input type="checkbox" checked={mineOnly} data-testid="case-mine-filter"
+              onChange={(e) => { setMineOnly(e.target.checked); setSelectedId(null); setViewVersionId(null) }} />
+            {t('cases.list.mineOnly')}
+          </label>
         {products.length > 1 && (
-          <div className="border-b px-3 py-1.5 bg-slate-50 flex items-center gap-2 text-xs">
+          <>
             <label htmlFor="case-product-filter" className="text-slate-500">{t('cases.list.productFilter')}</label>
             <select id="case-product-filter" data-testid="case-product-filter" value={activeProduct}
               onChange={(e) => { setProductFilter(e.target.value); setSelectedId(null); setViewVersionId(null) }}
@@ -365,8 +371,9 @@ export function CasesPage() {
               <option value="">{t('cases.list.allProducts')}</option>
               {products.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
             </select>
-          </div>
+          </>
         )}
+        </div>
 
         {/* List content */}
         <div className="flex-1 overflow-y-auto">

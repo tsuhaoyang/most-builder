@@ -11,10 +11,11 @@ test('app loads, identity + dashboard cards (ADR-021 default tab)', async ({ pag
   // ADR-038 D4（W6）：側欄不再有 MOST 工作台
   await expect(page.getByRole('button', { name: /MOST 工作台/ })).toHaveCount(0)
   await expect(page.locator('nav').first().getByRole('button', { name: /工時表/ })).toBeVisible()
-  // 預設 tab = 儀表板：三張卡（資料來自真實 DB 種子）
+  // 預設 tab = 首頁（ADR-039 U5）：我的草稿、待核准（admin 看得到）、最近編輯、MOST 字典總覽（真實 DB 種子）
   await expect(page.getByText('MOST 字典總覽')).toBeVisible()
-  await expect(page.getByText('案件狀態統計')).toBeVisible()
-  await expect(page.getByText('近期案件')).toBeVisible()
+  await expect(page.getByText('我的草稿工時表')).toBeVisible()
+  await expect(page.getByText('待核准（所有草稿）')).toBeVisible()
+  await expect(page.getByText('最近編輯')).toBeVisible()
 })
 
 test('sidebar navigation renders each migrated feature', async ({ page }) => {

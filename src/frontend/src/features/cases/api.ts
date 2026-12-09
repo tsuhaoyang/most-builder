@@ -40,6 +40,13 @@ export interface CaseOut {
   /** 此案件的版本總數（>1 時清單顯示「N 版」徽章＋展開鈕） */
   version_count: number
   versions: CaseVersionBrief[]
+  /** ADR-039 U5（加法）：代表版的建立者、最後編輯者與待辦 */
+  created_by?: string | null
+  last_edited_by?: string | null
+  last_edited_at?: string | null
+  distance_check_required?: boolean
+  unmarked_count?: number
+  open_draft_count?: number
 }
 
 export interface CasesListResponse {
@@ -69,8 +76,18 @@ export interface AuditLogResponse {
 
 // ─── Query hooks ──────────────────────────────────────────────────────────────
 
-export function useCases(params: { status?: CaseStatus; site_id?: string; limit?: number; offset?: number } = {}) {
+export function useCases(params: {
+  status?: CaseStatus; site_id?: string; limit?: number; offset?: number
+  /** 只看我的（代表版由我建立或最後由我編輯） */
+  mine?: boolean
+  /** edited＝依最後編輯時間排序 */
+  order?: 'created' | 'edited'
+  /** false＝不查（例：沒有權限看的卡片） */
+  enabled?: boolean
+} = {}) {
   const searchParams = new URLSearchParams()
+  if (params.mine) searchParams.set('mine', 'true')
+  if (params.order) searchParams.set('order', params.order)
   if (params.status) searchParams.set('status', params.status)
   if (params.site_id) searchParams.set('site_id', params.site_id)
   if (params.limit != null) searchParams.set('limit', String(params.limit))
@@ -78,8 +95,9 @@ export function useCases(params: { status?: CaseStatus; site_id?: string; limit?
   const qs = searchParams.toString()
   const path = `/api/v2/cases${qs ? `?${qs}` : ''}`
   return useQuery({
-    queryKey: ['cases', params],
+    queryKey: ['cases', { ...params, enabled: undefined }],
     queryFn: () => apiGet<CasesListResponse>(path),
+    enabled: params.enabled ?? true,
   })
 }
 
