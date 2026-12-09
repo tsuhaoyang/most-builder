@@ -76,6 +76,7 @@ const errorsZh: ErrorCatalog = {
   LEVEL_VALIDATION_FAILED: 'Level System 驗證未通過',
   LEVEL_VALIDATION_REQUIRED: '需先通過 Level System 驗證',
   // ── 距離完成檢查（ADR-038 D6）──────────────────────────────────────────
+  WORKSHEET_NOT_LATEST: '這不是該線別的最新版，只能核准最新版（目前最新是 {{latest_version_no}}）',
   DISTANCE_STATUS_MISSING: '有列尚未標示距離狀態，無法核准',
   // ── 編輯區草稿（ADR-038 D3）────────────────────────────────────────────
   DRAFT_INCOMPLETE: '有草稿解析不完整，請先補齊再確認',

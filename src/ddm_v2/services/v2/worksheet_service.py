@@ -54,6 +54,32 @@ class NotEditable(Exception):
     pass
 
 
+class NotLatestOfLine(Exception):
+    """核准的不是同 SKU＋同線別的最新版（守則 §1：只在最新版上流轉；BL-ENG-25）。"""
+
+    def __init__(self, latest_worksheet_id: uuid.UUID | None, latest_version_no: str | None) -> None:
+        super().__init__("只能核准該線別的最新版")
+        self.latest_worksheet_id = latest_worksheet_id
+        self.latest_version_no = latest_version_no
+
+
+async def _assert_latest_of_line(session: AsyncSession, pv: ProcessVersion, ws: MostWorksheet) -> None:
+    """同 SKU、同線別（coalesce(model_label, '')，與工時表清單聚合鍵一致）的最新版（created_at、id 由新到舊）。
+
+    與 cases_service 的代表版、`_version_info` 的版本順序一致；created_at 相同時由 id 決勝。
+    """
+    line = func.coalesce(MostWorksheet.model_label, "")
+    latest = (await session.execute(
+        select(MostWorksheet.id, ProcessVersion.id, ProcessVersion.version_no)
+        .join(ProcessVersion, ProcessVersion.id == MostWorksheet.process_version_id)
+        .where(ProcessVersion.sku_id == pv.sku_id, line == (ws.model_label or ""))
+        .order_by(ProcessVersion.created_at.desc(), ProcessVersion.id.desc())
+        .limit(1)
+    )).first()
+    if latest is not None and latest[1] != pv.id:
+        raise NotLatestOfLine(latest[0], latest[2])
+
+
 class SimoPairInvalid(Exception):
     pass
 
@@ -567,6 +593,7 @@ async def publish_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, acto
     pv = await _reload_process_version(session, ws.process_version_id)
     if pv.status != "draft":
         raise NotEditable(f"版本狀態為 {pv.status}，無法核准")
+    await _assert_latest_of_line(session, pv, ws)
     # R2b §9.5：publish 前查現有 valid run；不得在此新建證據
     await assert_publishable(session, worksheet_id)
     await assert_distance_complete(session, ws)
@@ -675,6 +702,7 @@ async def retire_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor
         raise WorksheetNotFound(str(worksheet_id))
     if pv.status != "approved":
         raise NotEditable("not_approved")
+    # 退役不限最新版：核准新版不會自動退役舊的已核准版，舊版必須還能退役（BL-ENG-25 審查）
     pv.status = "retired"
     ws.status = "retired"
     await log_audit(

@@ -110,6 +110,12 @@ async def publish_worksheet(worksheet_id: uuid.UUID, session: AsyncSession = Dep
     except svc.NotEditable as e:
         msg = str(e)
         raise ConflictError(msg, detail={"code": ErrorCode.CONFLICT})
+    except svc.NotLatestOfLine as e:
+        raise ConflictError(str(e), detail={
+            "code": ErrorCode.WORKSHEET_NOT_LATEST,
+            "latest_worksheet_id": str(e.latest_worksheet_id) if e.latest_worksheet_id else None,
+            "latest_version_no": e.latest_version_no,
+        }) from None
     # ConflictError / ValidationError → main.py（LEVEL_VALIDATION_* / LEVEL_POLICY_MISMATCH）
 
 
