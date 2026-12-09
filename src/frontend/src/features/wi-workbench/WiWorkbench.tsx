@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useRuleSetOptions, useVocab, useCalculate, useSaveWorksheet, type DefaultRuleSetInfo } from './api'
 import { useWiStore, type Row } from './store'
 import { useMe, canEdit, isAdmin } from '../../shared/auth/useMe'
-import { useWorkspace } from '../../shared/workspace'
+import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
 import { TMU_SEC } from '../../shared/config'
 import { useActiveRuleSet } from '../../shared/api/useActiveRuleSet'
 import { RuleSetUnavailable } from '../../shared/ui/RuleSetUnavailable'
@@ -113,7 +113,11 @@ function aIsFilled(slot: ASlot): boolean {
 }
 
 // ─── Main component ────────────────────────────────────────────────────────────
-export function WiWorkbench() {
+/**
+ * ADR-039 D5：工時表頁的步驟 1（輸入與審核）與步驟 2（動作與距離）。步驟 3、4 時仍掛著（step 為 3／4，什麼都不畫），
+ * 表上的未存檔修改、編輯器內容才不會因切換步驟而消失。
+ */
+export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const { t, i18n } = useTranslation()
   const { data: me } = useMe()
   const active = useActiveRuleSet()
@@ -148,6 +152,7 @@ export function WiWorkbench() {
   useEffect(() => {
     if (!uploadRequested) return
     setInputMode('upload')
+    useWorkspace.getState().setWorksheetStep(1)
     useWorkspace.getState().setUploadRequested(false)
   }, [uploadRequested])
   const [editorMsg, setEditorMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
@@ -570,8 +575,10 @@ export function WiWorkbench() {
     <div className="space-y-4">
 
       {/* ═══ [ADR-023 §3.4-4] 下架規則版本警示（工序表情境頂部）═══ */}
-      <RetiredRuleSetBadge drs={wsData?.default_rule_set} />
+      {step <= 2 && <RetiredRuleSetBadge drs={wsData?.default_rule_set} />}
 
+      {/* ═══ ADR-039 步驟 1：輸入與審核（三種輸入、編輯器、編輯區）═══ */}
+      {step === 1 && (<>
       {/* ═══ Editor section ═══ */}
       <div className="bg-white rounded-xl border p-4 space-y-3">
 
@@ -696,7 +703,10 @@ export function WiWorkbench() {
           onCommitted={() => { if (editingDraft) cancelEdit() }}
         />
       )}
+      </>)}
 
+      {/* ═══ ADR-039 步驟 2：動作與距離（標準工作站與距離、工時表、作業大綱）═══ */}
+      {step === 2 && (<>
       {/* ═══ [ADR-038 D5] 區域與距離：設區域、同步、物件歸區、算距離、確認套用、逐列標示 ═══ */}
       {activeWs && <DistancePanel key={activeWs} worksheetId={activeWs} editable={editable} admin={isAdmin(me)}
         checkRequired={!!wsData?.distance_check_required} />}
@@ -947,6 +957,8 @@ export function WiWorkbench() {
           </div>
         </div>
       )}
+
+      </>)}
 
       {/* ═══ [C] Slot Modal ═══ */}
       {activeSlot && (
