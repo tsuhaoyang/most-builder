@@ -89,6 +89,7 @@ async def test_versions_carry_process_version_and_line(client):
     b = (await client.post(f"/api/v2/skus/{sid}/worksheets", json={})).json()["worksheet_id"]
     v = (await client.get(f"/api/v2/worksheets/{a}/versions")).json()
     assert v["model_label"] == "L1" and v["process_version_id"]
-    assert [(x["model_label"], x["is_current"]) for x in v["versions"]] == [("L1", True), (None, False)]
+    # 測試 client 共用同一交易時兩版的 created_at 相同（now()），先後由 id 決定：只比內容不比順序
+    assert sorted((x["model_label"] or "", x["is_current"]) for x in v["versions"]) == [("", False), ("L1", True)]
     assert all(x["process_version_id"] for x in v["versions"])
     assert (await client.get(f"/api/v2/worksheets/{b}/versions")).json()["model_label"] is None
