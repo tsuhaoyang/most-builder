@@ -96,6 +96,14 @@
 | V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力） |
 | V6 | 接 ai_service 新 bundle（from／to 欄位） |
 
+**V1 完成狀態**（2026-12-10，ADR-040 V1，依審查建議，Howard 授權）：
+- migration `v2_0056` 以當時預設建模政策為底，發布 `MODELING_FACTORY` 的下一版（`created_by=migration:v2_0056`），預設指向新版。`distance` 段：伸手／走動門檻沿用底版（預設 70）；`person_offset_cm` 為 `[0,0,95]`（身體中心，底版若是 admin 自訂偏移則保留）；`body_height_cm` 170、`bend_below_cm` 50、`overhead_above_cm` 150。既有工時表記住自己的版本，不受影響。
+- downgrade：新版被工時表、距離建議或 `ai_parse_jobs` 引用，或預設已被移走時拒絕。
+- 凍結常數 `DEFAULT_DISTANCE_SETTINGS`（70、`[0,0,140]`）不變。新增 `DEFAULT_BODY_SETTINGS`（170／50／150），舊版本沒有 B 鍵時使用。B 建議是新功能，不影響既有結果。
+- `GET`／`POST /modeling-policy/distance-settings` 以加法新增三個欄位。POST 省略的 B 門檻沿用目前版本；彎腰門檻須低於伸高門檻，否則 422。
+- 前端 `DistanceSettingsPanel` 在工時表頁與 MOST 字典頁都有（admin 可發布）。
+- B 的建議計算留到 V3。
+
 ## 5. Howard 確認（2026-12-10，全部同意）
 
 1. 身體中心預設 95 cm、彎腰 50 cm、伸高 150 cm 這三個預設值。
