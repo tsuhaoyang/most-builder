@@ -2500,6 +2500,27 @@ export interface components {
              * @default []
              */
             versions: components["schemas"]["CaseVersionBrief"][];
+            /** Created By */
+            created_by?: string | null;
+            /** Last Edited By */
+            last_edited_by?: string | null;
+            /** Last Edited At */
+            last_edited_at?: string | null;
+            /**
+             * Distance Check Required
+             * @default false
+             */
+            distance_check_required: boolean;
+            /**
+             * Unmarked Count
+             * @default 0
+             */
+            unmarked_count: number;
+            /**
+             * Open Draft Count
+             * @default 0
+             */
+            open_draft_count: number;
         };
         /**
          * CaseVersionBrief
@@ -2603,6 +2624,12 @@ export interface components {
             reach_foot_threshold_cm: number;
             /** Person Offset Cm */
             person_offset_cm: number[];
+            /** Body Height Cm */
+            body_height_cm?: number | null;
+            /** Bend Below Cm */
+            bend_below_cm?: number | null;
+            /** Overhead Above Cm */
+            overhead_above_cm?: number | null;
         };
         /** DistanceSettingsOut */
         DistanceSettingsOut: {
@@ -2617,6 +2644,21 @@ export interface components {
             reach_foot_threshold_cm: number;
             /** Person Offset Cm */
             person_offset_cm: number[];
+            /**
+             * Body Height Cm
+             * @default 170
+             */
+            body_height_cm: number;
+            /**
+             * Bend Below Cm
+             * @default 50
+             */
+            bend_below_cm: number;
+            /**
+             * Overhead Above Cm
+             * @default 150
+             */
+            overhead_above_cm: number;
             /**
              * Source
              * @enum {string}
@@ -8126,6 +8168,8 @@ export interface operations {
                 site_id?: string | null;
                 limit?: number;
                 offset?: number;
+                mine?: boolean;
+                order?: "created" | "edited";
             };
             header?: never;
             path?: never;

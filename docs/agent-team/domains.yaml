@@ -435,7 +435,7 @@ domains:
       - 前端整份存檔只對使用者在畫面上改過距離狀態的列帶 `distance_status`（store 的 `distanceStatusChanged`），其餘列不帶；每列都帶會繞過 W7b「改了距離輸入就退回」（ADR-038 D6，2026-11-24 W8）
       - 距離與 B 建議在審核前由 MOST 依區域座標與建模政策門檻（身體中心、彎腰、伸高）計算，不採用 AI 估計；仍只是建議，人確認才寫入（ADR-040 D1／D3，2026-12-10，ADR-040，Howard 核可）
       - 距離建議 `needs_ie`（a6 > 門檻、m3 > 75 cm 或沒有／多個 ladder 分量）與 `unavailable` 不寫入任何值、不截斷、不歸零；判定用未取整的距離（ADR-031 I5，ADR-038 D5.6 (c)）
-      - 距離設定（門檻、人端偏移）在建模政策 `policy_json["distance"]`；新發布的設定只影響之後新建的工時表，既有工時表（含 clone）沿用自己的版本。版本沒有 `distance` 段時用 `DEFAULT_DISTANCE_SETTINGS`（70 cm、`[0,0,140]`），這組常數凍結不得修改，要換值發布新版本。新建工時表的政策版本由 `modeling_policy_defaults` 明確指定，不以 MAX 隱式選版（R2a；2026-11-24 W7b）
+      - 距離設定（門檻、人端偏移）在建模政策 `policy_json["distance"]`；新發布的設定只影響之後新建的工時表，既有工時表（含 clone）沿用自己的版本。版本沒有 `distance` 段時用 `DEFAULT_DISTANCE_SETTINGS`（70 cm、`[0,0,140]`），這組常數凍結不得修改，要換值發布新版本。新建工時表的政策版本由 `modeling_policy_defaults` 明確指定，不以 MAX 隱式選版（R2a；2026-11-24 W7b）。V1：`v2_0056` 發布的新預設版 `person_offset_cm` 為 `[0,0,95]`（身體中心）、`body_height_cm` 170／`bend_below_cm` 50／`overhead_above_cm` 150；版本沒有 B 鍵時用凍結的 `DEFAULT_BODY_SETTINGS`（170／50／150）。POST distance-settings 省略的 B 門檻沿用目前版本，彎腰門檻須低於伸高門檻，否則 422（ADR-040 D3，2026-12-10，ADR-040 V1，依審查建議，Howard 授權）
 
   - id: excel-import
     title: Excel／CSV 匯入

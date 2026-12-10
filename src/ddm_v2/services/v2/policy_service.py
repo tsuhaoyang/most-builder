@@ -159,19 +159,33 @@ DEFAULT_DISTANCE_SETTINGS: dict[str, Any] = {
 }
 
 
+class InvalidBodySettings(ValueError):
+    """B 的門檻互相矛盾（合併目前版本的值之後才看得出來）。"""
+
+
+# B（身體動作）的建議門檻（ADR-040 D3）。B 建議是新功能，舊版本沒有這幾個鍵時用這組值不會改變既有結果。
+DEFAULT_BODY_SETTINGS: dict[str, Any] = {
+    "body_height_cm": 170.0,
+    "bend_below_cm": 50.0,
+    "overhead_above_cm": 150.0,
+}
+
+
 def distance_settings(policy: ModelingPolicyVersion | None) -> tuple[dict[str, Any], str]:
     """回傳 (設定, 出處)。出處：`policy`＝該版本有 `distance` 段；`default`＝沒有，用預設值。"""
     raw = ((policy.policy_json or {}).get("distance") if policy is not None else None) or None
     if not raw:
-        return dict(DEFAULT_DISTANCE_SETTINGS), "default"
+        return {**DEFAULT_DISTANCE_SETTINGS, **DEFAULT_BODY_SETTINGS}, "default"
     return {
         "reach_foot_threshold_cm": float(raw["reach_foot_threshold_cm"]),
         "person_offset_cm": [float(v) for v in raw["person_offset_cm"]],
+        **{k: float(raw.get(k, v)) for k, v in DEFAULT_BODY_SETTINGS.items()},
     }, "policy"
 
 
 async def publish_distance_settings(
-    session: AsyncSession, *, reach_foot_threshold_cm: float, person_offset_cm: list[float], actor: str
+    session: AsyncSession, *, reach_foot_threshold_cm: float, person_offset_cm: list[float], actor: str,
+    body: dict[str, float] | None = None,
 ) -> ModelingPolicyVersion:
     """以目前的預設版本為底，換上新的距離設定，發布成 MODELING_FACTORY 的下一版，並把預設明確指過去。
 
@@ -191,6 +205,11 @@ async def publish_distance_settings(
         select(ModelingPolicyDefault).where(ModelingPolicyDefault.code == MODELING_FACTORY_CODE).with_for_update()
     )).scalar_one_or_none()
     base = await get_default_modeling_policy(session)
+    # 沒給的 B 門檻沿用底版（舊客戶端只送兩個欄位時不會把門檻洗回預設）
+    current, _ = distance_settings(base)
+    body_values = {k: float((body or {}).get(k, current[k])) for k in DEFAULT_BODY_SETTINGS}
+    if body_values["bend_below_cm"] >= body_values["overhead_above_cm"]:
+        raise InvalidBodySettings("彎腰門檻必須低於伸高門檻")
     next_no = (await session.execute(
         select(func.max(ModelingPolicyVersion.version_no)).where(ModelingPolicyVersion.code == MODELING_FACTORY_CODE)
     )).scalar_one() + 1
@@ -199,6 +218,7 @@ async def publish_distance_settings(
         "distance": {
             "reach_foot_threshold_cm": float(reach_foot_threshold_cm),
             "person_offset_cm": [float(v) for v in person_offset_cm],
+            **body_values,
         },
     }
     now = datetime.now(timezone.utc)

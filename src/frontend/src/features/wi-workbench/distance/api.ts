@@ -84,7 +84,7 @@ export function useDistanceMutations(ws: string) {
       },
     }),
     publishSettings: useMutation({
-      mutationFn: (b: { reach_foot_threshold_cm: number; person_offset_cm: number[] }) =>
+      mutationFn: (b: S['DistanceSettingsIn']) =>
         apiPost<DistanceSettings>('/api/v2/modeling-policy/distance-settings', b),
       onSuccess: (data) => qc.setQueryData(keys.settings, data),
     }),

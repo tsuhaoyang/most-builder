@@ -25,6 +25,12 @@
 ## 不變量
 見 `docs/agent-team/domains.yaml` domain `spatial-distance` 的 `invariants`（單一權威，本索引不重抄）。
 
+## 距離設定（V1，2026-12-10，ADR-040 V1，依審查建議，Howard 授權）
+- `v2_0056` 發布 `MODELING_FACTORY` 下一版並設為預設：伸手／走動門檻沿用底版（預設 70），`person_offset_cm` `[0,0,95]`（身體中心；底版若是 admin 自訂偏移則保留），`body_height_cm` 170、`bend_below_cm` 50、`overhead_above_cm` 150。既有工時表沿用自己的版本。
+- 凍結 `DEFAULT_DISTANCE_SETTINGS`（70、`[0,0,140]`）不變；舊版本沒有 B 鍵時用 `DEFAULT_BODY_SETTINGS`（170／50／150）。
+- `GET`／`POST /modeling-policy/distance-settings` 加三個欄位；POST 省略的 B 門檻沿用目前版本，彎腰門檻須低於伸高門檻，否則 422。
+- `DistanceSettingsPanel` 在工時表頁與 MOST 字典頁都有（admin 可發布）。B 的建議計算留到 V3（ADR-040 §4）。
+
 ## 前端（W8）
 - 位置：`src/frontend/src/features/wi-workbench/distance/{api.ts,DistancePanel.tsx}`，掛在 WiWorkbench；e2e 為 `src/frontend/e2e/workspace-distance.spec.ts`。核准失敗時 CasesPage 列出缺距離狀態的 #seq_no。
 - 面板在工時表 `distance_check_required=true` 時預設展開，否則收起；標頭顯示未標列數。

@@ -6,7 +6,9 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ddm_v2.services.v2.policy_service import DEFAULT_BODY_SETTINGS  # B 門檻預設的單一來源
 
 MAX_APPLY_ROWS = 5000
 
@@ -54,6 +56,20 @@ class DistanceSettingsIn(BaseModel):
 
     reach_foot_threshold_cm: float = Field(gt=0, le=300)
     person_offset_cm: list[float] = Field(min_length=3, max_length=3)
+    # ADR-040 D3（加法）：B 的建議門檻；省略＝沿用目前版本的值
+    body_height_cm: float | None = Field(default=None, gt=100, le=230)
+    bend_below_cm: float | None = Field(default=None, ge=0, le=200)
+    overhead_above_cm: float | None = Field(default=None, gt=0, le=300)
+
+    @model_validator(mode="after")
+    def _order(self) -> "DistanceSettingsIn":
+        if self.bend_below_cm is not None and self.overhead_above_cm is not None \
+                and self.bend_below_cm >= self.overhead_above_cm:
+            raise ValueError("bend_below_cm must be lower than overhead_above_cm")
+        for v in (self.body_height_cm, self.bend_below_cm, self.overhead_above_cm):
+            if v is not None and (not math.isfinite(v) or round(v, 1) != v):
+                raise ValueError("heights must be finite with at most one decimal place")
+        return self
 
     @field_validator("person_offset_cm")
     @classmethod
@@ -76,5 +92,9 @@ class DistanceSettingsOut(BaseModel):
     version_no: int
     reach_foot_threshold_cm: float
     person_offset_cm: list[float]
+    # ADR-040 D3（加法）：B 的建議門檻
+    body_height_cm: float = DEFAULT_BODY_SETTINGS["body_height_cm"]
+    bend_below_cm: float = DEFAULT_BODY_SETTINGS["bend_below_cm"]
+    overhead_above_cm: float = DEFAULT_BODY_SETTINGS["overhead_above_cm"]
     # policy＝該版本有距離設定；default＝沒有，用預設值（70 cm、肩高 140 cm）
     source: Literal["policy", "default"]

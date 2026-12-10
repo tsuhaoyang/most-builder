@@ -142,6 +142,8 @@ async def _current_settings(session: AsyncSession) -> DistanceSettingsOut:
     return DistanceSettingsOut(
         modeling_policy_version_id=policy.id, version_no=policy.version_no, source=source,  # type: ignore[arg-type]
         reach_foot_threshold_cm=settings["reach_foot_threshold_cm"], person_offset_cm=settings["person_offset_cm"],
+        body_height_cm=settings["body_height_cm"], bend_below_cm=settings["bend_below_cm"],
+        overhead_above_cm=settings["overhead_above_cm"],
     )
 
 
@@ -163,7 +165,12 @@ async def publish_settings(
         await policy_service.publish_distance_settings(
             session, reach_foot_threshold_cm=payload.reach_foot_threshold_cm,
             person_offset_cm=payload.person_offset_cm, actor=user.employee_no,
+            body={k: v for k, v in (("body_height_cm", payload.body_height_cm), ("bend_below_cm", payload.bend_below_cm),
+                                    ("overhead_above_cm", payload.overhead_above_cm)) if v is not None},
         )
     except policy_service.NoDefaultPolicy as exc:
         raise ServiceUnavailableError(str(exc), detail={"code": ErrorCode.NO_DEFAULT_POLICY}) from None
+    except policy_service.InvalidBodySettings as exc:
+        raise ValidationError(str(exc), detail={"code": ErrorCode.VALIDATION_ERROR,
+                                                "fields": ["bend_below_cm", "overhead_above_cm"]}) from None
     return await _current_settings(session)
