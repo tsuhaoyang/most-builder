@@ -198,6 +198,7 @@ domains:
       - docs/decisions/ADR-037-ai-service-integration.md
       - docs/decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md
       - docs/decisions/ADR-039-worksheet-centered-flow.md
+      - docs/decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md
     keywords: [worksheet, 工時表, wi_row, most_cycle, simo, clone, 另存, revision, 版本衝突, cycle]
     invariants:
       - 畫面以一份工時表為主軸（ADR-039）：一份工時表的輸入、距離、Level、核准、匯出都在同一頁的步驟分頁，不得再分散到側欄其他項目（2026-12-08，ADR-039，Howard 核可）
@@ -300,6 +301,7 @@ domains:
       - 解析的 `routing_reasons` 含 `ai_unknown_code` 時，同句每列草稿的 `parse_snapshot.issues` 第一個放 `ai_unknown_code`，編輯區顯示提示（不認得的代碼已被丟、不進計算，請逐格核對）；不改 `complete`（cycle 仍經引擎驗證，整句層級旗標，`complete=false` 會逼人為改而改）。ai_service 的 schema 驗證只檢查最外層，S-085／`poc004` 落地前不得自動或批次採用這類草稿；日後若加任何無人確認的採用捷徑，必須排除帶此旗標的列。回收條件：S-085／`poc004` 上線並重測後重新評估（ADR-038 D3，BL-ENG-23 相關，2026-11-24，ai_service A3 回覆後，依審查建議，Howard 授權）
       - ai_service 候選的預覽 draft（`chosen` 恆為 None，`preview_drafts`）其 complete／引擎結果不得作為「可接受 motion」的依據（ADR-037 D3 澄清，2026-11-22）。編輯區草稿以預覽值預填但狀態為 pending，須經人確認、寫入時重算才算數（ADR-038 D3，2026-11-24 W3）；整份上傳的 parse job 以路徑 A 走外部 AI（`lane=batch`，只送 description）：建立者執行時被降權則以 rule_based 完成，額度用完的列降級、不自動重試（ADR-037 D7／D8、ADR-038 W3b，2026-11-24）
       - 凍結列舉不得收窄，舊 ai_parse_runs 列須讀得回（ADR-037 D1）
+      - 候選物件只屬於該 SKU；核准工時表時才升格為主數據，升格前先比對既有詞彙與同義詞（ADR-040 D2，2026-12-10，ADR-040，Howard 核可）
       - 【規劃中，ADR-037 實作後生效】外送只含 WI 語句與白名單 context（ADR-037 D6／D7）
 
   - id: lb-projection
@@ -388,6 +390,7 @@ domains:
       - zh-TW／en key 集合對稱（Widen typecheck）；語言來源＝使用者個人設定，API 回應語言中立（ADR-032）
       - 語系碼↔資源鍵對照（locale.py 與前端 i18n.ts）前後端值域必須逐字相同，改一邊必須改另一邊（ADR-032 I6）
       - schema 一律加法演進；改名／刪欄走加新欄→雙寫→廢舊欄（ADR-011）
+      - 所有使用者可見資料欄位中英皆可用；機器翻譯標「待覆核」，不進 TMU（ADR-040 D4、ADR-032，2026-12-10，ADR-040，Howard 核可）
 
   - id: spatial-distance
     title: 區域、DSX 座標快照、物件歸區與自動算距離（ADR-038 D5）
@@ -417,6 +420,7 @@ domains:
       - docs/decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md
       - docs/decisions/ADR-031-spatial-layout-and-distance-acquisition.md
       - docs/roadmap/adr-038-delivery-plan.md
+      - docs/decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md
     keywords: [zone, 區域, dsx, placement, 座標, 快照, snapshot, 歸區, 距離, distance, reach, foot, 標準工作站]
     invariants:
       - 區域、座標快照、物件歸區一律按 SKU（skus.id）保存，不按工序版本、不按廠區；不新增工位主數據（ADR-038 D5.1）
@@ -429,6 +433,7 @@ domains:
       - 算出的距離只是建議（帶出處），不直接寫入 TMU 路徑；MOST 只算公分，TMU 一律由引擎算（ADR-031 I1、I4、I5）
       - 套用距離建議是列級：該列每一格都是 `suggested` 才套用，且請求要帶 `computed_at`（使用者看到的那次計算）與 `base_revision`；否則 409 `DISTANCE_NOT_APPLICABLE`／`DISTANCE_SUGGESTION_CHANGED`，不做格位級部分套用。成功走整份存檔，目標列 `distance_status=confirmed`（ADR-038 D5.6，2026-11-24 W7b）
       - 前端整份存檔只對使用者在畫面上改過距離狀態的列帶 `distance_status`（store 的 `distanceStatusChanged`），其餘列不帶；每列都帶會繞過 W7b「改了距離輸入就退回」（ADR-038 D6，2026-11-24 W8）
+      - 距離與 B 建議在審核前由 MOST 依區域座標與建模政策門檻（身體中心、彎腰、伸高）計算，不採用 AI 估計；仍只是建議，人確認才寫入（ADR-040 D1／D3，2026-12-10，ADR-040，Howard 核可）
       - 距離建議 `needs_ie`（a6 > 門檻、m3 > 75 cm 或沒有／多個 ladder 分量）與 `unavailable` 不寫入任何值、不截斷、不歸零；判定用未取整的距離（ADR-031 I5，ADR-038 D5.6 (c)）
       - 距離設定（門檻、人端偏移）在建模政策 `policy_json["distance"]`；新發布的設定只影響之後新建的工時表，既有工時表（含 clone）沿用自己的版本。版本沒有 `distance` 段時用 `DEFAULT_DISTANCE_SETTINGS`（70 cm、`[0,0,140]`），這組常數凍結不得修改，要換值發布新版本。新建工時表的政策版本由 `modeling_policy_defaults` 明確指定，不以 MAX 隱式選版（R2a；2026-11-24 W7b）
 

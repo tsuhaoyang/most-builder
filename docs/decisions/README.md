@@ -41,6 +41,7 @@
 | [ADR-037-ai-service-integration.md](ADR-037-ai-service-integration.md) | **WI AI Parser 改接外部 ai_service**：宣告 ADR-027 §7 拆分成立；LLM 歸 ai_service，MOST 保留確定性管線、審核與落盤；slot code 只當候選（修訂 ADR-033 D2）；逐項採用、首輪只落盤到 worksheet（既有儲存路徑＋revision CAS）；Excel 數量歸屬規則；RBAC、服務間認證與外送 | 🟢 accepted（2026-11-14，Howard 核可） |
 | [ADR-038-unified-wi-workspace-and-two-stage-distance.md](ADR-038-unified-wi-workspace-and-two-stage-distance.md) | **統一 WI 工作區與距離兩段式**：每份 WI（SKU 工序版本）一個工作區，分編輯區與工時表；人工／單句 AI／整份上傳共用編輯區、逐列與整組確認後一次寫入；移除 MOST 工作台與 WI 專案頁畫面（資料保留、不做跨 SKU 重用）；距離＝先設區域（按 SKU 的標準工作站，不採用 ADR-031 工位模型）、編輯後物件歸區、MOST 拉 DSX 座標存快照後計算（DSX 為操作介面）；完成檢查與 AI 額度 1 萬；12 月範圍切分 | 🟢 accepted（2026-11-23，Howard 核可） |
 | [ADR-039-worksheet-centered-flow.md](ADR-039-worksheet-centered-flow.md) | **以「一份工時表」為主軸的畫面流程**：側欄改為首頁、工時表、主數據管理、使用者管理、MOST 字典；一份工時表的輸入、距離、Level、核准、匯出收進同一頁的步驟分頁；取代 ADR-021 的側欄與分析案件情境畫面（ADR-038 規則不變） | 🟢 accepted（2026-12-08，Howard 核可） |
+| [ADR-040-zone-first-parse-candidate-objects-bilingual.md](ADR-040-zone-first-parse-candidate-objects-bilingual.md) | **先歸區再審核的解析流程、候選物件與雙語資料**：步驟 1 分五個子步驟（輸入、AI 解析、物件歸區、MOST 算距離與 B、審核）；候選物件核准時才升格主數據；人端量測高度改身體中心 95 cm；使用者可見資料欄位全面中英；修訂 ADR-038 D5／D7 與 ADR-039 步驟 1、2 | 🟢 accepted（2026-12-10，Howard 核可） |
 
 ## 狀態說明
 

@@ -405,6 +405,7 @@
 - 現況（2026-11-24，ai_service A3 回覆後，依審查建議，Howard 授權）：GM 的 s4（第二個 B）在 MOST compile 沒有位置，只有一個 B 參數（`b1`）。真實量測中 AI 回的 `b4` 被 plan adapter 丟棄 22 次（`plan_adapter._dropped_slots`，`dropped` 中 `a1:b4`）。ai_service 確認代碼清單與 V2 一致，所以不是清單同步問題，原歸因已更正。
 - 影響：AI 建議的第二次彎腰（`b4`）不進草稿，人要自己補；不影響 TMU 計算正確性（被丟的值不進計算）。
 - 建議做法：評估 compile／plan 加 `b4` 的參數與 plan adapter 對應。會動 `nlp-compiler`，需過黃金 `run_all.py`（GM=28／CM=29）與 compiler 單元測試；契約或 plan JSON 變動走加法演進（ADR-011）。
+- **追記（2026-12-10，ADR-040，Howard 核可）**：於 [ADR-040](decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md) 一併評估（同批 ai_service 與 compile 變動）。
 - 對應文件：[ai-service-integration-plan](roadmap/ai-service-integration-plan.md)〈真實量測〉落差 2、[ADR-037](decisions/ADR-037-ai-service-integration.md) D3。
 
 ## BL-ENG-24 — 升級 pytest 9＋pytest-asyncio，移除 PYSEC-2026-1845 豁免
@@ -436,6 +437,7 @@
 
 - **現況（2026-12-10，整體驗收，Howard 授權）**：驗收庫 46 列（AI 與 Excel 匯入寫入）的 `object_vocab_id`、from、to 全為空，0 筆有值。步驟 2「這份 WI 用到的物件」因此是空的，算不出任何距離建議，只能逐列標「此動作無距離」。ADR-038 D5 的自動算距離對 AI／匯入的列實際用不到。
 - **要做**：二選一，需 Howard 決定。(a) 寫入工時表時，把 AI 的 object／from／to 文字連到詞彙（可用既有 nlp 連結）。(b) 在步驟 2 讓人逐列指定物件。
+- **追記（2026-12-10，ADR-040，Howard 核可）**：由 [ADR-040](decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md) 處理（V2–V3、V6）：候選物件、步驟 1 物件歸區、ai_service from／to 欄位。
 - **時機**：12 月底驗收的主要缺口。
 - **對應文件**：[ADR-038](decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md) D5、[delivery-plan](roadmap/adr-038-delivery-plan.md)〈整體驗收〉。
 
