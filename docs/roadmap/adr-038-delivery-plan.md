@@ -184,6 +184,16 @@
 4. 物件歸區、算距離、確認；核准通過。
 5. 驗證：TMU 由引擎算、來源標示正確、缺距離時核准被擋、viewer 只能看不能改、AI 關閉時全流程照樣可用（rule_based）。
 
+**驗收結果（2026-12-10，整體驗收，Howard 授權）**：在獨立驗收環境跑完整流程，缺口兩項開票（BL-ENG-27、BL-ENG-28），其餘通過。
+- **環境**（Howard 選 A，不碰開發庫 `ddm-v2-db` 與既有 `ddm-v2` 容器）：主線 `ec21fd7`（含 `fix/level-save-clears-unsaved` 修正）build 的 `ddm-v2:accept` 容器、拋棄式資料庫 `ddm-accept-db`，都在 `ddm-v2_default` 網路。ai_service `172.17.0.1:8610`、bundle `poc005`（llama3.1，只供流程驗證）。DSX 用假 DSX（`172.17.0.1:8023`），不是真 DSX。主機 load 約 0.1–0.7。
+- **流程**（Playwright 以真後端自動走完，截圖在 `/tmp/accept`）：首頁 → 新增工時表（就地新增產品、SKU、線別 L1）→ 單句 AI 3 句（各 1、2、2 個動作）→ 整份上傳 12 列樣本 Excel（全部解析，需檢查 12、失敗 0；首次 82 秒）→ 編輯區 15 組全部確認（無失敗）→ 寫入 23 列 → 步驟 2 建區域、從假 DSX 同步座標 → 步驟 3 Level 儲存 → 步驟 4 核准通過 → 匯出 Excel。整個過程沒有 5xx。手動編輯器加列未在驗收腳本中走過（已有 e2e 涵蓋）。
+- **AI 統計**（驗收庫 `ai_parse_runs`）：25 次呼叫（單句 13、匯入列 12）全部成功；降級 0、錯誤 0、`retry_count` 全為 0；504／422／502 為 0；`ai_unknown_code` 0。`model_served` 全為 `llama3.1:latest`、bundle `poc005`。`ai_call` 延遲 p50 6.5 s、p95 9.1 s、max 14.0 s、min 2.9 s。routing 一律 review。
+- **發現並已修（`fix/level-save-clears-unsaved`）**：(1) 步驟 3 Level 按儲存後「未存檔」不清、步驟 4 核准停用（U3 保護與 `JobsShell` 未 `markClean` 的交互），修為存檔成功後 `markClean`，加 e2e。(2) LB 回寫套用在有未存檔修改時先擋，否則回寫會被之後的存檔蓋掉。
+- **發現、未修（開票）**：
+  - [BL-ENG-27](../BACKLOG.md)：AI／匯入寫入的列沒有物件詞彙（`object_vocab_id`、from、to 全為空，驗收 46 列 0 筆有值），「這份 WI 用到的物件」是空的、算不出距離建議，只能逐列標「此動作無距離」。D5 自動算距離對 AI／匯入的列實際用不到，是 12 月底驗收的主要缺口。
+  - [BL-ENG-28](../BACKLOG.md)：打開步驟 3 就會整理一次 level，狀態列變「有未存檔的修改」，使用者沒改任何東西也得先在步驟 3 按儲存才能核准。
+- **仍未驗**：真 DSX（待 DSX 方回覆座標系三項）；正式大模型 bundle 的品質與延遲；「開 AI 前清單」剩餘項（保留期 B1、金鑰輪替 B3 待 Howard 裁決等）。
+
 ## 決策紀錄（主 context 依建議自行決定的事項）
 
 | 日期 | PR | 事項 | 決定與理由 |
