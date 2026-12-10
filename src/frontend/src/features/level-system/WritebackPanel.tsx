@@ -48,6 +48,8 @@ export function WritebackPanel({ worksheetId, editable }: { worksheetId: string;
 
   async function doApply() {
     if (checked.size === 0 || !wb.data) return
+    // 回寫直接改 DB 但不加 revision：表上有未存檔修改時重讀會被保護擋下，之後存檔會把回寫蓋掉 → 先存檔
+    if (useWiStore.getState().hasUnsaved()) { setApplyMsg(t('workbench.drafts.saveFirst')); return }
     setApplyMsg(null)
     try {
       const res = await applyWb.mutateAsync({ snapshot_id: wb.data.snapshot_id, wi_row_ids: [...checked] })

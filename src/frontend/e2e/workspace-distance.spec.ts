@@ -361,3 +361,18 @@ test('不需距離檢查的舊工時表：區域與距離預設收起，可展�
   await page.getByTestId('distance-toggle').click()
   await expect(page.getByTestId('distance-row')).toHaveCount(2)
 })
+
+test('在步驟 3（Level）按儲存後，「未存檔」標示會清掉，步驟 4 可以核准', async ({ page }) => {
+  const fake = new FakeDistance()
+  fake.rows.forEach((r) => { r.distance_status = 'manual' })
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('distance-row').nth(0).getByTestId('distance-mark-na').click()
+  await expect(page.getByTestId('ws-unsaved')).toBeVisible()
+  await page.getByTestId('ws-step-3').click()
+  await page.getByTestId('jobs-save').click()
+  await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
+  expect(fake.saves).toHaveLength(1)
+  await page.getByTestId('ws-step-4').click()
+  await expect(page.getByTestId('step4-approve')).toBeEnabled()
+})
