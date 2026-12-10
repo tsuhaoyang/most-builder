@@ -431,3 +431,16 @@
 - **一併評估（BL-ENG-25 衍生）**：核准時是否自動退役同線別舊的已核准版。現況同一線別可先後核准 v1、v2 而同時有兩個已核准版（退役不限最新版，可手動退）。需 Howard 裁決，同屬狀態機決策。
 - **時機**：12 月底上線後評估。
 - **對應文件**：[ADR-039](decisions/ADR-039-worksheet-centered-flow.md) D2、§5（U5 追記）。
+
+## BL-ENG-27 — AI／匯入寫入的列沒有物件詞彙，自動算距離用不到
+
+- **現況（2026-12-10，整體驗收，Howard 授權）**：驗收庫 46 列（AI 與 Excel 匯入寫入）的 `object_vocab_id`、from、to 全為空，0 筆有值。步驟 2「這份 WI 用到的物件」因此是空的，算不出任何距離建議，只能逐列標「此動作無距離」。ADR-038 D5 的自動算距離對 AI／匯入的列實際用不到。
+- **要做**：二選一，需 Howard 決定。(a) 寫入工時表時，把 AI 的 object／from／to 文字連到詞彙（可用既有 nlp 連結）。(b) 在步驟 2 讓人逐列指定物件。
+- **時機**：12 月底驗收的主要缺口。
+- **對應文件**：[ADR-038](decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md) D5、[delivery-plan](roadmap/adr-038-delivery-plan.md)〈整體驗收〉。
+
+## BL-ENG-28 — 打開步驟 3 就產生「未存檔」，不改任何東西也得先存才能核准
+
+- **現況（2026-12-10，整體驗收，Howard 授權）**：只是打開步驟 3（Level 頁）就會把 level 整理過一次，狀態列變「有未存檔的修改」。使用者沒改任何東西，也得在步驟 3 按儲存才能在步驟 4 核准。
+- **要做**：開頁的自動整理不算使用者修改（整理後重設 baseline），或步驟 4 直接提示要先存。
+- **對應文件**：[ADR-039](decisions/ADR-039-worksheet-centered-flow.md) U3、[delivery-plan](roadmap/adr-038-delivery-plan.md)〈整體驗收〉。

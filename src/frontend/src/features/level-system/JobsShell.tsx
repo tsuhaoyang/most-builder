@@ -163,8 +163,12 @@ export function JobsShell({ activeWs }: { activeWs: string }) {
   async function doSave(): Promise<boolean> {
     const payload = derive(rows, levelMap, groupMeta, rowNarr)
     const baseRevision = useWiStore.getState().revisionNo
+    // 這次送出的距離狀態列（存檔進行中又改的列保留旗標）
+    const distanceSent = new Set(rows.filter((r) => r.distanceStatusChanged).map((r) => r.id))
     try {
       await save.saveBody(buildSaveBody(rows, payload, baseRevision))
+      // 存檔成功＝表與 level 都已存。同 revision 的重讀會被「不蓋掉未存檔修改」的保護擋下（U3），所以要在這裡明確清除
+      useWiStore.getState().markClean(distanceSent)
       return true
     } catch {
       return false
