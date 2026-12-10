@@ -299,13 +299,14 @@ async def test_only_draft_versions_and_roles(client, db_session):
 
 async def test_publishing_settings_affects_new_worksheets_only(client, db_session):
     from ddm_v2.models.v2.distance import ModelingPolicyDefault
-    from ddm_v2.services.v2.policy_service import MODELING_FACTORY_CODE, MODELING_FACTORY_V1_ID
+    from ddm_v2.services.v2.policy_service import MODELING_FACTORY_CODE
 
     st = await Station().build(db_session)
     near = st.gm(1, frm=st.v_bin, to=st.v_fixture)
     await _save(client, st.ws.id, [near], 1)
     before = (await client.get("/api/v2/modeling-policy/distance-settings")).json()
     assert before["source"] in {"default", "policy"}
+    pinned_before = (await db_session.get(ModelingPolicyDefault, MODELING_FACTORY_CODE)).version_id
     try:
         r = await client.post("/api/v2/modeling-policy/distance-settings",
                               json={"reach_foot_threshold_cm": 40, "person_offset_cm": [0, 0, 120]})
@@ -325,10 +326,19 @@ async def test_publishing_settings_affects_new_worksheets_only(client, db_sessio
         for bad in ({"reach_foot_threshold_cm": 70, "person_offset_cm": [0, 0]},
                     {"reach_foot_threshold_cm": 70.55, "person_offset_cm": [0, 0, 140]}):
             assert (await client.post("/api/v2/modeling-policy/distance-settings", json=bad)).status_code == 422
+        # ADR-040 D3：只送兩個欄位時，B 門檻沿用目前版本；門檻矛盾 → 422
+        assert (now["body_height_cm"], now["bend_below_cm"], now["overhead_above_cm"]) == (
+            before["body_height_cm"], before["bend_below_cm"], before["overhead_above_cm"])
+        r = await client.post("/api/v2/modeling-policy/distance-settings", json={
+            "reach_foot_threshold_cm": 70, "person_offset_cm": [0, 0, 95], "bend_below_cm": 45, "overhead_above_cm": 160})
+        assert r.status_code == 201 and (r.json()["bend_below_cm"], r.json()["overhead_above_cm"]) == (45.0, 160.0), r.text
+        r = await client.post("/api/v2/modeling-policy/distance-settings", json={
+            "reach_foot_threshold_cm": 70, "person_offset_cm": [0, 0, 95], "bend_below_cm": 170})
+        assert r.status_code == 422, r.text
     finally:
         # 還原預設，別影響其他測試建立的工時表
         pinned = await db_session.get(ModelingPolicyDefault, MODELING_FACTORY_CODE)
-        pinned.version_id = MODELING_FACTORY_V1_ID
+        pinned.version_id = pinned_before
         await db_session.commit()
 
 

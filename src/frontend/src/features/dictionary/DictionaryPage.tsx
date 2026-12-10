@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react'
+import { DistanceSettingsPanel } from '../wi-workbench/distance/DistanceSettingsPanel'
+import { useMe, isAdmin } from '../../shared/auth/useMe'
 import { Trans, useTranslation } from 'react-i18next'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { OptionEditor } from './OptionEditor'
@@ -19,6 +21,7 @@ type CloneAsk = {
 
 export function DictionaryPage() {
   const { t } = useTranslation()
+  const { data: me } = useMe()
   const [openCode, setOpenCode] = useState<string | null>(null)
   const [ask, setAsk] = useState<CloneAsk | null>(null)
   /** clone 成功後的「已建立」階段：**不自動切換版本**，由使用者決定何時前往。 */
@@ -82,7 +85,11 @@ export function DictionaryPage() {
   return (
     <div>
       {openCode === null ? (
-        <VersionList onOpen={setOpenCode} />
+        <>
+          <VersionList onOpen={setOpenCode} />
+          {/* ADR-040 D3：距離與 B 的門檻放在建模政策，這裡提供入口（同一份設定） */}
+          <div className="mt-4"><DistanceSettingsPanel admin={isAdmin(me)} framed /></div>
+        </>
       ) : (
         <OptionEditor
           key={openCode}

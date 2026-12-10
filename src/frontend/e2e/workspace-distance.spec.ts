@@ -152,7 +152,7 @@ function install(page: Page, fake: FakeDistance) {
     }
     if (path === '/api/v2/modeling-policy/distance-settings' && method === 'GET')
       return json(route, { modeling_policy_version_id: 'mp-1', version_no: 1, reach_foot_threshold_cm: 70,
-        person_offset_cm: [0, 0, 140], source: 'default' })
+        person_offset_cm: [0, 0, 95], body_height_cm: 170, bend_below_cm: 50, overhead_above_cm: 150, source: 'policy' })
     if (path === '/api/v2/modeling-policy/distance-settings' && method === 'POST') {
       fake.settingsPublished.push(body())
       return json(route, { modeling_policy_version_id: 'mp-2', version_no: 2, ...body(), source: 'policy' }, 201)
@@ -331,18 +331,23 @@ test('DSX 連不到、站別不同、同一物件綁多個區域、套用 409 �
   await expect(page.getByTestId('dsx-unavailable')).toContainText('DSX 無法連線')
 })
 
-test('admin 看到距離設定並發布新版（說明只影響之後新建的工時表）', async ({ page }) => {
+test('admin 看到距離與身體動作設定並發布新版（ADR-040 D3；只影響之後新建的工時表）', async ({ page }) => {
   const fake = new FakeDistance()
   await install(page, fake)
   await enterWorkspace(page)
   const s = page.getByTestId('distance-settings')
-  await expect(s).toContainText('門檻 70 cm')
+  await expect(s.getByTestId('settings-current-person_z')).toHaveText('95 cm')
+  await expect(s.getByTestId('settings-current-bend_below_cm')).toHaveText('50 cm')
+  await expect(s.getByTestId('settings-current-overhead_above_cm')).toHaveText('150 cm')
   await expect(s).toContainText('只影響之後新建的工時表')
+  await expect(page.getByTestId('settings-publish')).toBeDisabled()
   page.once('dialog', d => void d.accept())
-  await page.getByTestId('settings-threshold').fill('80')
+  await page.getByTestId('settings-reach_foot_threshold_cm').fill('80')
+  await page.getByTestId('settings-bend_below_cm').fill('45')
   await page.getByTestId('settings-publish').click()
   await expect(page.getByTestId('settings-msg')).toContainText('已發布')
-  expect(fake.settingsPublished).toEqual([{ reach_foot_threshold_cm: 80, person_offset_cm: [0, 0, 140] }])
+  expect(fake.settingsPublished).toEqual([{ reach_foot_threshold_cm: 80, person_offset_cm: [0, 0, 95],
+    body_height_cm: 170, bend_below_cm: 45, overhead_above_cm: 150 }])
   await expect(s).toContainText('V2')
 })
 

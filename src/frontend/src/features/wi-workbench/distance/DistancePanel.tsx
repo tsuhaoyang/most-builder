@@ -8,8 +8,9 @@ import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { useWiStore } from '../store'
 import { useWorkspace } from '../../../shared/workspace'
 import { useRowNarr } from '../useRowNarr'
+import { DistanceSettingsPanel } from './DistanceSettingsPanel'
 import {
-  useCategories, useDistanceMutations, useDistanceSettings, useDsxObjects, useSuggestions, useWorksheetObjects,
+  useCategories, useDistanceMutations, useDsxObjects, useSuggestions, useWorksheetObjects,
   keys, useZoneMutations, useZones, type Suggestion, type SyncResult,
 } from './api'
 
@@ -75,7 +76,7 @@ export function DistancePanel({ worksheetId, editable, admin, checkRequired }: {
       {sku && <ZonesBlock sku={sku} ws={worksheetId} editable={editable} />}
       {sku && <ObjectsBlock sku={sku} ws={worksheetId} editable={editable} />}
       <SuggestionsBlock ws={worksheetId} editable={editable} />
-      <SettingsBlock admin={admin} />
+      <DistanceSettingsPanel admin={admin} />
       </>}
     </section>
   )
@@ -398,52 +399,3 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
   )
 }
 
-// ── 距離設定（建模政策） ─────────────────────────────────────────────────────
-
-function SettingsBlock({ admin }: { admin: boolean }) {
-  const { t, i18n } = useTranslation()
-  const s = useDistanceSettings()
-  const m = useDistanceMutations('')
-  const [threshold, setThreshold] = useState('')
-  const [z, setZ] = useState('')
-  const [msg, setMsg] = useState<Msg>(null)
-  // 形狀不對（例：舊環境沒有這個端點）就不顯示，不讓整個工作區壞掉
-  if (!s.data || !Array.isArray(s.data.person_offset_cm)) return null
-  return (
-    <div className="text-xs text-slate-600 space-y-1" data-testid="distance-settings">
-      <div>
-        {t('workbench.distance.settings.current', {
-          threshold: s.data.reach_foot_threshold_cm, offset: s.data.person_offset_cm.join(', '), version: s.data.version_no,
-        })}
-      </div>
-      {admin && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span>{t('workbench.distance.settings.publishLabel')}</span>
-          <input className="border rounded px-1 w-20" type="number" step="0.1" min="0.1" max="300" placeholder={String(s.data.reach_foot_threshold_cm)}
-            value={threshold} onChange={e => setThreshold(e.target.value)} data-testid="settings-threshold" />
-          <input className="border rounded px-1 w-20" type="number" step="0.1" placeholder={String(s.data.person_offset_cm[2])}
-            value={z} onChange={e => setZ(e.target.value)} data-testid="settings-offset-z" />
-          <button type="button" className="px-2 py-0.5 border rounded disabled:opacity-40" data-testid="settings-publish"
-            disabled={m.publishSettings.isPending || (!threshold && !z)}
-            onClick={async () => {
-              if (!window.confirm(t('workbench.distance.settings.confirm'))) return
-              setMsg(null)
-              try {
-                const off = [...s.data!.person_offset_cm]
-                if (z) off[2] = Number(z)
-                await m.publishSettings.mutateAsync({
-                  reach_foot_threshold_cm: threshold ? Number(threshold) : s.data!.reach_foot_threshold_cm, person_offset_cm: off,
-                })
-                setThreshold(''); setZ('')
-                setMsg({ kind: 'ok', text: t('workbench.distance.settings.published') })
-              } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }) }
-            }}>
-            {t('workbench.distance.settings.publish')}
-          </button>
-          <span className="text-slate-400">{t('workbench.distance.settings.onlyNew')}</span>
-        </div>
-      )}
-      <MsgLine msg={msg} id="settings-msg" />
-    </div>
-  )
-}

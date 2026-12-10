@@ -205,6 +205,12 @@ async function setupRoutes(
   await page.route('/api/**', route => {
     const url = route.request().url()
 
+    if (url.includes('/api/v2/modeling-policy/distance-settings')) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        modeling_policy_version_id: 'mp-2', version_no: 2, reach_foot_threshold_cm: 70, person_offset_cm: [0, 0, 95],
+        body_height_cm: 170, bend_below_cm: 50, overhead_above_cm: 150, source: 'policy' }) })
+    }
+
     if (url.match(/\/api\/v2\/worksheets\/[^/]+\/versions$/)) {
       const ws = url.split('/worksheets/')[1].split('/')[0]
       const status = versionsInfo.status ?? 'draft'
@@ -1261,4 +1267,15 @@ test.describe('§L 退役確認 (checklist L-03, L-04)', () => {
     // SECONDARY_NAV is empty; SOP removed from PRIMARY_NAV
     await expect(page.getByRole('button', { name: /SOP/ })).not.toBeVisible()
   })
+})
+
+
+test('MOST 字典頁有距離與身體動作設定的入口（ADR-040 D3）', async ({ page }) => {
+  await setupRoutes(page, ADMIN_ME)
+  await gotoAndWait(page)
+  await clickNavAndWait(page, /MOST 字典/)
+  const panel = page.getByTestId('distance-settings')
+  await expect(panel).toContainText('距離與身體動作設定')
+  await expect(panel.getByTestId('settings-current-person_z')).toHaveText('95 cm')
+  await expect(panel.getByTestId('settings-bend_below_cm')).toBeVisible()  // admin 可編輯
 })
