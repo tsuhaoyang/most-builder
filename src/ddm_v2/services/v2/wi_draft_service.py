@@ -968,7 +968,9 @@ async def link_parsed_objects(
         if not update:
             out.append(p)
             continue
-        content = p.item.content.model_copy(update=update)
+        # 解析時的敘述是在還沒有詞彙前組的（物件位置是「目標物」佔位字）：連上詞彙後清掉，
+        # 讓畫面用詞彙名重組預覽句；寫入工時表時後端一律依 cycle 與詞彙重建（BL-ENG-27 驗收）
+        content = p.item.content.model_copy(update={**update, "narrative": None})
         out.append(ParsedDraft(item=p.item.model_copy(update={"content": content}), candidates=p.candidates,
                                snapshot={**p.snapshot, "objects": seen}))
     return out
