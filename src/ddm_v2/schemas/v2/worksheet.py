@@ -47,6 +47,7 @@ class WiRowSaveIn(BaseModel):
     from_vocab_id: uuid.UUID | None = None
     to_vocab_id: uuid.UUID | None = None
     tool_vocab_id: uuid.UUID | None = None
+    component_vocab_id: uuid.UUID | None = None  # ADR-040 V2：元件（目標物身上被操作的部位）
     frequency: float = 1
     simo_group_id: str | None = None            # SIMO 標記＋配對資訊（ADR-020：非空＝該列貢獻 0；主列不標記）
     simo_with_row_id: uuid.UUID | None = None   # 輸入形式（E5 配對，service 僅標記從屬列）

@@ -83,7 +83,8 @@ export function draftAsRow(d: WiDraft): Row {
     handCode: c.hand ?? 'RH',
     freq: c.frequency ?? 1,
     simoGroup: '',
-    nv: { obj: c.object_vocab_id ?? '', from: c.from_vocab_id ?? '', to: c.to_vocab_id ?? '' },
+    nv: { obj: c.object_vocab_id ?? '', from: c.from_vocab_id ?? '', to: c.to_vocab_id ?? '',
+      component: c.component_vocab_id ?? '' },
     toolVocab: c.tool_vocab_id ?? null,
     subActivity: c.sub_activity ?? null,
     keyParts: c.key_parts ?? null,
@@ -124,7 +125,7 @@ export function editorContent(input: {
   cycle: unknown
   handCode: string
   freq: number
-  nv: { obj: string; from: string; to: string }
+  nv: { obj: string; from: string; to: string; component?: string }
   wiGroup: string
   base?: WiDraftContent | null
   baseRoundTrip?: unknown
@@ -136,6 +137,7 @@ export function editorContent(input: {
     && (base.object_vocab_id ?? '') === (input.nv.obj || '')
     && (base.from_vocab_id ?? '') === (input.nv.from || '')
     && (base.to_vocab_id ?? '') === (input.nv.to || '')
+    && (base.component_vocab_id ?? '') === (input.nv.component || '')
   return {
     ...(base ?? {}),
     hand: (['RH', 'LH', 'BH'].includes(input.handCode) ? input.handCode : 'RH') as WiDraftContent['hand'],
@@ -143,6 +145,7 @@ export function editorContent(input: {
     object_vocab_id: input.nv.obj || null,
     from_vocab_id: input.nv.from || null,
     to_vocab_id: input.nv.to || null,
+    component_vocab_id: input.nv.component || null,
     wi_group: input.wiGroup.trim() || null,
     narrative: unchanged && vocabSame ? (base?.narrative ?? null) : null,
     cycle: cycle as WiDraftContent['cycle'],

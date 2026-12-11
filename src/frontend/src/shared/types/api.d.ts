@@ -260,6 +260,49 @@ export interface paths {
         patch: operations["patch_vocab_api_v2_vocab__item_id__patch"];
         trace?: never;
     };
+    "/api/v2/worksheets/{worksheet_id}/candidate-vocab": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Candidate Vocab
+         * @description 這份工時表用到的候選物件（工時表列、未寫入草稿分開計數）；列上的會在核准時升格。附名稱相近的正式詞彙。
+         *
+         *     analyst 以上：計數含編輯區草稿（ADR-038：編輯區對 viewer 不開放）。
+         */
+        get: operations["list_candidate_vocab_api_v2_worksheets__worksheet_id__candidate_vocab_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/vocab/{item_id}/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Merge Candidate Vocab
+         * @description 候選物件併入同類的正式詞彙：這個 SKU 草稿工時表的列、草稿、物件歸區改指過去，候選名稱記成同義詞。
+         *     回傳合併後的正式詞彙；稽核記一筆（誰、從哪個候選、到哪個詞彙、改了幾列）。
+         */
+        post: operations["merge_candidate_vocab_api_v2_vocab__item_id__merge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/motion-templates": {
         parameters: {
             query?: never;
@@ -2430,6 +2473,51 @@ export interface components {
             /** Breakdown */
             breakdown: components["schemas"]["SlotBreakdown"][];
         };
+        /** CandidateMergeIn */
+        CandidateMergeIn: {
+            /**
+             * Into Vocab Id
+             * Format: uuid
+             */
+            into_vocab_id: string;
+        };
+        /** CandidateSimilar */
+        CandidateSimilar: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name Zh */
+            name_zh: string;
+            /** Name En */
+            name_en: string | null;
+        };
+        /**
+         * CandidateVocabOut
+         * @description 工時表用到的候選物件（ADR-040 D2）。`similar`：名稱相近的正式詞彙，提示 IE 合併。
+         */
+        CandidateVocabOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Name Zh */
+            name_zh: string;
+            /** Name En */
+            name_en: string | null;
+            /** Candidate Source */
+            candidate_source: ("ai" | "ai_inferred" | "rule" | "manual" | "import") | null;
+            /** Row Count */
+            row_count: number;
+            /** Draft Row Count */
+            draft_row_count: number;
+            /** Similar */
+            similar: components["schemas"]["CandidateSimilar"][];
+        };
         /** CaseListOut */
         CaseListOut: {
             /** Total */
@@ -4076,6 +4164,8 @@ export interface components {
             source_system: string;
             /** Site Id */
             site_id?: string | null;
+            /** Candidate Sku Id */
+            candidate_sku_id?: string | null;
         };
         /** VocabItemOut */
         VocabItemOut: {
@@ -4096,6 +4186,14 @@ export interface components {
             source_system: string;
             /** Is Active */
             is_active: boolean;
+            /**
+             * Status
+             * @default active
+             * @enum {string}
+             */
+            status: "active" | "candidate";
+            /** Candidate Source */
+            candidate_source?: ("ai" | "ai_inferred" | "rule" | "manual" | "import") | null;
         };
         /** VocabPatchIn */
         VocabPatchIn: {
@@ -4221,6 +4319,8 @@ export interface components {
             to_vocab_id?: string | null;
             /** Tool Vocab Id */
             tool_vocab_id?: string | null;
+            /** Component Vocab Id */
+            component_vocab_id?: string | null;
             /**
              * Frequency
              * @default 1
@@ -4422,6 +4522,8 @@ export interface components {
             to_vocab_id?: string | null;
             /** Tool Vocab Id */
             tool_vocab_id?: string | null;
+            /** Component Vocab Id */
+            component_vocab_id?: string | null;
             /**
              * Frequency
              * @default 1
@@ -5329,6 +5431,8 @@ export interface operations {
                 limit?: number | null;
                 offset?: number;
                 include_inactive?: boolean;
+                /** @description 帶入時一併列出這個 SKU 的候選物件（ADR-040 D2） */
+                sku_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -5430,6 +5534,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["VocabPatchIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabItemOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_candidate_vocab_api_v2_worksheets__worksheet_id__candidate_vocab_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateVocabOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    merge_candidate_vocab_api_v2_vocab__item_id__merge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CandidateMergeIn"];
             };
         };
         responses: {

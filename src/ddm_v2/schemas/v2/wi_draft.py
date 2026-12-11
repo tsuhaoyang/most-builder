@@ -52,6 +52,7 @@ class WiDraftContent(BaseModel):
     from_vocab_id: uuid.UUID | None = None
     to_vocab_id: uuid.UUID | None = None
     tool_vocab_id: uuid.UUID | None = None
+    component_vocab_id: uuid.UUID | None = None  # ADR-040 V2
     frequency: float = Field(default=1, gt=0, le=10_000)
     wi_group: str | None = Field(default=None, max_length=200)
     narrative: str | None = Field(default=None, max_length=2000)

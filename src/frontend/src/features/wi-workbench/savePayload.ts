@@ -25,6 +25,7 @@ export function buildSaveBody(
         object_vocab_id: r.nv.obj || null,
         tool_vocab_id: r.toolVocab ?? null,   // ADR-035 D10：帶回工具，否則存檔後工具生命週期消失
         from_vocab_id: r.nv.from || null, to_vocab_id: r.nv.to || null,
+        component_vocab_id: r.nv.component || null,   // ADR-040 V2
         frequency: r.freq, simo_group_id: r.simoGroup || null,
         // Backend regenerates narrative_zh/narrative_en from the pinned rule-set; never send
         // the locale-dependent display selection back as the Chinese narrative input.

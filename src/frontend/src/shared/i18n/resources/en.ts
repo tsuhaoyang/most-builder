@@ -686,8 +686,6 @@ const en: Widen<typeof zhTW> = {
     slot: {
       handLabel: 'Hand',
       showHandInMi: 'Show in MI',
-      notSaved: ' (preview only)',
-      notSavedTip: 'Only used in the MI preview sentence; not yet saved to the draft or worksheet',
       clearAria: 'Clear {{key}}',
       repeatCount: 'Repetitions',
       repeatDecreaseAria: 'Decrease {{label}}',
@@ -695,6 +693,7 @@ const en: Widen<typeof zhTW> = {
       repeatHint: 'How many times this motion repeats (other fields are unaffected)',
       gRepeatAria: 'G repetitions',
       pRepeatAria: 'P repetitions',
+      candidateTag: ' (candidate)',
       context: {
         hand: 'Hand',
         from: 'From where',
@@ -1548,6 +1547,20 @@ const en: Widen<typeof zhTW> = {
       needApprover: 'The approver role or above is required to view the history',
       loading: 'Loading…',
       empty: 'No history yet',
+    },
+    candidates: {
+      title: 'Candidate objects',
+      hint: 'Objects this version uses that are not in master data yet. Those used by worksheet rows become master data when you approve; ones only in drafts must be written to the worksheet first. You can merge one into a similar approved term.',
+      none: 'No candidate objects',
+      colKind: 'Kind',
+      colName: 'Name',
+      colSource: 'Source',
+      colRows: 'Worksheet rows',
+      colDrafts: 'Draft rows',
+      colSimilar: 'Similar approved terms',
+      merge: 'Merge',
+      kind: { object: 'Object', component: 'Component', tool: 'Tool', from: 'From', to: 'To', other: 'Other' },
+      source: { ai: 'AI parse', ai_inferred: 'AI inferred', rule: 'Rule parse', manual: 'Manual', import: 'Import', other: 'Other' },
     },
     step4: {
       checkTitle: 'Before approval',

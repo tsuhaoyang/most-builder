@@ -9,15 +9,22 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
-from ddm_v2.exceptions import NotFoundError
+from ddm_v2.exceptions import ConflictError, NotFoundError, ValidationError
 from ddm_v2.models.v2.vocab import WorkVocabItem
-from ddm_v2.schemas.v2.vocab import VocabItemIn, VocabItemOut, VocabPatchIn
+from ddm_v2.schemas.v2.vocab import (
+    CandidateMergeIn,
+    CandidateSimilar,
+    CandidateVocabOut,
+    VocabItemIn,
+    VocabItemOut,
+    VocabPatchIn,
+)
 
 router = APIRouter(prefix="/api/v2", tags=["v2-vocab"])
 
@@ -30,7 +37,8 @@ def _vocab_not_found(item_id: uuid.UUID) -> NotFoundError:
 
 def _out(v: WorkVocabItem) -> VocabItemOut:
     return VocabItemOut(id=v.id, kind=v.kind, name_zh=v.name_zh, name_en=v.name_en,
-                        external_code=v.external_code, source_system=v.source_system, is_active=v.is_active)
+                        external_code=v.external_code, source_system=v.source_system, is_active=v.is_active,
+                        status=v.status or "active", candidate_source=v.candidate_source)
 
 
 @router.get("/vocab", response_model=list[VocabItemOut])
@@ -40,10 +48,16 @@ async def list_vocab(
     limit: int | None = Query(default=None, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     include_inactive: bool = Query(default=False),
+    sku_id: uuid.UUID | None = Query(default=None, description="帶入時一併列出這個 SKU 的候選物件（ADR-040 D2）"),
     session: AsyncSession = Depends(get_db_session, scope="function"),
     _: CurrentUser = Depends(current_user),
 ) -> list[VocabItemOut]:
     stmt = select(WorkVocabItem).where(WorkVocabItem.deleted_at.is_(None))
+    # 正式主數據一律列出；候選只在指定 SKU 時列出該 SKU 的（主數據頁不帶 sku_id，看不到候選）
+    scope = WorkVocabItem.status == "active"
+    if sku_id is not None:
+        scope = scope | ((WorkVocabItem.status == "candidate") & (WorkVocabItem.candidate_sku_id == sku_id))
+    stmt = stmt.where(scope)
     if not include_inactive:
         stmt = stmt.where(WorkVocabItem.is_active.is_(True))
     if kind:
@@ -59,6 +73,22 @@ async def list_vocab(
 
 @router.post("/vocab", response_model=VocabItemOut, status_code=201)
 async def create_vocab(payload: VocabItemIn, session: AsyncSession = Depends(get_db_session, scope="function"), _: CurrentUser = Depends(require_role("analyst"))) -> VocabItemOut:
+    if payload.candidate_sku_id is not None:
+        # ADR-040 D2：工時表裡新增的物件 → 這個 SKU 的候選（同名正式詞彙或候選已存在就直接回它）
+        from ddm_v2.models.v2.org import Sku
+        from ddm_v2.services.v2.vocab_candidate_service import KINDS, resolve
+
+        if payload.kind not in KINDS:
+            raise ValidationError(f"kind {payload.kind} cannot be a candidate",
+                                  detail={"code": ErrorCode.VALIDATION_ERROR, "field": "kind"})
+        if await session.get(Sku, payload.candidate_sku_id) is None:
+            raise NotFoundError("SKU 不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "sku",
+                                                     "id": str(payload.candidate_sku_id)})
+        hit = await resolve(session, sku_id=payload.candidate_sku_id, kind=payload.kind, text=payload.name_zh,
+                            source="manual", name_en=payload.name_en)
+        if hit is None:  # 正規化後是空字串（例：只有全形空白）
+            raise ValidationError("名稱不能是空白", detail={"code": ErrorCode.VALIDATION_ERROR, "field": "name_zh"})
+        return _out(hit)
     v = WorkVocabItem(id=uuid.uuid4(), kind=payload.kind, name_zh=payload.name_zh, name_en=payload.name_en,
                       external_code=payload.external_code or None, source_system=payload.source_system, site_id=payload.site_id)
     session.add(v)
@@ -71,6 +101,20 @@ async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncS
     v = await session.get(WorkVocabItem, item_id)
     if v is None or v.deleted_at is not None:
         raise _vocab_not_found(item_id)
+    if payload.name_zh is not None and v.status == "candidate":
+        # 候選改名：同 SKU 同類不能重名（唯一索引），先查好回 409，不讓 IntegrityError 變 500
+        from ddm_v2.services.v2.vocab_candidate_service import clean_name, normalize
+
+        name = clean_name(payload.name_zh)
+        dup = (await session.execute(
+            select(WorkVocabItem.id, WorkVocabItem.name_zh).where(
+                WorkVocabItem.status == "candidate", WorkVocabItem.candidate_sku_id == v.candidate_sku_id,
+                WorkVocabItem.kind == v.kind, WorkVocabItem.deleted_at.is_(None), WorkVocabItem.id != v.id)
+        )).all()
+        if any(normalize(n) == normalize(name) for _i, n in dup):
+            raise ConflictError("這個 SKU 已有同名的候選物件",
+                                detail={"code": ErrorCode.VOCAB_CANDIDATE_NAME_TAKEN, "id": str(v.id)})
+        payload.name_zh = name
     if payload.name_zh is not None:
         v.name_zh = payload.name_zh
     if "name_en" in payload.model_fields_set:
@@ -90,6 +134,81 @@ async def soft_delete_vocab(item_id: uuid.UUID, session: AsyncSession = Depends(
     v = await session.get(WorkVocabItem, item_id)
     if v is None or v.deleted_at is not None:
         raise _vocab_not_found(item_id)
+    if v.status == "candidate":
+        from ddm_v2.models.v2.worksheet import WiRow
+        from ddm_v2.services.v2.vocab_candidate_service import ROW_FIELDS
+
+        used = (await session.execute(
+            select(WiRow.id).where(or_(*(getattr(WiRow, f) == v.id for f in ROW_FIELDS))).limit(1)
+        )).first()
+        if used is not None:
+            raise ConflictError("這個候選物件還有列在用，不能刪除",
+                                detail={"code": ErrorCode.VOCAB_CANDIDATE_IN_USE, "id": str(v.id)})
     v.is_active = False
     v.deleted_at = datetime.now(timezone.utc)
     await session.flush()
+
+
+# ════════ 候選物件（ADR-040 D2，V2）════════
+
+
+@router.get("/worksheets/{worksheet_id}/candidate-vocab", response_model=list[CandidateVocabOut])
+async def list_candidate_vocab(
+    worksheet_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    _: CurrentUser = Depends(require_role("analyst")),
+) -> list[CandidateVocabOut]:
+    """這份工時表用到的候選物件（工時表列、未寫入草稿分開計數）；列上的會在核准時升格。附名稱相近的正式詞彙。
+
+    analyst 以上：計數含編輯區草稿（ADR-038：編輯區對 viewer 不開放）。
+    """
+    from ddm_v2.models.v2.worksheet import MostWorksheet
+    from ddm_v2.services.v2 import vocab_candidate_service as cand
+
+    if await session.get(MostWorksheet, worksheet_id) is None:
+        raise NotFoundError("工時表不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet",
+                                                  "id": str(worksheet_id)})
+    out: list[CandidateVocabOut] = []
+    for c, n, nd in await cand.list_for_worksheet(session, worksheet_id):
+        sim = await cand.similar_active(session, c)
+        out.append(CandidateVocabOut(
+            id=c.id, kind=c.kind, name_zh=c.name_zh, name_en=c.name_en, candidate_source=c.candidate_source,
+            row_count=n, draft_row_count=nd, similar=[CandidateSimilar(id=s.id, name_zh=s.name_zh, name_en=s.name_en) for s in sim],
+        ))
+    return out
+
+
+@router.post("/vocab/{item_id}/merge", response_model=VocabItemOut)
+async def merge_candidate_vocab(
+    item_id: uuid.UUID,
+    payload: CandidateMergeIn,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    user: CurrentUser = Depends(require_role("analyst")),
+) -> VocabItemOut:
+    """候選物件併入同類的正式詞彙：這個 SKU 草稿工時表的列、草稿、物件歸區改指過去，候選名稱記成同義詞。
+    回傳合併後的正式詞彙；稽核記一筆（誰、從哪個候選、到哪個詞彙、改了幾列）。"""
+    from ddm_v2.services.v2 import vocab_candidate_service as cand
+    from ddm_v2.services.v2.audit_service import log_audit
+
+    peek = await session.get(WorkVocabItem, item_id)
+    if peek is None or peek.deleted_at is not None:
+        raise _vocab_not_found(item_id)
+    # 鎖順序與核准、存檔一致：先工時表、後詞彙
+    await cand.lock_draft_worksheets(session, peek.candidate_sku_id)
+    src = (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.id == item_id).with_for_update().execution_options(populate_existing=True)
+    )).scalar_one_or_none()
+    if src is None or src.deleted_at is not None:
+        raise _vocab_not_found(item_id)
+    dst = await session.get(WorkVocabItem, payload.into_vocab_id)
+    if dst is None or dst.deleted_at is not None:
+        raise _vocab_not_found(payload.into_vocab_id)
+    if src.status != "candidate" or dst.status != "active" or not dst.is_active or dst.kind != src.kind:
+        raise ValidationError("只能把候選物件合併到同一類的正式詞彙",
+                              detail={"code": ErrorCode.VOCAB_MERGE_INVALID, "id": str(item_id),
+                                      "into_vocab_id": str(dst.id)})
+    stats = await cand.merge_into(session, src, dst)
+    await log_audit(session, entity_type="vocab_item", entity_id=src.id, action="merge", from_status="candidate",
+                    to_status="merged", actor=user.employee_no,
+                    payload={"into_vocab_id": str(dst.id), "name_zh": src.name_zh, **stats})
+    return _out(dst)

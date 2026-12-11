@@ -20,8 +20,6 @@ export interface SlotView { key: SlotKey; isFilled: boolean; abbrev: string }
 const HAND_CODES = ['RH', 'LH', 'BH'] as const
 
 interface ContextItem { type: 'context'; key: string; labelKey: string; nvKey: NvKey; kind: string }
-// 元件目前只進預覽語句，還不會存進草稿或工時表（ADR-040 V2 補資料欄位前）
-const NOT_SAVED: ReadonlySet<NvKey> = new Set(['component'])
 interface SlotItem { type: 'slot'; key: string; slotKey: SlotKey; param: string; captionKey: string }
 type Item = { type: 'hand'; key: 'hand' } | ContextItem | SlotItem
 
@@ -90,7 +88,9 @@ export function FlowRow({
   const gm = cur.seq === 'GM'
   const set = (patch: Partial<CycleState>) => setCur((c) => ({ ...c, ...patch }))
   const byKey = new Map(slots.map((s) => [s.key, s]))
-  const vopts = (kind: string) => vocab.filter((v) => v.kind === kind).map((v) => ({ v: v.id, l: v.name_zh }))
+  // 候選物件（只屬於這個 SKU，核准時才進主數據；ADR-040 D2）在選單上標「候選」
+  const vopts = (kind: string) => vocab.filter((v) => v.kind === kind)
+    .map((v) => ({ v: v.id, l: v.status === 'candidate' ? `${v.name_zh}${t('workbench.slot.candidateTag')}` : v.name_zh }))
   const pickNv = (nvKey: NvKey, id: string) => setCur((c) => ({ ...c, nv: { ...c.nv, [nvKey]: id } }))
 
   const effTmu = tmu != null ? Math.round(tmu * (cur.freq || 1) * 1000) / 1000 : null
@@ -132,11 +132,6 @@ export function FlowRow({
       style={{ background: '#fdf8e8', borderColor: '#e0d8c0' }}>
       <span className="text-[10px] text-slate-500 text-center mb-0.5">
         {t(`workbench.slot.context.${it.labelKey}`)}
-        {NOT_SAVED.has(it.nvKey) && (
-          <span className="ml-0.5 text-amber-700" title={t('workbench.slot.notSavedTip')} data-testid={`flow-not-saved-${it.key}`}>
-            {t('workbench.slot.notSaved')}
-          </span>
-        )}
       </span>
       <div className="w-full min-w-0">
         <ComboBox options={vopts(it.kind)} value={cur.nv[it.nvKey]} placeholder={t(`workbench.slot.context.${it.labelKey}`)}

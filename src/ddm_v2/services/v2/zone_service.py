@@ -333,7 +333,9 @@ async def set_object_zones(
     to_assign = [v for v, z in wanted.items() if z is not None]
     found = set((await session.execute(
         select(WorkVocabItem.id).where(
-            WorkVocabItem.id.in_(to_assign), WorkVocabItem.deleted_at.is_(None), WorkVocabItem.is_active.is_(True)
+            WorkVocabItem.id.in_(to_assign), WorkVocabItem.deleted_at.is_(None), WorkVocabItem.is_active.is_(True),
+            # ADR-040 D2：候選物件只能歸到它所屬 SKU 的區域（別的 SKU 的候選當作不存在）
+            (WorkVocabItem.status == "active") | (WorkVocabItem.candidate_sku_id == sku_id),
         )
     )).scalars()) if to_assign else set()
     if missing := [v for v in to_assign if v not in found]:

@@ -74,6 +74,11 @@ const errorsEn: ErrorCatalog = {
   // ── Distance completeness check (ADR-038 D6) ────────────────────────────
   WORKSHEET_NOT_LATEST: 'This is not the latest version of its line; only the latest ({{latest_version_no}}) can be approved',
   DISTANCE_STATUS_MISSING: 'Some rows have no distance status yet, so the worksheet cannot be approved',
+  // ── Candidate objects (ADR-040 D2) ──────────────────────────────────────
+  VOCAB_CANDIDATE_OTHER_SKU: 'A row uses a candidate object from another SKU; pick the object again',
+  VOCAB_MERGE_INVALID: 'A candidate object can only be merged into an approved term of the same kind',
+  VOCAB_CANDIDATE_NAME_TAKEN: 'This SKU already has a candidate object with that name',
+  VOCAB_CANDIDATE_IN_USE: 'This candidate object is still used by rows and cannot be deleted; merge it instead',
   // ── Workspace drafts (ADR-038 D3) ───────────────────────────────────────
   DRAFT_INCOMPLETE: 'Some drafts were parsed incompletely; fill them in before confirming',
   DRAFT_STALE: 'Some drafts are out of date and were moved back to pending; review and confirm them again',

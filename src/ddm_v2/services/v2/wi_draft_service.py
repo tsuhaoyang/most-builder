@@ -493,6 +493,7 @@ async def commit_drafts(
                 from_vocab_id=content.from_vocab_id,
                 to_vocab_id=content.to_vocab_id,
                 tool_vocab_id=content.tool_vocab_id,
+                component_vocab_id=content.component_vocab_id,
                 frequency=content.frequency,
                 narrative=content.narrative,
                 wi_group=content.wi_group,
@@ -668,6 +669,7 @@ async def add_parsed_drafts(
     parsed = drafts_from_parse(result, text=text, hand=hand, wi_group=wi_group, ai_status=ai_status)
     if import_row is not None:
         parsed = apply_excel_quantity(parsed, result, excel_quantity)
+    parsed = await link_parsed_objects(session, worksheet_id, parsed, result, ai_status=ai_status)
     snapshots = [
         {**p.snapshot, "import_input_hash": import_row.input_hash} if import_row is not None else p.snapshot
         for p in parsed
@@ -878,3 +880,66 @@ async def add_blank_import_drafts(
         session, worksheet_id, items, source="imported", actor=actor,
         import_row_ids=[r.id for r in todo], parse_snapshots=snapshots,
     )
+
+
+# ════════ 物件文字 → 詞彙（候選物件，ADR-040 D2，V2）════════
+# 解析得到的目標物／從哪裡／到哪裡／元件文字，對到正式主數據或建成這個 SKU 的候選物件，填進草稿的詞彙欄。
+# 文字來源：規則解析的 plan roles（object／from_location／destination），或外部 AI 的 motion_labels
+# （object_text；新 bundle 起另有 from_text／to_text／component_text 與 *_inferred）。
+# 每列 parse_snapshot["objects"] 記下 {欄位: {text, vocab_id, candidate, inferred}}，給審核與歸區畫面顯示來源。
+
+_LINK_FIELDS: tuple[tuple[str, str, str, str], ...] = (
+    # (草稿欄位, 詞彙類別, plan role, AI label 文字鍵)
+    ("object_vocab_id", "object", "object", "object_text"),
+    ("from_vocab_id", "from", "from_location", "from_text"),
+    ("to_vocab_id", "to", "destination", "to_text"),
+    ("component_vocab_id", "component", "component", "component_text"),
+)
+
+
+def _role_text(action: Any, role: str) -> str | None:
+    rv = (getattr(action, "roles", None) or {}).get(role)
+    t = getattr(rv, "text", None) if rv is not None else None
+    return (t or "").strip() or None
+
+
+async def link_parsed_objects(
+    session: AsyncSession, worksheet_id: uuid.UUID, parsed: list[ParsedDraft], result: ParseRunResult, *, ai_status: str,
+) -> list[ParsedDraft]:
+    from ddm_v2.services.v2 import vocab_candidate_service as cand
+
+    sku_id = await cand.sku_of_worksheet(session, worksheet_id)
+    if sku_id is None:
+        return parsed
+    actions = {a.action_id: a for a in result.plan.actions}
+    labels = {
+        lb.get("action_id"): lb for lb in ((result.provenance or {}).get("motion_labels") or []) if isinstance(lb, dict)
+    }
+    from_ai = ai_status == "ai_service"
+    out: list[ParsedDraft] = []
+    for p in parsed:
+        aid = p.snapshot.get("action_id") or ""
+        action, label = actions.get(aid), labels.get(aid) or {}
+        update: dict[str, Any] = {}
+        seen: dict[str, Any] = {}
+        for field, kind, role, label_key in _LINK_FIELDS:
+            if getattr(p.item.content, field) is not None:
+                continue  # 已有值（例：規則解析已連到詞彙）不覆蓋
+            text = (_role_text(action, role) if action is not None else None) or (str(label.get(label_key) or "").strip() or None)
+            if not text:
+                continue
+            inferred = bool(label.get(label_key.replace("_text", "_inferred"))) and from_ai
+            source = "ai_inferred" if inferred else ("ai" if from_ai else "rule")
+            item = await cand.resolve(session, sku_id=sku_id, kind=kind, text=text, source=source)
+            if item is None:
+                continue
+            update[field] = item.id
+            seen[field] = {"text": text[:200], "vocab_id": str(item.id), "candidate": item.status == "candidate",
+                           "inferred": inferred}
+        if not update:
+            out.append(p)
+            continue
+        content = p.item.content.model_copy(update=update)
+        out.append(ParsedDraft(item=p.item.model_copy(update={"content": content}), candidates=p.candidates,
+                               snapshot={**p.snapshot, "objects": seen}))
+    return out

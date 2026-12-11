@@ -650,8 +650,6 @@ const zhTW = {
     slot: {
       handLabel: '使用手',
       showHandInMi: '顯示於MI',
-      notSaved: '（僅預覽）',
-      notSavedTip: '目前只用在 MI 預覽語句，還不會存進草稿或工時表',
       clearAria: '清除 {{key}}',
       repeatCount: '動作次數',
       repeatDecreaseAria: '{{label}}減少',
@@ -659,6 +657,7 @@ const zhTW = {
       repeatHint: '此動作重複次數（不影響其他欄位）',
       gRepeatAria: 'G 動作次數',
       pRepeatAria: 'P 動作次數',
+      candidateTag: '（候選）',
       context: {
         hand: '使用手',
         from: '從哪裡',
@@ -1493,6 +1492,20 @@ const zhTW = {
       needApprover: '需 approver 以上角色才可查看歷程',
       loading: '載入中…',
       empty: '尚無歷程記錄',
+    },
+    candidates: {
+      title: '候選物件',
+      hint: '這一版用到、還不在主數據裡的物件。按「核准」時，工時表列上用到的會升格成主數據；只在草稿裡的要先寫入工時表。名稱相近的正式詞彙可以先合併。',
+      none: '沒有候選物件',
+      colKind: '類別',
+      colName: '名稱',
+      colSource: '來源',
+      colRows: '工時表列',
+      colDrafts: '草稿列',
+      colSimilar: '相近的正式詞彙',
+      merge: '合併',
+      kind: { object: '目標物', component: '元件', tool: '工具', from: '從哪裡', to: '到哪裡', other: '其他' },
+      source: { ai: 'AI 解析', ai_inferred: 'AI 推定', rule: '規則解析', manual: '手填', import: '匯入', other: '其他' },
     },
     step4: {
       checkTitle: '核准前檢查',

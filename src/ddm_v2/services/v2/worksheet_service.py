@@ -132,6 +132,11 @@ async def compute_rows_for_save(
     save_worksheet 與 lb_preview_report（dry-run）共用同一套計算，保證兩路徑逐位元一致。
     engine 例外 → RowSequenceError（與存檔相同）。
     """
+    # ── 候選物件（ADR-040 D2）：已合併的候選改指正式詞彙；別的 SKU 的候選不能用 ──
+    from ddm_v2.services.v2.vocab_candidate_service import remap_row_vocab
+
+    await remap_row_vocab(session, ws, payload.rows)
+
     # ── rule-set 解析（同 save_worksheet）──
     code = (payload.rows[0].cycle.rule_set_code if payload.rows else None) or await get_active_rule_set_code(session)
     rs_row = (await session.execute(select(RuleSet).where(RuleSet.code == code))).scalar_one_or_none()
@@ -184,7 +189,8 @@ async def compute_rows_for_save(
                 simo_group_of[m] = gid
 
     # ── vocab 名（同 save_worksheet）──
-    vids = {vid for r in payload.rows for vid in (r.object_vocab_id, r.from_vocab_id, r.to_vocab_id) if vid}
+    vids = {vid for r in payload.rows
+            for vid in (r.object_vocab_id, r.from_vocab_id, r.to_vocab_id, r.component_vocab_id) if vid}
     vname: dict[uuid.UUID, str] = {}
     vname_en: dict[uuid.UUID, str] = {}
     if vids:
@@ -201,11 +207,19 @@ async def compute_rows_for_save(
             result = compute_cycle(engine_cycle, rsdata)
         except SequenceError as exc:
             raise RowSequenceError(exc, seq_no=r.seq_no, row_id=r.id) from exc
-        voc = {"object": vname.get(r.object_vocab_id, ""),
+        # ADR-040 V2：有元件時，敘述裡的目標物寫成「目標物的元件」（英文 "component of the object"）
+        obj_zh = vname.get(r.object_vocab_id, "")
+        obj_en = vname_en.get(r.object_vocab_id, "")
+        if r.component_vocab_id and vname.get(r.component_vocab_id):
+            comp_zh, comp_en = vname[r.component_vocab_id], vname_en.get(r.component_vocab_id, "")
+            obj_zh = f"{obj_zh}的{comp_zh}" if obj_zh else comp_zh
+            # 英文名缺時 vname_en 已退回中文名；兩邊都有值才組句，否則用有值的那個
+            obj_en = f"{comp_en} of the {obj_en}" if (obj_en and comp_en) else (obj_en or comp_en)
+        voc = {"object": obj_zh,
                "from": vname.get(r.from_vocab_id, "") if r.from_vocab_id else "",
                "to": vname.get(r.to_vocab_id, "") if r.to_vocab_id else "",
                "hand": HAND_NAMES.get(r.hand or "", "")}
-        voc_en = {"object": vname_en.get(r.object_vocab_id, ""),
+        voc_en = {"object": obj_en,
                   "from": vname_en.get(r.from_vocab_id, "") if r.from_vocab_id else "",
                   "to": vname_en.get(r.to_vocab_id, "") if r.to_vocab_id else "",
                   "hand": r.hand or ""}
@@ -376,7 +390,7 @@ def persist_computed_rows(
             id=r.id, worksheet_id=worksheet_id, seq_no=r.seq_no,
             sub_activity=r.sub_activity, key_parts=r.key_parts, hand=r.hand,
             object_vocab_id=r.object_vocab_id, from_vocab_id=r.from_vocab_id,
-            to_vocab_id=r.to_vocab_id, tool_vocab_id=r.tool_vocab_id,
+            to_vocab_id=r.to_vocab_id, tool_vocab_id=r.tool_vocab_id, component_vocab_id=r.component_vocab_id,
             frequency=r.frequency, simo_group_id=cr.simo_group_id,
             wi_group=r.wi_group, provenance=origin.provenance,
             distance_status=distance_status_of(r),
@@ -453,6 +467,7 @@ async def read_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
             "from_vocab_id": str(wr.from_vocab_id) if wr.from_vocab_id else None,
             "to_vocab_id": str(wr.to_vocab_id) if wr.to_vocab_id else None,
             "tool_vocab_id": str(wr.tool_vocab_id) if wr.tool_vocab_id else None,
+            "component_vocab_id": str(wr.component_vocab_id) if wr.component_vocab_id else None,
             "frequency": float(wr.frequency),
             "simo_group_id": wr.simo_group_id,
             "wi_group": wr.wi_group,
@@ -597,6 +612,10 @@ async def publish_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, acto
     # R2b §9.5：publish 前查現有 valid run；不得在此新建證據
     await assert_publishable(session, worksheet_id)
     await assert_distance_complete(session, ws)
+    # ADR-040 D2：核准時把這一版用到的候選物件升格成正式主數據（同名正式詞彙已存在就改指過去）
+    from ddm_v2.services.v2.vocab_candidate_service import promote_for_worksheet
+
+    vocab_stats = await promote_for_worksheet(session, ws.id, actor=actor or "unknown")
     pv.status = "approved"
     pv.published_at = datetime.now(timezone.utc)
     pv.published_by = actor
@@ -609,6 +628,7 @@ async def publish_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, acto
         from_status="draft",
         to_status="approved",
         actor=actor or "unknown",
+        payload={"candidate_vocab": vocab_stats} if any(vocab_stats.values()) else None,
     )
     await session.flush()
     return await _version_info(session, worksheet_id)
@@ -645,6 +665,7 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
                           sub_activity=wr.sub_activity, key_parts=wr.key_parts, hand=wr.hand,
                           object_vocab_id=wr.object_vocab_id, from_vocab_id=wr.from_vocab_id,
                           to_vocab_id=wr.to_vocab_id, tool_vocab_id=wr.tool_vocab_id,
+                          component_vocab_id=wr.component_vocab_id,
                           frequency=wr.frequency, simo_group_id=wr.simo_group_id,
                           wi_group=wr.wi_group, distance_status=wr.distance_status,
                           provenance=wr.provenance, source_row_id=wr.id))
