@@ -65,3 +65,4 @@
 2026-12-10	spatial-distance	v2_0056, policy_service, schemas/v2/distance.py, routes/v2/distance.py, DistanceSettingsPanel.tsx, DictionaryPage.tsx, ADR-040, domains.yaml, spatial-distance.md	ADR-040 V1：新預設建模政策（身體中心 95、彎腰 50、伸高 150、身高 170），既有工時表不變；設定面板在工時表頁與 MOST 字典頁	feat/v1-body-center-thresholds
 2026-12-11	nlp-compiler	ADR-040 D1/§3, domains.yaml	ai_service poc006 的 from／to 可推定（from_inferred／to_inferred）：MOST 標「AI 推定」、仍是候選要人確認、距離端點來源記推定、升格保留來源；估計值不進 TMU 不變	docs/adr-040-inferred
 2026-12-11	wi-workbench	FlowRow.tsx, WiWorkbench.tsx, i18n, e2e, ADR-040 §4	ADR-040 V4：手填改回交錯句型列＋摘要列（舊 MOST 工作台版面）；元件與 CM「哪裡」先標僅預覽，V2 補資料欄位	feat/v4-interleaved-editor
+2026-12-11	wi-workbench	FlowRow.tsx, e2e	Howard 決定：CM 只要「從哪裡／到哪裡」，交錯句型列拿掉「哪裡」（X、I 發生在到哪裡）	fix/cm-drop-where

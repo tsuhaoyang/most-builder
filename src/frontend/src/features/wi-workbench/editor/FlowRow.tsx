@@ -1,7 +1,8 @@
 // 交錯句型列＋摘要列（ADR-040 V4：手填改回舊「MOST 工作台」的版面，v3 SequenceSlotBuilder 對等）。
 //
 // GM＝使用手｜從哪裡｜A1｜B1｜G｜目標物｜元件｜A2｜B2｜P｜到哪裡｜A3；
-// CM＝使用手｜從哪裡｜A1｜B1｜G｜目標物｜元件｜M｜到哪裡｜X｜I｜哪裡｜A3。
+// CM＝使用手｜從哪裡｜A1｜B1｜G｜目標物｜元件｜M｜到哪裡｜X｜I｜A3。
+// （Howard 2026-12-11：CM 只要「從哪裡／到哪裡」兩個位置；X、I 發生在「到哪裡」，舊版另一欄「哪裡」拿掉）
 // 格位內容由呼叫端（WiWorkbench）的格位視窗編輯（含 DSX 建議距離），這裡只負責排版、詞彙選擇與摘要。
 // 前端不算 TMU：tmu／tech 由後端 calculate 傳入；有效 TMU＝tmu×頻率只是顯示用乘法。
 import type { ReactNode } from 'react'
@@ -19,8 +20,8 @@ export interface SlotView { key: SlotKey; isFilled: boolean; abbrev: string }
 const HAND_CODES = ['RH', 'LH', 'BH'] as const
 
 interface ContextItem { type: 'context'; key: string; labelKey: string; nvKey: NvKey; kind: string }
-// 元件、哪裡目前只進預覽語句，還不會存進草稿或工時表（ADR-040 V2 補資料欄位前）
-const NOT_SAVED: ReadonlySet<NvKey> = new Set(['component', 'where'])
+// 元件目前只進預覽語句，還不會存進草稿或工時表（ADR-040 V2 補資料欄位前）
+const NOT_SAVED: ReadonlySet<NvKey> = new Set(['component'])
 interface SlotItem { type: 'slot'; key: string; slotKey: SlotKey; param: string; captionKey: string }
 type Item = { type: 'hand'; key: 'hand' } | ContextItem | SlotItem
 
@@ -51,8 +52,6 @@ const CM_ITEMS: Item[] = [
   { type: 'context', key: 'to', labelKey: 'to', nvKey: 'to', kind: 'to' },
   { type: 'slot', key: 'X', slotKey: 'x', param: 'X', captionKey: 'x' },
   { type: 'slot', key: 'I', slotKey: 'i', param: 'I', captionKey: 'i' },
-  // 「哪裡」沿用 to 詞彙（位置類），只進敘述與顯示
-  { type: 'context', key: 'where', labelKey: 'where', nvKey: 'where', kind: 'to' },
   { type: 'slot', key: 'A3', slotKey: 'a6', param: 'A', captionKey: 'aReturn' },
 ]
 
