@@ -724,8 +724,11 @@ _CLAUSE_BREAK = re.compile(r"[，,。．；;、\n]")
 _REPEAT_UNITS = frozenset({"次", "count"})
 # 與 WiDraftContent.frequency 的上限一致
 MAX_EXCEL_QUANTITY = 10_000
-# 句中「數字＋任意量詞」的寬鬆偵測：extract_counts 只認 顆／件／個／次／xN，「三支」「12 pcs」它看不到
-_LOOSE_COUNT = re.compile(r"(?:\d+|[一二兩三四五六七八九十百]+)\s*(?:支|片|根|組|條|顆|件|個|次|台|只|枚|張|塊|pcs?|PCS?)")
+# 句中「數字＋量詞」的寬鬆偵測：extract_item_counts 的量詞清單外（或寫法特殊）的數量，比不了就交 IE
+_LOOSE_COUNT = re.compile(
+    r"(?:\d+|[一二兩三四五六七八九十百]+)\s*(?:支|片|根|組|條|顆|件|個|次|台|只|枚|張|塊|套|粒|盒|包|對|雙|排|串|捆|卷|疊"
+    r"|pcs?|PCS?|pieces?)"
+)
 
 
 def _excel_quantity(raw: Any) -> tuple[int | None, bool]:
@@ -754,14 +757,14 @@ def _object_text(action: Any, labels: dict[str, Any]) -> str | None:
 
 def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_quantity: Any) -> list[ParsedDraft]:
     """依 ADR-037 D6 預填數量並在 snapshot 記依據。不改 cycle，只改 content.frequency。純函式。"""
-    from ddm_v2.nlp.quantities import extract_counts
+    from ddm_v2.nlp.quantities import extract_item_counts
 
     n, valid = _excel_quantity(raw_quantity)
     excel_is_one = valid and n is None and raw_quantity not in (None, "")
     if n is None and valid and not excel_is_one:
         return parsed  # Excel 沒填：不處理
     norm = result.plan.normalized_text or ""
-    counts = extract_counts(norm)
+    counts = extract_item_counts(norm)  # BL-ENG-29：量詞、兩位數中文數字、英文件數都認得
     actions = {a.action_id: a for a in result.plan.actions}
     labels = {
         lb.get("action_id"): lb for lb in ((result.provenance or {}).get("motion_labels") or []) if isinstance(lb, dict)
@@ -821,7 +824,7 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
         (target,) = targets
         return note("1", {i for i, o in enumerate(objects) if o == target}, "not_the_counted_object")
     if _LOOSE_COUNT.search(norm):
-        # 句中有「數字＋量詞」但不是 extract_counts 認得的寫法：比不了，不猜
+        # 句中有「數字＋量詞」但不是 extract_item_counts 認得的寫法：比不了，不猜
         return note("4", set(), "quantity_target_unclear")
 
     # 規則 2：沒有數量詞＝整句重複

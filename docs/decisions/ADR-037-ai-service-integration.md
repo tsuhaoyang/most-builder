@@ -204,7 +204,8 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
 
   > **2026-11-24，W3b，依審查建議，Howard 授權（D6 數量落地，ADR-038 W3b）**：
   > - 落在草稿層 `apply_excel_quantity`：預填草稿的 `frequency`，`parse_snapshot.quantity` 記 `excel`（Excel 值）、`rule`（1–4）、`applied`、`reason`；草稿仍為 pending，畫面顯示依據，IE 可改。出處記在 `parse_snapshot`，不用 `quantity_source` 欄。
-  > - 規則判斷順序與細節：規則 3（同物件且同動作類型的 motion 剛好 N 個）排在規則 1 之前，否則展開成 N 個 motion 後再各乘 N 會變 N²。規則 1 的被修飾物件＝數量詞後 4 字內、遇標點停；「次」與「x N」是重複次數，不綁物件，走規則 4。句中有 `extract_counts` 認不得的「數字＋量詞」（例「三支」「12 pcs」）走規則 4。Excel＝1 但句中數字不是 1 走規則 4。Excel 非正整數或 > 10000 走規則 4。
+  > - 規則判斷順序與細節：規則 3（同物件且同動作類型的 motion 剛好 N 個）排在規則 1 之前，否則展開成 N 個 motion 後再各乘 N 會變 N²。規則 1 的被修飾物件＝數量詞後 4 字內、遇標點停；「次」與「x N」是重複次數，不綁物件，走規則 4。~~句中有 `extract_counts` 認不得的「數字＋量詞」（例「三支」「12 pcs」）走規則 4。~~（已由 BL-ENG-29 追記取代，見下）Excel＝1 但句中數字不是 1 走規則 4。Excel 非正整數或 > 10000 走規則 4。
+  > - **BL-ENG-29 追記（2026-12-11，Howard 核可）**：句中數量改由 `nlp/quantities.extract_item_counts` 判斷（只給 Excel 數量歸屬用；`extract_counts` 不改，它進編譯器的證據判讀）。辨識範圍：量詞 顆件個次條支片根組套台只枚粒張塊盒包對雙；中文數字 1–99（含「百」的不猜，走規則 4）；英文「16 DIMMs」「12 pcs」「3 times」「x4」（中文緊貼數字也認得）。排除序數（第一台、第十六台、第16台）、「組裝／組合／組件」、距離與重量等單位（cm、kgs、grams…）。「三支」「12 pcs」現在走規則 1。清單外量詞仍由 `_LOOSE_COUNT` 保守偵測，命中交 IE（規則 4）。規則 1–4 本身不變；次／times／xN 仍是重複次數、不綁物件。單句與手填是否也套數量規則，待 Howard 決定（BACKLOG BL-ENG-29）。
   > - **決定：持工具時暫不走 `repeat_count`（QuantityPolicyV2），一律預填 `frequency`**。TMU 中性；LB 投影的形狀差異（`repeat_count` 與 `frequency`）留待後續。上方「持工具→`repeat_count`」的路徑在草稿層暫未啟用。
   > - 與 `import_service.submit` 對無效數量的處理不同：submit 把 ≤0 設 1、接受 2.5；草稿層一律標規則 4 交 IE。W5 讓整份上傳改走編輯區後，兩者自然統一。
 

@@ -100,3 +100,74 @@ def extract_counts(norm: str) -> list[ExtractedQuantity]:
             )
         )
     return out
+
+
+# ════════ 件數（Excel 數量權威用；BL-ENG-29）════════
+# `extract_counts` 只認 顆／件／個／次／xN、中文數字只吃一個字，它的產出會進編譯器的證據判讀（policies），
+# 改它的語意屬另一票。Excel 數量的歸屬判斷（ADR-037 D6）另用這支較寬的抽取：
+# - 量詞：顆 件 個 次 條 支 片 根 組 套 台 只 枚 粒 張 塊 盒 包 對 雙 pcs／pc／pieces／piece／ea；
+# - 中文數字 1–99（十六、二十、二十四、兩）；
+# - 英文：「16 DIMMs」（數字＋複數名詞，名詞本身就是被數的物件）、「3 times」（重複次數）、「x16」。
+# 排除：「第一台」（序數）、「一組裝」（動詞「組裝」）、距離單位（cm、mm…由 extract_distances 處理）。
+
+_ITEM_UNITS = "顆|件|個|次|條|支|片|根|組|套|台|只|枚|粒|張|塊|盒|包|對|雙"
+_ZH_NUM_CHARS = "一二兩三四五六七八九十百"
+# 數字前不能緊接數字、序數「第」或小數點：每段數字只從頭起算一次（「第十六台」不會從「六」重新起頭，也避免 O(n²) 掃描）
+_ITEM_ZH_RE = re.compile(
+    rf"(?<![第\d.{_ZH_NUM_CHARS}])(?P<num>\d+|[{_ZH_NUM_CHARS}]+)\s*(?P<unit>{_ITEM_UNITS})(?!裝|合|件)"
+)
+# 只排除 ASCII 字母數字（中文緊貼數字的「插入16 DIMMs」要認得；Python 的 \w 含中文）
+_ITEM_EN_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])(?P<num>\d+)\s*(?P<unit>pcs|pc|pieces|piece|ea|times|time)\b"
+    r"|(?<![A-Za-z0-9_.])(?P<num2>\d+)\s+(?P<noun>[A-Za-z][A-Za-z-]*s)\b"
+    r"|(?<![A-Za-z0-9_])[x×]\s*(?P<xnum>\d+)(?![\d.])",
+    re.IGNORECASE,
+)
+_EN_NOT_NOUNS = frozenset({
+    "cms", "mms", "inches", "seconds", "secs", "mins", "minutes", "hours", "degrees", "steps",
+    "grams", "kgs", "lbs", "gs", "ms", "hands", "times", "newtons", "volts", "watts",
+})
+_ZH_DIGIT = {ch: n for ch, n in ZH_NUM.items() if n < 10}
+
+
+def zh_to_int(token: str) -> int | None:
+    """「六」「十」「十六」「二十」「二十五」「兩」→ int（1–99）；其他（「一二三」、含「百」）→ None。"""
+    if "百" in token:
+        return None  # 三位數以上不猜：交給呼叫端的保守偵測（規則 4）
+    if "十" not in token:
+        return _ZH_DIGIT.get(token)
+    head, _, tail = token.partition("十")
+    if "十" in tail:
+        return None
+    h = 1 if head == "" else _ZH_DIGIT.get(head)
+    t = 0 if tail == "" else _ZH_DIGIT.get(tail)
+    if h is None or t is None:
+        return None
+    return h * 10 + t
+
+
+def extract_item_counts(norm: str) -> list[ExtractedQuantity]:
+    """句中的件數與重複次數。`unit` 值域：中文量詞原字（`_ITEM_UNITS`）、英文件數 `pcs`、重複次數 `次`、xN `count`
+    （下游 `_REPEAT_UNITS = {次, count}` 依此判斷重複次數）。
+    英文「數字＋複數名詞」的 span 只到數字為止（名詞就是被數的物件，留給呼叫端比對）。"""
+    out: list[ExtractedQuantity] = []
+    for m in _ITEM_ZH_RE.finditer(norm):
+        raw = m.group("num")
+        value = int(raw) if raw.isdigit() else zh_to_int(raw)
+        if value is None or value <= 0:
+            continue
+        out.append(ExtractedQuantity(float(value), m.group("unit"), None, m.start(), m.end(), m.group(0), "count"))
+    for m in _ITEM_EN_RE.finditer(norm):
+        if m.group("num"):
+            unit = m.group("unit").lower()
+            u = "次" if unit in ("times", "time") else "pcs"
+            out.append(ExtractedQuantity(float(m.group("num")), u, None, m.start(), m.end(), m.group(0), "count"))
+        elif m.group("num2"):
+            if m.group("noun").lower() in _EN_NOT_NOUNS:
+                continue
+            end = m.start("num2") + len(m.group("num2"))
+            out.append(ExtractedQuantity(float(m.group("num2")), "pcs", None, m.start(), end, m.group(0), "count"))
+        else:
+            out.append(ExtractedQuantity(float(m.group("xnum")), "count", None, m.start(), m.end(), m.group(0), "count"))
+    out.sort(key=lambda q: q.start)
+    return out

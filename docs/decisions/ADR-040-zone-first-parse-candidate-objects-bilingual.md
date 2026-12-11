@@ -86,6 +86,12 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
   - 正式使用時，機器翻譯的內容標「待覆核」，由使用者在 MOST 畫面確認或修改，不進 TMU。
   - 使用者改過的物件譯名回存成 MOST 術語，之後翻譯時帶進術語表。這是品質改善的主要機制。
   - 上線前只做小規模抽樣（約 30 句），由 MOST 方 IE 檢視，不另備參考譯文。抽樣只用來判斷該 bundle 能不能用；要改進就換模型或 prompt，並使用新的 bundle code。
+- **數量的翻譯**（BL-ENG-29，已回覆 ai_service）：
+  - 數字一律原樣保留。
+  - 純量詞（條、個、顆、支、片、根、台、枚、張、塊）英文不另譯，改用名詞複數：「16 條 DIMM」→「16 DIMMs」，不譯成「16 lines」。
+  - 量詞後沒有名詞時用「pcs」。
+  - 真正的單位譯成標準寫法：cm、mm 不變，秒→s，次→times。
+  - 翻譯只供顯示，不影響 MOST 的數量判斷與 TMU；MOST 依原文與 Excel 判斷（ADR-037 D6）。
 - **部署與資料**：MOST 與 ai_service 都部署在正式環境的 A server。ai_service 以團隊提供的 API key 呼叫另一台 server 上的地端模型。資料流為 MOST → ai_service（A server）→ 團隊地端模型 server，全程在公司內部。目前測試用 Howard 本機的地端模型，正式環境改用團隊 API。
 
 ### D5 假 DSX
