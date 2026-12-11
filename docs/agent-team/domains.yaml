@@ -178,6 +178,9 @@ domains:
       - "src/ddm_v2/models/v2/wi_draft.py"
       - "src/ddm_v2/schemas/v2/wi_draft.py"
       - "src/frontend/src/features/wi-workbench/**"
+      - "src/frontend/src/features/wi-workbench/drafts/Substeps.tsx"
+      # ADR-040 V3：草稿距離計算（A、B）
+      - "src/ddm_v2/services/v2/draft_distance_service.py"
       - "src/frontend/src/features/cases/**"
       - "src/frontend/src/features/cases/CandidateVocabPanel.tsx"
       - "src/frontend/src/features/catalog/**"
@@ -191,6 +194,8 @@ domains:
       - "tests/integration/test_wi_drafts.py"
       # tests：每列距離狀態與完成檢查（W2）
       - "tests/integration/test_distance_status.py"
+      # tests：草稿計算距離（ADR-040 V3）
+      - "tests/integration/test_draft_distances.py"
       # tests：Excel 數量權威（W3b）
       - "tests/unit/test_excel_quantity.py"
       # tests：解析結果寫進編輯區（W3）
@@ -415,6 +420,7 @@ domains:
       - "tests/unit/test_dsx_dummy_server.py"
       # W7b：算距離、建議、套用、距離設定
       - "src/ddm_v2/services/v2/distance_service.py"
+      - "src/ddm_v2/services/v2/draft_distance_service.py"
       - "src/ddm_v2/api/routes/v2/distance.py"
       - "src/ddm_v2/schemas/v2/distance.py"
       - "src/ddm_v2/models/v2/distance.py"
@@ -446,6 +452,7 @@ domains:
       - 距離建議 `needs_ie`（a6 > 門檻、m3 > 75 cm 或沒有／多個 ladder 分量）與 `unavailable` 不寫入任何值、不截斷、不歸零；判定用未取整的距離（ADR-031 I5，ADR-038 D5.6 (c)）
       - 距離設定（門檻、人端偏移）在建模政策 `policy_json["distance"]`；新發布的設定只影響之後新建的工時表，既有工時表（含 clone）沿用自己的版本。版本沒有 `distance` 段時用 `DEFAULT_DISTANCE_SETTINGS`（70 cm、`[0,0,140]`），這組常數凍結不得修改，要換值發布新版本。新建工時表的政策版本由 `modeling_policy_defaults` 明確指定，不以 MAX 隱式選版（R2a；2026-11-24 W7b）。V1：`v2_0056` 發布的新預設版 `person_offset_cm` 為 `[0,0,95]`（身體中心）、`body_height_cm` 170／`bend_below_cm` 50／`overhead_above_cm` 150；版本沒有 B 鍵時用凍結的 `DEFAULT_BODY_SETTINGS`（170／50／150）。POST distance-settings 省略的 B 門檻沿用目前版本，彎腰門檻須低於伸高門檻，否則 422（ADR-040 D3，2026-12-10，ADR-040 V1，依審查建議，Howard 授權）
       - 元件不歸區，沿用目標物的區域；候選物件歸區只接受屬於同一 SKU 的候選，別 SKU 的候選不能歸區；合併時物件歸區跟著改指，目標已有歸區時保留目標的（ADR-040 D2，V2，2026-12-11，依審查建議，Howard 授權）
+      - 草稿計算距離（`draft_distance_service`，ADR-040 V3，2026-12-11，依審查建議，Howard 授權）：只由 MOST 算、不呼叫 AI，只算 pending 草稿。只覆蓋「系統給的」格位值（上次計算填的；沒算過時是 `parse_snapshot.parsed_slots`；都沒有時是空值），其餘視為人填的並標 `kept_manual`，不看 `updated_by`；上次計算填、這次算不出來的 A 格清回空值。`distance_status` 只在「沒有」或「上次由計算設的」時才改（人設的不動）：A 全由計算填入→`confirmed`，有人填的格位→`manual`，有算不出來的格位→不標。B 依端點高度：低於彎腰門檻→`b_bend`，高於伸高門檻→需 IE 裁決、不改值，介於兩者且現值是 `b_bend`→`b_none`，其他代碼與算不出高度都不改；B 建議只在草稿計算，步驟 2 距離建議表仍只有 A。草稿路徑逐格填入並設 `confirmed` 是對 D5.6「列級、人確認才套用」的例外，因整列仍要人確認才寫入工時表；解析不完整且沒人補過的草稿同步更新 `cycle_hash`，`DRAFT_INCOMPLETE` 把關不變
 
   - id: excel-import
     title: Excel／CSV 匯入
