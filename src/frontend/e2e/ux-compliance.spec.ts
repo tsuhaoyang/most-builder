@@ -1289,9 +1289,10 @@ test('步驟 1 手填用交錯句型列：GM／CM 欄位順序、摘要列、點
   await page.waitForLoadState('networkidle')
   const order = async () => page.getByTestId('flow-row').locator('[data-testid^="flow-item-"]')
     .evaluateAll(els => els.map(e => e.getAttribute('data-testid')!.replace('flow-item-', '')))
-  expect(await order()).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'A2', 'B2', 'P', 'to', 'A3'])
+  await expect(page.getByTestId('flow-item-A3')).toBeVisible()  // 等編輯器畫好（CI 較慢）
+  await expect.poll(order).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'A2', 'B2', 'P', 'to', 'A3'])
   await page.getByTestId('flow-seq').selectOption('CM')
-  expect(await order()).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'M', 'to', 'X', 'I', 'A3'])
+  await expect.poll(order).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'M', 'to', 'X', 'I', 'A3'])
   const bar = page.getByTestId('summary-bar')
   for (const label of ['動作類型', '使用手', '基礎 TMU', '頻率', '有效 TMU', 'CT (秒)', 'SIMO', '納入總時間', 'MI 語句']) {
     await expect(bar).toContainText(label)
