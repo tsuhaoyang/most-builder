@@ -127,6 +127,24 @@ def cycle_hash(cycle: dict[str, Any]) -> str:
     return sha256_hex(canonical_json({k: v for k, v in (cycle or {}).items() if k != "rule_set_code"}))
 
 
+DISTANCE_SLOTS = ("a0", "a3", "m3", "a6", "b1", "b4")
+
+
+def slot_values(cycle: dict[str, Any]) -> dict[str, Any]:
+    """距離與 B 格位的比對值（ADR-040 V3：判斷格位「解析後／上次計算後有沒有被人改過」）。
+    A：[reach_cm, foot_cm]；m3：各分量的 distance_cm；b1／b4：b_code（沒有＝None）。"""
+    out: dict[str, Any] = {}
+    for slot in DISTANCE_SLOTS:
+        v = (cycle or {}).get(slot) or {}
+        if slot == "m3":
+            out[slot] = [float(c.get("distance_cm") or 0) for c in (v.get("m_components") or [])]
+        elif slot in ("b1", "b4"):
+            out[slot] = v.get("b_code") or None
+        else:
+            out[slot] = [float(v.get("reach_cm") or 0), float(v.get("foot_cm") or 0)]
+    return out
+
+
 def is_unfilled_incomplete(d: WiDraftRow) -> bool:
     """解析時不完整、而且 cycle 到現在還沒被人改過。人工草稿（沒有 parse_snapshot）一律 False。"""
     snap = d.parse_snapshot
@@ -608,6 +626,8 @@ def drafts_from_parse(
             "complete": complete,
             "issues": [i[:MAX_ISSUE_CHARS] for i in issues[:MAX_SNAPSHOT_ISSUES]],
             "cycle_hash": cycle_hash(dumped["cycle"]),
+            # ADR-040 V3：解析當下的距離與 B 格位值；計算子步驟據此判斷「沒人改過」才覆蓋（AI 的估計值不採用）
+            "parsed_slots": slot_values(dumped["cycle"]),
             "ai_status": ai_status,
             "action_id": d.action_id,
             "routing_status": result.routing_status,

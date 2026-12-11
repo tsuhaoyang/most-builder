@@ -14,6 +14,7 @@ import {
   type CycleState, type ASlot, type ABand,
 } from './cycle'
 import { DraftArea } from './drafts/DraftArea'
+import { ComputeStep, ParsedStep, SubstepBar, ZoningStep, type Substep } from './drafts/Substeps'
 import { SentenceInput } from './drafts/SentenceInput'
 import { UploadInput } from './drafts/UploadInput'
 import { DistancePanel } from './distance/DistancePanel'
@@ -129,6 +130,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const editable = canEdit(me)
   // ── [ADR-038] 工作區：輸入方式、正在編輯的草稿 ───────────────────────────────
   const [inputMode, setInputMode] = useState<InputMode>('manual')
+  // ADR-040 V3：步驟 1 的子步驟（輸入 → 解析 → 物件歸區 → 計算 → 審核），可自由切換
+  const [substep, setSubstep] = useState<Substep>('input')
   const [editingDraft, setEditingDraft] = useState<WiDraft | null>(null)
   // 載入編輯器後立即產出的 cycle（用來判斷使用者有沒有動格位；沒動就原封保留草稿的 cycle）
   const [editRoundTrip, setEditRoundTrip] = useState<unknown>(undefined)
@@ -488,6 +491,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
     setEditRoundTrip(opts ? buildPayload(next, opts.code) : undefined)
     setCurWiGroup(c.wi_group ?? '')
     setEditingDraft(d)
+    setSubstep('input')  // 編輯器在「輸入」子步驟
     setInputMode('manual')
     setEditorMsg(null)
   }
@@ -567,8 +571,14 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
 
       {/* ═══ ADR-039 步驟 1：輸入與審核（三種輸入、編輯器、編輯區）═══ */}
       {step === 1 && (<>
-      {/* ═══ Editor section ═══ */}
-      <div className="bg-white rounded-xl border p-4 space-y-3">
+      <SubstepBar value={substep} onChange={setSubstep} />
+      {substep === 'parse' && activeWs && <ParsedStep worksheetId={activeWs} />}
+      {substep === 'zoning' && activeWs && <ZoningStep worksheetId={activeWs} editable={editable} />}
+      {substep === 'compute' && activeWs && (
+        <ComputeStep worksheetId={activeWs} editable={editable} onDone={() => setSubstep('review')} />
+      )}
+      {/* ═══ Editor section（子步驟「輸入」）═══ */}
+      <div className={`bg-white rounded-xl border p-4 space-y-3 ${substep === 'input' ? '' : 'hidden'}`} data-testid="substep-input-panel">
 
         {/* [ADR-038 D2] 三種輸入：手動（下方編輯器）／單句／整份上傳；產出都進編輯區 */}
         {editable && (
@@ -653,7 +663,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
       </div>
 
       {/* ═══ [ADR-038 D3] 編輯區：確認後寫入工時表 ═══ */}
-      {activeWs && (
+      {/* 「輸入」也顯示編輯區：剛加入的草稿看得到、可以就地編輯；「審核」是確認與寫入的主畫面 */}
+      {activeWs && (substep === 'review' || substep === 'input') && (
         <DraftArea
           worksheetId={activeWs}
           editable={editable}

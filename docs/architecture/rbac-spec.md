@@ -84,6 +84,8 @@ MOST：① 讀 header 取身分(員工編號)  ② 查本地 app_users 取 MOST 
 | `POST /worksheets/{id}/drafts/commit`（寫入工時表） | analyst |
 | `POST /worksheets/{id}/drafts/from-sentence`（單句解析，W3） | analyst（viewer 得 403） |
 | `POST /worksheets/{id}/drafts/blank-from-import`（沒有草稿的 Excel 列建空白草稿，W5） | analyst（viewer 得 403） |
+| `GET /worksheets/{id}/drafts/objects`（未寫入草稿用到的物件，ADR-040 V3） | analyst（viewer 得 403） |
+| `POST /worksheets/{id}/drafts/compute-distances`（草稿 A、B 計算，ADR-040 V3；凍結版本 409） | analyst（viewer 得 403） |
 | `GET /imports/{id}/parse-jobs/{job_id}/items`（parse job 逐列結果，W5） | analyst（viewer 得 403） |
 
 - **讀取例外**：ADR-019「讀取全開 viewer+」只適用工時表正本。編輯區含未確認的 AI 草稿與匯入原文，讀取也需 analyst（與上表「看審核佇列含原文 analyst」一致）。

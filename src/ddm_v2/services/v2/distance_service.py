@@ -221,7 +221,7 @@ class _Locator:
                         "zone_center", ps, z.center_snapshot_id)
 
 
-async def _locator(session: AsyncSession, sku_id: uuid.UUID) -> _Locator:
+async def locator(session: AsyncSession, sku_id: uuid.UUID) -> _Locator:
     zones = {z.id: z for z in (await session.execute(select(SkuZone).where(SkuZone.sku_id == sku_id))).scalars()}
     assignments = {a.vocab_item_id: a for a in (await session.execute(
         select(SkuObjectZone).where(SkuObjectZone.sku_id == sku_id)
@@ -237,7 +237,7 @@ async def _locator(session: AsyncSession, sku_id: uuid.UUID) -> _Locator:
     return _Locator(zones, assignments, point_sources)
 
 
-async def _ladder_codes(session: AsyncSession, cycles: Sequence[dict[str, Any]], ws: MostWorksheet) -> set[str]:
+async def ladder_codes(session: AsyncSession, cycles: Sequence[dict[str, Any]], ws: MostWorksheet) -> set[str]:
     """ladder 類 M 動詞代碼，取自存檔時會用的同一個規則版本（第一列的 rule_set_code；沒有就用工時表預設）。"""
     code = next((c.get("rule_set_code") for c in cycles if c.get("rule_set_code")), None)
     if code is None and ws.default_rule_set_id:
@@ -259,7 +259,7 @@ async def _compute(
     person = Endpoint("person", point=(ox, oy, oz), source="person_offset")
     from ddm_v2.services.v2.zone_service import latest_snapshot
 
-    loc = await _locator(session, pv.sku_id)
+    loc = await locator(session, pv.sku_id)
     # 建議記錄計算當下該 SKU 最新的快照；每個端點另記自己的中心座標來自哪一份（換綁未重新同步時會不同）
     latest = await latest_snapshot(session, pv.sku_id)
     snapshot_id = latest.id if latest else None
@@ -267,7 +267,7 @@ async def _compute(
         select(WiRow, MostCycle).join(MostCycle, MostCycle.wi_row_id == WiRow.id)
         .where(WiRow.worksheet_id == ws.id).order_by(WiRow.seq_no)
     )).all()
-    ladder = await _ladder_codes(session, [c.slot_inputs or {} for _w, c in rows], ws)
+    ladder = await ladder_codes(session, [c.slot_inputs or {} for _w, c in rows], ws)
     out: dict[uuid.UUID, list[SlotSuggestion]] = {}
     for wr, cyc in rows:
         cycle = cyc.slot_inputs or {}
@@ -414,7 +414,7 @@ async def apply_suggestions(
     codes = {r.cycle.rule_set_code for r in payload.rows}
     if len(codes) > 1:
         raise MixedRuleSets(sorted(c or "" for c in codes))
-    ladder = await _ladder_codes(session, [r.cycle.model_dump(mode="json") for r in payload.rows], ws)
+    ladder = await ladder_codes(session, [r.cycle.model_dump(mode="json") for r in payload.rows], ws)
     targets = set(wanted)
     rows = []
     for r in payload.rows:

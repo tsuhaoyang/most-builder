@@ -54,6 +54,8 @@ export function useZoneMutations(sku: string, ws: string) {
     void qc.invalidateQueries({ queryKey: keys.zones(sku) })
     void qc.invalidateQueries({ queryKey: keys.objectZones(sku) })
     void qc.invalidateQueries({ queryKey: keys.wsObjects(ws) })
+    // ADR-040 V3：步驟 1 的物件歸區清單也跟著區域／歸區變
+    void qc.invalidateQueries({ queryKey: ['worksheet-draft-objects', ws] })
   }
   return {
     create: useInvalidating((b: { category_id: string; name: string; dsx_object_id?: string | null }) =>

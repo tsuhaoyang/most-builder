@@ -8,6 +8,8 @@ POST   /api/v2/worksheets/{worksheet_id}/drafts/confirm  確認一些列或一�
 POST   /api/v2/worksheets/{worksheet_id}/drafts/commit   寫入工時表（已確認的列追加到表尾）
 POST   /api/v2/worksheets/{worksheet_id}/drafts/from-sentence  單句解析（AI 或規則）→ 同一組草稿（W3）
 POST   /api/v2/worksheets/{worksheet_id}/drafts/blank-from-import  沒有草稿的 Excel 列 → 空白草稿（W5）
+GET    /api/v2/worksheets/{worksheet_id}/drafts/objects  草稿用到的物件與歸區（ADR-040 V3 物件歸區子步驟）
+POST   /api/v2/worksheets/{worksheet_id}/drafts/compute-distances  算待確認草稿的 A、B 並填入（V3 計算子步驟）
 
 寫入檢查（W3，ADR-037 D3）：解析出的草稿不完整、而且 cycle 沒被人補過 → 確認與寫入都回 409 `DRAFT_INCOMPLETE`。
 過期（ADR-037 D5）：寫入時已確認的草稿若工時表改綁規則版本、或來源 Excel 列變了 → 409 `DRAFT_STALE`，
@@ -28,6 +30,11 @@ from ddm_v2.exceptions import ConflictError, NotFoundError, ServiceUnavailableEr
 from ddm_v2.most_engine import SequenceError
 from ddm_v2.most_engine.rule_set_data import RuleSetIncomplete
 from ddm_v2.schemas.v2.wi_draft import (
+    DraftComputeIn,
+    DraftComputeOut,
+    DraftComputeRowOut,
+    DraftObjectOut,
+    DraftObjectsOut,
     WiDraftBlankFromImportIn,
     WiDraftCommitIn,
     WiDraftCommitOut,
@@ -41,6 +48,7 @@ from ddm_v2.schemas.v2.wi_draft import (
     WiDraftParseInfo,
     WiDraftPatchIn,
 )
+from ddm_v2.services.v2 import draft_distance_service as dd_svc
 from ddm_v2.services.v2 import synonym_service as syn_svc
 from ddm_v2.services.v2 import wi_ai_service
 from ddm_v2.services.v2 import wi_draft_service as svc
@@ -350,3 +358,39 @@ async def blank_drafts_from_import(
             str(exc), detail={"code": ErrorCode.VALIDATION_ERROR, "field": "items", "max": svc.MAX_DRAFTS_PER_WORKSHEET}
         ) from None
     return WiDraftListOut(worksheet_id=worksheet_id, items=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts])
+
+
+# ════════ 步驟 1 子步驟：物件歸區與計算（ADR-040 D1，V3）════════
+
+
+@router.get("/worksheets/{worksheet_id}/drafts/objects", response_model=DraftObjectsOut)
+async def draft_objects(
+    worksheet_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    _: CurrentUser = Depends(require_role("analyst")),
+) -> DraftObjectsOut:
+    try:
+        r = await dd_svc.draft_objects(session, worksheet_id)
+    except dd_svc.WorksheetNotFound:
+        raise _not_found_ws(worksheet_id) from None
+    return DraftObjectsOut(worksheet_id=worksheet_id, sku_id=r["sku_id"],
+                           objects=[DraftObjectOut(**o) for o in r["objects"]],
+                           drafts_without_object=r["drafts_without_object"])
+
+
+@router.post("/worksheets/{worksheet_id}/drafts/compute-distances", response_model=DraftComputeOut)
+async def compute_draft_distances(
+    worksheet_id: uuid.UUID,
+    payload: DraftComputeIn,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    user: CurrentUser = Depends(require_role("analyst")),
+) -> DraftComputeOut:
+    """只由 MOST 算（不呼叫 AI）：用區域座標填 A、用高度門檻建議 B。只動待確認的草稿；人填的格位保留。"""
+    try:
+        rows = await dd_svc.compute_draft_distances(session, worksheet_id, actor=user.employee_no,
+                                                    draft_ids=payload.draft_ids)
+    except dd_svc.WorksheetNotFound:
+        raise _not_found_ws(worksheet_id) from None
+    except dd_svc.NotEditable as exc:
+        raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
+    return DraftComputeOut(worksheet_id=worksheet_id, rows=[DraftComputeRowOut(**r) for r in rows])

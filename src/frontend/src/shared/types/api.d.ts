@@ -1870,6 +1870,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/worksheets/{worksheet_id}/drafts/objects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Draft Objects */
+        get: operations["draft_objects_api_v2_worksheets__worksheet_id__drafts_objects_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/worksheets/{worksheet_id}/drafts/compute-distances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Compute Draft Distances
+         * @description 只由 MOST 算（不呼叫 AI）：用區域座標填 A、用高度門檻建議 B。只動待確認的草稿；人填的格位保留。
+         */
+        post: operations["compute_draft_distances_api_v2_worksheets__worksheet_id__drafts_compute_distances_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/i18n/review/summary": {
         parameters: {
             query?: never;
@@ -2809,6 +2846,150 @@ export interface components {
             applied_by: string | null;
             /** Applied At */
             applied_at: string | null;
+        };
+        /** DraftBOut */
+        DraftBOut: {
+            /**
+             * Slot
+             * @enum {string}
+             */
+            slot: "b1" | "b4";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "suggested" | "needs_ie" | "unchanged" | "unavailable";
+            /** B Code */
+            b_code: string | null;
+            /** Z Cm */
+            z_cm: number | null;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Applied
+             * @default false
+             */
+            applied: boolean;
+        };
+        /** DraftComputeIn */
+        DraftComputeIn: {
+            /** Draft Ids */
+            draft_ids?: string[] | null;
+        };
+        /** DraftComputeOut */
+        DraftComputeOut: {
+            /**
+             * Worksheet Id
+             * Format: uuid
+             */
+            worksheet_id: string;
+            /** Rows */
+            rows: components["schemas"]["DraftComputeRowOut"][];
+        };
+        /** DraftComputeRowOut */
+        DraftComputeRowOut: {
+            /**
+             * Draft Id
+             * Format: uuid
+             */
+            draft_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "computed" | "skipped_confirmed";
+            /** Distance Status */
+            distance_status: ("confirmed" | "manual" | "not_applicable") | null;
+            /** Slots */
+            slots: components["schemas"]["DraftSlotOut"][];
+            /** B */
+            b: components["schemas"]["DraftBOut"][];
+        };
+        /** DraftEndpointOut */
+        DraftEndpointOut: {
+            /** Role */
+            role: string;
+            /** Vocab Item Id */
+            vocab_item_id?: string | null;
+            /** Zone Id */
+            zone_id?: string | null;
+            /** Point */
+            point?: number[] | null;
+            /** Source */
+            source?: string | null;
+            /** Point Source */
+            point_source?: string | null;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Inferred
+             * @default false
+             */
+            inferred: boolean;
+        };
+        /** DraftObjectOut */
+        DraftObjectOut: {
+            /**
+             * Vocab Item Id
+             * Format: uuid
+             */
+            vocab_item_id: string;
+            /** Kind */
+            kind: string;
+            /** Name Zh */
+            name_zh: string;
+            /** Name En */
+            name_en: string | null;
+            /** Roles */
+            roles: ("object" | "from" | "to" | "tool")[];
+            /** Draft Count */
+            draft_count: number;
+            /** Zone Id */
+            zone_id: string | null;
+            /** Candidate */
+            candidate: boolean;
+            /** Inferred */
+            inferred: boolean;
+        };
+        /** DraftObjectsOut */
+        DraftObjectsOut: {
+            /**
+             * Worksheet Id
+             * Format: uuid
+             */
+            worksheet_id: string;
+            /**
+             * Sku Id
+             * Format: uuid
+             */
+            sku_id: string;
+            /** Objects */
+            objects: components["schemas"]["DraftObjectOut"][];
+            /** Drafts Without Object */
+            drafts_without_object: number;
+        };
+        /** DraftSlotOut */
+        DraftSlotOut: {
+            /**
+             * Slot
+             * @enum {string}
+             */
+            slot: "a0" | "a3" | "m3" | "a6";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "suggested" | "needs_ie" | "unavailable" | "kept_manual";
+            /** Field */
+            field: string | null;
+            /** Distance Cm */
+            distance_cm: number | null;
+            /** Reason */
+            reason: string | null;
+            start: components["schemas"]["DraftEndpointOut"];
+            end: components["schemas"]["DraftEndpointOut"];
         };
         /**
          * DsxObjectListOut
@@ -9046,6 +9227,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WiDraftListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    draft_objects_api_v2_worksheets__worksheet_id__drafts_objects_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftObjectsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compute_draft_distances_api_v2_worksheets__worksheet_id__drafts_compute_distances_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftComputeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftComputeOut"];
                 };
             };
             /** @description Validation Error */

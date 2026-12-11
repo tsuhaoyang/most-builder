@@ -47,6 +47,8 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
   useWiStore((s) => s.levelBaseline)
   useLevelStore((s) => s.levelMap)
   const unsaved = useWiStore.getState().hasUnsaved()
+  // BL-ENG-28：只有工序關係沒存（例：步驟 3 第一次打開時自動整理）→ 指回步驟 3，不是步驟 2
+  const levelOnly = unsaved && useWiStore.getState().levelOnlyUnsaved()
   const approve = useApproveWorksheet(worksheetId)
   const retire = useRetireWorksheet(worksheetId)
 
@@ -71,7 +73,7 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
   type Item = { key: string; ok: boolean | null; text: string; step?: WorksheetStep }
   const items: Item[] = [
     { key: 'rows', ok: rows.length > 0, text: rows.length > 0 ? t('cases.step4.rowsOk', { count: rows.length }) : t('cases.step4.rowsNone'), step: 1 },
-    { key: 'unsaved', ok: !unsaved, text: unsaved ? t('cases.step4.unsaved') : t('cases.step4.saved'), step: 2 },
+    { key: 'unsaved', ok: !unsaved, text: !unsaved ? t('cases.step4.saved') : levelOnly ? t('cases.step4.unsavedLevel') : t('cases.step4.unsaved'), step: levelOnly ? 3 : 2 },
     { key: 'drafts', ok: openDrafts === 0, text: openDrafts ? t('cases.step4.drafts', { count: openDrafts }) : t('cases.step4.draftsNone'), step: 1 },
     {
       key: 'distance', ok: unmarked === 0, step: 2,
@@ -106,7 +108,7 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
         <h2 className="font-semibold">{t('cases.step4.approveTitle')}</h2>
         {!latest && versions.data && <p className="text-sm text-amber-700" data-testid="step4-not-latest">{t('cases.step4.notLatest')}</p>}
         {/* 核准的是伺服器上的版本：表上還有未存檔修改時先存檔 */}
-        {canApprove && unsaved && <p className="text-sm text-amber-700" data-testid="step4-save-first">{t('cases.step4.saveFirst')}</p>}
+        {canApprove && unsaved && <p className="text-sm text-amber-700" data-testid="step4-save-first">{levelOnly ? t('cases.step4.saveFirstLevel') : t('cases.step4.saveFirst')}</p>}
         {status === 'draft' && !canPublish(me) && <p className="text-xs text-slate-500">{t('cases.step4.needApprover')}</p>}
         <div className="flex flex-wrap gap-2">
           {canApprove && (
