@@ -14,10 +14,10 @@ import {
   keys, useZoneMutations, useZones, type Suggestion, type SyncResult,
 } from './api'
 
-type Msg = { kind: 'ok' | 'warn' | 'err'; text: string } | null
+export type Msg = { kind: 'ok' | 'warn' | 'err'; text: string } | null
 const MSG_CLS = { ok: 'bg-emerald-50 text-emerald-800', warn: 'bg-amber-50 text-amber-800', err: 'bg-red-50 text-red-700' }
 
-function MsgLine({ msg, id }: { msg: Msg; id: string }) {
+export function MsgLine({ msg, id }: { msg: Msg; id: string }) {
   if (!msg) return null
   return <div role="status" data-testid={id} className={`text-sm rounded px-2 py-1 ${MSG_CLS[msg.kind]}`}>{msg.text}</div>
 }
@@ -73,7 +73,8 @@ export function DistancePanel({ worksheetId, editable, admin, checkRequired }: {
       </div>
       {open && <p className="text-xs text-slate-500">{t('workbench.distance.hint')}</p>}
       {open && <>
-      {sku && <ZonesBlock sku={sku} ws={worksheetId} editable={editable} />}
+      {/* ADR-040 V3：區域設定與 DSX 同步移到步驟 1 的「物件歸區」子步驟 */}
+      <p className="text-xs text-slate-500" data-testid="zones-moved">{t('workbench.distance.zonesMoved')}</p>
       {sku && <ObjectsBlock sku={sku} ws={worksheetId} editable={editable} />}
       <SuggestionsBlock ws={worksheetId} editable={editable} />
       <DistanceSettingsPanel admin={admin} />
@@ -84,7 +85,7 @@ export function DistancePanel({ worksheetId, editable, admin, checkRequired }: {
 
 // ── 區域與同步 ────────────────────────────────────────────────────────────────
 
-function ZonesBlock({ sku, ws, editable }: { sku: string; ws: string; editable: boolean }) {
+export function ZonesBlock({ sku, ws, editable }: { sku: string; ws: string; editable: boolean }) {
   const { t, i18n } = useTranslation()
   const zones = useZones(sku)
   const cats = useCategories()

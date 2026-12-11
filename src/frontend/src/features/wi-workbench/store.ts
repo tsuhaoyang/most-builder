@@ -62,6 +62,8 @@ interface WiState {
   markClean: (distanceSent?: ReadonlySet<string>) => void
   /** 表或 level 有沒有尚未存檔的修改 */
   hasUnsaved: () => boolean
+  /** BL-ENG-28：只有 level（步驟 3 開頁的自動整理或 level 修改）沒存，表上沒有其他修改 */
+  levelOnlyUnsaved: () => boolean
   updateRows: (patch: (r: Row) => Row) => void
   setRevisionMeta: (meta: { revisionNo: number | null; contentHash?: string | null }) => void
   totalTmu: () => number   // ADR-020：SIMO 標記列（simoGroup 非空）貢獻 0，其餘 Σ(tmu × freq)
@@ -86,6 +88,10 @@ export const useWiStore = create<WiState>((set, get) => ({
       rows: s.rows.some(clear) ? s.rows.map((r) => (clear(r) ? { ...r, distanceStatusChanged: false } : r)) : s.rows,
     }
   }),
+  levelOnlyUnsaved: () => {
+    const s = get()
+    return !s.dirty && s.levelBaseline !== null && s.levelBaseline !== levelSnapshot()
+  },
   hasUnsaved: () => {
     const s = get()
     return s.dirty || (s.levelBaseline !== null && s.levelBaseline !== levelSnapshot())

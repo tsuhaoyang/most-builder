@@ -1,0 +1,271 @@
+"""步驟 1 的「物件歸區」與「計算」子步驟（ADR-040 D1，V3）：在寫入工時表之前，對編輯區草稿做歸區清單與 A、B 計算。
+
+- 物件清單（`draft_objects`）：未寫入草稿用到的物件（目標物、從哪裡、到哪裡、工具）去重列出，附出現的草稿數、
+  目前的歸區、是不是候選、有沒有 AI 推定。也數出完全沒有物件的草稿（例：目視確認）——它們沒有距離可算。
+- 計算（`compute_draft_distances`）：只由 MOST 算，不呼叫 AI。
+  - A：與步驟 2 相同的端點與規則（`distance_service.suggest_row`）：a0＝人→從哪裡（沒有時用目標物）、
+    a3／m3＝從哪裡→到哪裡、a6＝到哪裡→人；≤ 門檻填 reach、> 門檻填 foot（a6 超過門檻、m3 超過 75 cm 標需 IE 裁決）。
+  - B（ADR-040 D3）：以端點高度（區域或物件中心的 z）判斷。b1 看取物處（從哪裡，沒有時目標物），b4（GM）看放置處（到哪裡）。
+    低於彎腰門檻 → 建議 `b_bend`；高於伸高門檻 → 需 IE 裁決（不改）；介於兩者之間且目前是 `b_bend` → 建議 `b_none`
+    （高度不支持彎腰），其他代碼（例 `b_eye`）不動。算不出高度 → 不改。
+  - 只算**待確認**（pending）的草稿；已確認的不動（使用者確認的是當時看到的值）。
+  - 只覆蓋「系統給的」格位值：上次計算填的；沒算過時是解析當下的值（parse_snapshot.parsed_slots，AI 的估計不採用）；
+    都沒紀錄（手填草稿）時是空值。其他＝人填的，保留並標 kept_manual。上次計算填、這次算不出來的 A 格清回空值。
+  - 距離狀態只在「沒有」或「上次由計算設的」時才改（人設的「此動作無距離」等不動）：A 全部由計算填入 → 已確認
+    （人在審核子步驟確認草稿＝確認距離）；有人填的格位、其餘由計算填入 → 手動；有算不出來的格位 → 不標。
+  - 解析不完整、而且還沒人補過的草稿：計算只填距離與 B，不算「人補過」（同步更新 parse_snapshot 的 cycle_hash），
+    DRAFT_INCOMPLETE 的把關不受影響。
+  - 每列 `parse_snapshot["distance"]` 記下計算時間、門檻、每格的建議與端點來源（含 AI 推定），審核畫面顯示依據。
+TMU 一律由引擎在寫入時算（ADR-031 I1）；這裡只寫公分與 B 代碼。
+"""
+from __future__ import annotations
+
+import uuid
+from collections.abc import Sequence
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ddm_v2.models.v2.policy import ModelingPolicyVersion
+from ddm_v2.models.v2.vocab import WorkVocabItem
+from ddm_v2.models.v2.wi_draft import WiDraftRow
+from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
+from ddm_v2.models.v2.zone import SkuObjectZone
+from ddm_v2.services.v2 import distance_service as dist
+from ddm_v2.services.v2.policy_service import distance_settings
+from ddm_v2.services.v2.wi_draft_service import cycle_hash, is_unfilled_incomplete, slot_values
+from ddm_v2.services.v2.worksheet_service import NotEditable, WorksheetNotFound
+
+OPEN_STATUSES = ("pending", "confirmed")
+_ROLE_FIELDS = (("object", "object_vocab_id"), ("from", "from_vocab_id"), ("to", "to_vocab_id"), ("tool", "tool_vocab_id"))
+_ROLE_ORDER = {"object": 0, "from": 1, "to": 2, "tool": 3}
+
+
+def _uuid(v: Any) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(v)) if v else None
+    except ValueError:
+        return None
+
+
+async def _context(session: AsyncSession, worksheet_id: uuid.UUID, *, lock: bool = False):
+    stmt = select(MostWorksheet).where(MostWorksheet.id == worksheet_id)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    ws = (await session.execute(stmt)).scalar_one_or_none()
+    if ws is None:
+        raise WorksheetNotFound(str(worksheet_id))
+    pv = await session.get(ProcessVersion, ws.process_version_id)
+    if pv is None:
+        raise WorksheetNotFound(str(worksheet_id))
+    return ws, pv
+
+
+async def _open_drafts(session: AsyncSession, worksheet_id: uuid.UUID, *, lock: bool = False) -> list[WiDraftRow]:
+    stmt = (select(WiDraftRow).where(WiDraftRow.worksheet_id == worksheet_id, WiDraftRow.status.in_(OPEN_STATUSES))
+            .order_by(WiDraftRow.sort_order, WiDraftRow.order_in_group, WiDraftRow.created_at, WiDraftRow.id))
+    if lock:
+        stmt = stmt.with_for_update()
+    return list((await session.execute(stmt)).scalars())
+
+
+# ── 物件歸區清單 ─────────────────────────────────────────────────────────────
+
+async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[str, Any]:
+    _ws, pv = await _context(session, worksheet_id)
+    drafts = await _open_drafts(session, worksheet_id)
+    roles: dict[uuid.UUID, set[str]] = {}
+    counts: dict[uuid.UUID, int] = {}
+    inferred: set[uuid.UUID] = set()
+    no_object = 0
+    for d in drafts:
+        c = d.content or {}
+        objs = ((d.parse_snapshot or {}).get("objects") or {})
+        seen: set[uuid.UUID] = set()
+        for role, field in _ROLE_FIELDS:
+            vid = _uuid(c.get(field))
+            if vid is None:
+                continue
+            roles.setdefault(vid, set()).add(role)
+            seen.add(vid)
+            o = objs.get(field) or {}
+            if o.get("inferred") and o.get("vocab_id") == str(vid):
+                inferred.add(vid)
+        for vid in seen:
+            counts[vid] = counts.get(vid, 0) + 1
+        if not seen:
+            no_object += 1
+    items = {v.id: v for v in (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.id.in_(list(roles)))
+    )).scalars()} if roles else {}
+    assigned = {a.vocab_item_id: a.zone_id for a in (await session.execute(
+        select(SkuObjectZone).where(SkuObjectZone.sku_id == pv.sku_id, SkuObjectZone.vocab_item_id.in_(list(roles)))
+    )).scalars()} if roles else {}
+    out = []
+    for vid, rs in roles.items():
+        v = items.get(vid)
+        if v is None:
+            continue
+        out.append({
+            "vocab_item_id": vid, "kind": v.kind, "name_zh": v.name_zh, "name_en": v.name_en,
+            "roles": sorted(rs, key=_ROLE_ORDER.__getitem__), "draft_count": counts.get(vid, 0),
+            "zone_id": assigned.get(vid), "candidate": v.status == "candidate", "inferred": vid in inferred,
+        })
+    # 還沒歸區的排前面（要人處理的）
+    out.sort(key=lambda o: (o["zone_id"] is not None, o["name_zh"]))
+    return {"worksheet_id": worksheet_id, "sku_id": pv.sku_id, "objects": out, "drafts_without_object": no_object}
+
+
+# ── 計算 A、B ────────────────────────────────────────────────────────────────
+
+def suggest_b(slot: str, end: dist.Endpoint, current: str | None, *, bend_below: float, overhead_above: float
+              ) -> dict[str, Any]:
+    """一格 B 的建議。純函式。回傳 {slot, status, b_code, z_cm, reason}；status：suggested｜needs_ie｜unchanged｜unavailable。"""
+    if end.point is None:
+        return {"slot": slot, "status": "unavailable", "b_code": None, "z_cm": None, "reason": end.reason}
+    z = round(end.point[2], 1)
+    raw = end.point[2]
+    if raw < bend_below:
+        return {"slot": slot, "status": "suggested", "b_code": "b_bend", "z_cm": z, "reason": "below_bend"}
+    if raw > overhead_above:
+        return {"slot": slot, "status": "needs_ie", "b_code": None, "z_cm": z, "reason": "above_overhead"}
+    if current == "b_bend":
+        return {"slot": slot, "status": "suggested", "b_code": "b_none", "z_cm": z, "reason": "within_range"}
+    return {"slot": slot, "status": "unchanged", "b_code": None, "z_cm": z, "reason": "within_range"}
+
+
+def _is_empty(slot: str, v: Any) -> bool:
+    if slot in ("b1", "b4"):
+        return v in (None, "b_none")
+    return all(not x for x in (v or []))
+
+
+def _endpoint_json(e: dist.Endpoint, inferred: bool) -> dict[str, Any]:
+    return {**e.as_json(), "inferred": inferred}
+
+
+async def compute_draft_distances(
+    session: AsyncSession, worksheet_id: uuid.UUID, *, actor: str, draft_ids: Sequence[uuid.UUID] | None = None,
+) -> list[dict[str, Any]]:
+    """算待確認草稿的 A、B 並填入。回傳每列結果：{draft_id, status, distance_status, slots, b}。"""
+    ws, pv = await _context(session, worksheet_id, lock=True)  # 先鎖工時表（與寫入、確認同一把鎖）
+    if pv.status != "draft":
+        raise NotEditable(f"版本狀態為 {pv.status}，已凍結不可編輯")
+    policy = await session.get(ModelingPolicyVersion, ws.modeling_policy_version_id) if ws.modeling_policy_version_id else None
+    settings, _src = distance_settings(policy)
+    threshold = float(settings["reach_foot_threshold_cm"])
+    bend, overhead = float(settings["bend_below_cm"]), float(settings["overhead_above_cm"])
+    ox, oy, oz = (float(v) for v in settings["person_offset_cm"])
+    person = dist.Endpoint("person", point=(ox, oy, oz), source="person_offset")
+    loc = await dist.locator(session, pv.sku_id)
+    drafts = await _open_drafts(session, worksheet_id, lock=True)
+    wanted = set(draft_ids) if draft_ids else None
+    ladder = await dist.ladder_codes(session, [(d.content or {}).get("cycle") or {} for d in drafts], ws)
+    now = datetime.now(timezone.utc)
+    out: list[dict[str, Any]] = []
+    for d in drafts:
+        if wanted is not None and d.id not in wanted:
+            continue
+        if d.status != "pending":
+            out.append({"draft_id": d.id, "status": "skipped_confirmed", "distance_status": None, "slots": [], "b": []})
+            continue
+        content = dict(d.content or {})
+        cycle = dict(content.get("cycle") or {})
+        seq = cycle.get("seq") or "GM"
+        objs = (d.parse_snapshot or {}).get("objects") or {}
+
+        def inferred_of(field: str, vid: uuid.UUID | None) -> bool:
+            o = objs.get(field) or {}
+            return bool(vid and o.get("inferred") and o.get("vocab_id") == str(vid))
+
+        from_id, obj_id, to_id = (_uuid(content.get(k)) for k in ("from_vocab_id", "object_vocab_id", "to_vocab_id"))
+        origin = loc.endpoint("from", from_id) if from_id else loc.endpoint("object", obj_id)
+        origin_inferred = inferred_of("from_vocab_id", from_id) if from_id else False
+        destination = loc.endpoint("to", to_id)
+        dest_inferred = inferred_of("to_vocab_id", to_id)
+        n_ladder = sum(1 for c in ((cycle.get("m3") or {}).get("m_components") or []) if c.get("verb_code") in ladder)
+        a_sugs = dist.suggest_row(seq, person=person, origin=origin, destination=destination,
+                                  threshold_cm=threshold, ladder_components=n_ladder)
+        b_sugs = [suggest_b("b1", origin, (cycle.get("b1") or {}).get("b_code"), bend_below=bend, overhead_above=overhead)]
+        if seq != "CM":
+            b_sugs.append(suggest_b("b4", destination, (cycle.get("b4") or {}).get("b_code"),
+                                    bend_below=bend, overhead_above=overhead))
+
+        snap0 = d.parse_snapshot or {}
+        prev_dist = snap0.get("distance") or {}
+        prev = prev_dist.get("applied") or {}
+        parsed = snap0.get("parsed_slots")
+        cur_vals = slot_values(cycle)
+
+        def may_write(slot: str) -> bool:
+            """格位現值還是「系統給的」才覆蓋：上次計算填的；沒算過時是解析當下的值；都沒紀錄時是空值。
+            其他情況＝人填的，保留（不看 updated_by：改了敘述或手別不代表改了距離）。"""
+            cur = cur_vals.get(slot)
+            if slot in prev:
+                return prev[slot] == cur
+            if isinstance(parsed, dict) and slot in parsed:
+                return parsed[slot] == cur
+            return _is_empty(slot, cur)
+
+        writable_a = [s for s in a_sugs if s.status == "suggested" and may_write(s.slot)]
+        new_cycle = dist.apply_to_cycle(cycle, writable_a, ladder)
+        for b in b_sugs:
+            if b["status"] == "suggested" and may_write(b["slot"]):
+                new_cycle[b["slot"]] = {**(new_cycle.get(b["slot"]) or {}), "b_code": b["b_code"]}
+                b["applied"] = True
+            else:
+                b["applied"] = False
+        # 上次由計算填入、這次算不出來（例：歸區被取消）的 A 格：清回空值，不留過期的距離
+        for s in a_sugs:
+            if s.status != "suggested" and s.slot != "m3" and s.slot in prev and prev[s.slot] == cur_vals.get(s.slot):
+                new_cycle[s.slot] = {**(new_cycle.get(s.slot) or {}), "reach_cm": 0, "foot_cm": 0}
+        new_vals = slot_values(new_cycle)
+        applied = {s.slot: new_vals[s.slot] for s in writable_a}
+        applied.update({b["slot"]: new_vals[b["slot"]] for b in b_sugs if b["applied"]})
+        # 人改過但不是上次計算值的格位：保留，標 kept_manual
+        slots_json = []
+        for s in a_sugs:
+            kept = s.status == "suggested" and s not in writable_a
+            slots_json.append({
+                "slot": s.slot, "status": "kept_manual" if kept else s.status, "field": s.field,
+                "distance_cm": s.distance_cm, "reason": s.reason,
+                "start": _endpoint_json(s.start, origin_inferred if s.start.role in ("from", "object") else
+                                        dest_inferred if s.start.role == "to" else False),
+                "end": _endpoint_json(s.end, dest_inferred if s.end.role == "to" else
+                                      origin_inferred if s.end.role in ("from", "object") else False),
+            })
+        was_unfilled = is_unfilled_incomplete(d)
+        content["cycle"] = new_cycle
+        statuses = [x["status"] for x in slots_json]
+        cur_status = content.get("distance_status")
+        set_by_compute = prev_dist.get("set_status")
+        # 人設的距離狀態（例：此動作無距離）不動；只改「沒有」或「上次由計算設的」
+        set_status = set_by_compute
+        if cur_status is None or cur_status == set_by_compute:
+            if all(st == "suggested" for st in statuses):
+                new_status = "confirmed"
+            elif all(st in ("suggested", "kept_manual") for st in statuses):
+                new_status = "manual"  # 有人填的距離：照 ADR-038 D6 記成手動
+            else:
+                new_status = None  # 有算不出來的格位：不標（上次由計算標的也撤回）
+            content["distance_status"] = new_status
+            set_status = new_status
+        d.content = content
+        snap = dict(d.parse_snapshot or {})
+        snap["distance"] = {
+            "computed_at": now.isoformat(), "computed_by": actor, "threshold_cm": threshold,
+            "person_offset_cm": [ox, oy, oz], "bend_below_cm": bend, "overhead_above_cm": overhead,
+            "modeling_policy_version_id": str(policy.id) if policy else None,
+            "slots": slots_json, "b": b_sugs, "applied": applied, "set_status": set_status,
+        }
+        if was_unfilled:
+            # 系統填距離不算「人補過」：解析不完整的把關不受影響
+            snap["cycle_hash"] = cycle_hash(new_cycle)
+        d.parse_snapshot = snap
+        d.updated_at = now
+        out.append({"draft_id": d.id, "status": "computed",
+                    "distance_status": content.get("distance_status"), "slots": slots_json, "b": b_sugs})
+    await session.flush()
+    return out

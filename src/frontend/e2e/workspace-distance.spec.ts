@@ -101,6 +101,9 @@ function install(page: Page, fake: FakeDistance) {
     const method = req.method()
     const body = () => JSON.parse(req.postData() ?? '{}')
 
+    // ADR-040 V3：步驟 1「物件歸區」子步驟的清單（只用來拿 sku_id、顯示區域設定）
+    if (path === `/api/v2/worksheets/${WS}/drafts/objects`)
+      return json(route, { worksheet_id: WS, sku_id: SKU, objects: [], drafts_without_object: 0 })
     if (path === `/api/v2/worksheets/${WS}/objects`)
       return json(route, { worksheet_id: WS, sku_id: SKU, objects: [
         { vocab_item_id: VOCAB, kind: 'object', name_zh: '螺絲', name_en: 'Screw', roles: ['object'], row_count: 2,
@@ -206,7 +209,15 @@ async function enterWorkspace(page: Page) {
   await expect(page.getByTestId('distance-panel')).toBeVisible()
 }
 
+/** ADR-040 V3：區域設定在步驟 1 的「物件歸區」子步驟。 */
+async function gotoZoning(page: Page) {
+  await page.getByTestId('ws-step-1').click()
+  await page.getByTestId('substep-zoning').click()
+  await expect(page.getByTestId('zones-block')).toBeVisible()
+}
+
 async function addZoneAndSync(page: Page, name = '螺絲盒區') {
+  await gotoZoning(page)
   await page.getByTestId('zones-edit-toggle').click()
   await page.getByTestId('zone-add-category').selectOption(CAT.id)
   await page.getByTestId('zone-add-name').fill(name)
@@ -225,6 +236,8 @@ test('設區域 → 同步 → 歸區 → 算距離 → 套用 → 標無距離 
   await addZoneAndSync(page)
   await expect(page.getByTestId('zone-row').first()).toContainText('(30, 20, 90) cm')
   await expect(page.getByTestId('zones-snapshot')).toContainText('IEC141289')
+  await page.getByTestId('ws-step-2').click()
+  await expect(page.getByTestId('zones-moved')).toBeVisible()
 
   await page.getByTestId('object-zone').selectOption('z1')
   await expect.poll(() => fake.assignments[VOCAB]).toBe('z1')
@@ -310,6 +323,7 @@ test('DSX 連不到、站別不同、同一物件綁多個區域、套用 409 �
   await expect(page.getByTestId('zones-msg')).toContainText('DSX 站別與上次不同（ST-01 → ST-99）')
   await expect(page.getByTestId('zones-msg')).toContainText('DSX 擺放已更新')
 
+  await page.getByTestId('ws-step-2').click()
   await page.getByTestId('distance-compute').click()
   fake.applyFail = { code: 'DISTANCE_NOT_APPLICABLE', detail: { row_count: 1, rows: [{ wi_row_id: 'r1', reason: 'zone_not_synced' }] } }
   await page.getByTestId('distance-row').nth(0).getByTestId('distance-pick').check()
@@ -327,6 +341,7 @@ test('DSX 連不到、站別不同、同一物件綁多個區域、套用 409 �
   await page.reload()
   await page.waitForLoadState('networkidle')
   await enterWorkspace(page)
+  await gotoZoning(page)
   await page.getByTestId('zones-edit-toggle').click()
   await expect(page.getByTestId('dsx-unavailable')).toContainText('DSX 無法連線')
 })
@@ -406,4 +421,80 @@ test('步驟 4 列出候選物件，合併到相近的正式詞彙（ADR-040 D2�
   await expect(panel.getByTestId('candidate-vocab-empty')).toBeVisible()
   expect(merges).toEqual([{ into_vocab_id: VOCAB }])
   await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
+})
+
+test('步驟 1 子步驟：解析標 AI 推定 → 物件複選歸區 → 計算 A、B → 前往審核（ADR-040 V3）', async ({ page }) => {
+  const fake = new FakeDistance()
+  fake.zones.push({ id: 'z1', sku_id: SKU, category_id: CAT.id, name: '料盒區', dsx_object_id: 'bin-a',
+    center: { x: 0, y: 40, z: 30 }, center_snapshot_id: 's1', updated_at: NOW })
+  const draft = (id: string, text: string, inferred: boolean) => ({
+    id, worksheet_id: WS, group_key: 'g1', order_in_group: 0, sort_order: 1, source: 'ai_service', status: 'pending',
+    content: { hand: 'RH', frequency: 1, narrative: text, from_vocab_id: 'v-bin', to_vocab_id: null, object_vocab_id: VOCAB,
+      cycle: { seq: 'GM', a0: { reach_cm: 0 }, g2: { g_code: 'g_simple' } } },
+    ai_candidates: null, ai_parse_run_id: null, import_row_id: null, source_revision: 3, source_rule_set_id: 'rs-1',
+    created_by: 'IEC141289', created_at: NOW, updated_by: null, updated_at: NOW, confirmed_by: null, confirmed_at: null,
+    committed_by: null, committed_at: null, committed_row_id: null, stale_reason: null,
+    parse_snapshot: { complete: true, objects: {
+      object_vocab_id: { text: '螺絲', vocab_id: VOCAB, candidate: false, inferred: false },
+      from_vocab_id: { text: '料盒', vocab_id: 'v-bin', candidate: true, inferred } } },
+  })
+  const drafts = [draft('d1', '拿螺絲', true), draft('d2', '再拿螺絲', false)]
+  const computes: unknown[] = []
+  await install(page, fake)
+  await page.route(`**/api/v2/worksheets/${WS}/drafts`, (route) => route.fulfill({ json: { worksheet_id: WS, items: drafts } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/objects`, (route) => route.fulfill({ json: {
+    worksheet_id: WS, sku_id: SKU, drafts_without_object: 1, objects: [
+      { vocab_item_id: 'v-bin', kind: 'from', name_zh: '料盒', name_en: null, roles: ['from'], draft_count: 2,
+        zone_id: fake.assignments['v-bin'] ?? null, candidate: true, inferred: true },
+      { vocab_item_id: VOCAB, kind: 'object', name_zh: '螺絲', name_en: null, roles: ['object'], draft_count: 2,
+        zone_id: fake.assignments[VOCAB] ?? null, candidate: false, inferred: false }] } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/compute-distances`, (route) => {
+    computes.push(JSON.parse(route.request().postData() ?? '{}'))
+    const slot = (s: string, d: number, field: string) => ({ slot: s, status: 'suggested', field, distance_cm: d, reason: null,
+      start: { source: 'person_offset', inferred: false }, end: { source: 'zone_center', inferred: s === 'a0' } })
+    return route.fulfill({ json: { worksheet_id: WS, rows: [
+      { draft_id: 'd1', status: 'computed', distance_status: 'confirmed',
+        slots: [slot('a0', 117, 'foot_cm'), slot('a3', 42, 'reach_cm'), slot('a6', 30, 'reach_cm')],
+        b: [{ slot: 'b1', status: 'suggested', b_code: 'b_bend', z_cm: 30, reason: 'below_bend', applied: true },
+            { slot: 'b4', status: 'needs_ie', b_code: null, z_cm: 170, reason: 'above_overhead', applied: false }] },
+      { draft_id: 'd2', status: 'computed', distance_status: null,
+        slots: [{ slot: 'a0', status: 'unavailable', field: null, distance_cm: null, reason: 'not_assigned' }], b: [] }] } })
+  })
+  await page.goto('/')
+  await page.waitForLoadState('networkidle')
+  await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
+  await page.getByText('距離測試').click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+
+  await page.getByTestId('substep-parse').click()
+  const parsed = page.getByTestId('parse-row')
+  await expect(parsed).toHaveCount(2)
+  await expect(parsed.nth(0).getByTestId('parse-from')).toContainText('料盒')
+  await expect(parsed.nth(0).getByTestId('parse-inferred')).toBeVisible()
+  await expect(parsed.nth(1).getByTestId('parse-inferred')).toHaveCount(0)
+
+  await page.getByTestId('substep-zoning').click()
+  await expect(page.getByTestId('zones-block')).toBeVisible()
+  await expect(page.getByTestId('zoning-no-object')).toContainText('1 列沒有物件')
+  await expect(page.getByTestId('zoning-object').nth(0).getByTestId('zoning-inferred')).toBeVisible()
+  for (const cb of await page.getByTestId('zoning-pick').all()) await cb.check()
+  await page.getByTestId('zoning-zone').selectOption('z1')
+  await page.getByTestId('zoning-assign').click()
+  await expect(page.getByTestId('zoning-msg')).toContainText('已設定 2 個物件的區域')
+  expect(fake.assignments).toMatchObject({ 'v-bin': 'z1', [VOCAB]: 'z1' })
+
+  await page.getByTestId('substep-compute').click()
+  await page.getByTestId('compute-run').click()
+  await expect(page.getByTestId('compute-msg')).toContainText('已計算 2 列，其中 1 列距離全部算出')
+  const rows = page.getByTestId('compute-row')
+  await expect(rows.nth(0).getByTestId('compute-a0')).toContainText('117 cm（走動）')
+  await expect(rows.nth(0).getByTestId('compute-a0')).toContainText('AI 推定')
+  await expect(rows.nth(0).getByTestId('compute-b1')).toContainText('彎腰（b_bend）')
+  await expect(rows.nth(0).getByTestId('compute-b4')).toContainText('需 IE 裁決')
+  await expect(rows.nth(1).getByTestId('compute-a0')).toContainText('物件還沒歸區')
+  await expect(rows.nth(0)).toHaveAttribute('data-status', 'confirmed')
+  expect(computes).toEqual([{}])
+  await page.getByTestId('compute-to-review').click()
+  await expect(page.getByTestId('substep-review')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('draft-area')).toBeVisible()
 })

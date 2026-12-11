@@ -210,3 +210,76 @@ class WiDraftBlankFromImportIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     import_row_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_DRAFTS_PER_REQUEST)
+
+
+# ════════ 步驟 1 子步驟：物件歸區與計算（ADR-040 D1，V3）════════
+
+
+class DraftObjectOut(BaseModel):
+    vocab_item_id: uuid.UUID
+    kind: str
+    name_zh: str
+    name_en: str | None
+    roles: list[Literal["object", "from", "to", "tool"]]
+    draft_count: int
+    zone_id: uuid.UUID | None
+    candidate: bool
+    inferred: bool  # 有草稿是 AI 推定出這個位置（句子沒寫）
+
+
+class DraftObjectsOut(BaseModel):
+    worksheet_id: uuid.UUID
+    sku_id: uuid.UUID
+    objects: list[DraftObjectOut]
+    drafts_without_object: int  # 沒有任何物件的草稿（例：目視確認）：沒有距離可算
+
+
+class DraftComputeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 不給＝全部待確認的草稿
+    draft_ids: list[uuid.UUID] | None = Field(default=None, min_length=1, max_length=1000)
+
+
+class DraftEndpointOut(BaseModel):
+    role: str  # person｜from｜object｜to
+    vocab_item_id: uuid.UUID | None = None
+    zone_id: uuid.UUID | None = None
+    point: list[float] | None = None
+    source: str | None = None  # person_offset｜zone_center｜object_coordinate
+    point_source: str | None = None
+    snapshot_id: uuid.UUID | None = None
+    reason: str | None = None
+    inferred: bool = False  # 這個位置是 AI 推定的（句子沒寫）
+
+
+class DraftSlotOut(BaseModel):
+    slot: Literal["a0", "a3", "m3", "a6"]
+    status: Literal["suggested", "needs_ie", "unavailable", "kept_manual"]
+    field: str | None
+    distance_cm: float | None
+    reason: str | None
+    start: DraftEndpointOut
+    end: DraftEndpointOut
+
+
+class DraftBOut(BaseModel):
+    slot: Literal["b1", "b4"]
+    status: Literal["suggested", "needs_ie", "unchanged", "unavailable"]
+    b_code: str | None
+    z_cm: float | None
+    reason: str | None
+    applied: bool = False
+
+
+class DraftComputeRowOut(BaseModel):
+    draft_id: uuid.UUID
+    status: Literal["computed", "skipped_confirmed"]
+    distance_status: DistanceStatus | None
+    slots: list[DraftSlotOut]  # 同 parse_snapshot.distance.slots
+    b: list[DraftBOut]
+
+
+class DraftComputeOut(BaseModel):
+    worksheet_id: uuid.UUID
+    rows: list[DraftComputeRowOut]

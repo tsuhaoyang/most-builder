@@ -62,3 +62,23 @@ export const useWiAiStatus = () =>
     queryFn: () => apiGet<WiAiStatus>('/api/v2/wi-ai/status'),
     staleTime: 60_000,
   })
+
+// ── ADR-040 V3：步驟 1 的物件歸區與計算子步驟 ───────────────────────────────
+export type DraftObjects = components['schemas']['DraftObjectsOut']
+export type DraftObject = components['schemas']['DraftObjectOut']
+export type DraftComputeOut = components['schemas']['DraftComputeOut']
+
+export const draftObjectsKey = (wsId: string) => ['worksheet-draft-objects', wsId] as const
+
+export const useDraftObjects = (wsId: string, enabled = true) =>
+  useQuery({
+    queryKey: draftObjectsKey(wsId),
+    queryFn: () => apiGet<DraftObjects>(`/api/v2/worksheets/${wsId}/drafts/objects`),
+    enabled: !!wsId && enabled,
+    refetchOnWindowFocus: false,
+  })
+
+/** 只由 MOST 算（不呼叫 AI）：A 用區域座標、B 用高度門檻；只動待確認的草稿。 */
+export const useComputeDraftDistances = (wsId: string) =>
+  useDraftMutation(wsId, (draftIds?: string[]) =>
+    apiPost<DraftComputeOut>(`/api/v2/worksheets/${wsId}/drafts/compute-distances`, draftIds ? { draft_ids: draftIds } : {}))
