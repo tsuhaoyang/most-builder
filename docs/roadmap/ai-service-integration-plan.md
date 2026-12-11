@@ -268,6 +268,10 @@ DB 欄位不動；寫入端不再產生 `kind='llm'`，但**舊 `kind='llm'` 列
 
 **結論**：總時限維持 60 s（p95 15 s 遠低於時限，留給 S-085 重試與主機波動）。這是流程驗證的數字，不是正式模型的時限依據；正式大模型新 bundle 時重測。`ai_unknown_code` 的人工審核回收條件不得以 `poc005` 結果為依據。
 
+### 2026-12-11 poc006 切換與量測（2026-12-11，ADR-040 V6，依審查建議，Howard 授權）
+
+ai_service 通知 `most-wi-motion-parse-poc006`（`qwen2.5:7b`，shadow）上線，`poc005` 不再使用。MOST 複本 `wi-motion-parse-v2.constrained.schema.json`（sha256 `738bfc9e…`，ai_service main `658d5d4`）登記在 `SCHEMAS`；切換只改 `DDM_AI_SERVICE_BUNDLE_CODE`，程式預設仍 `poc003`。量測（拋棄式庫，路徑 A）：smoke 4 句全部 ai_service；30 句 0 降級、0 失敗、4 句命中快取，p50 4.2 s、p95 7.7 s、max 12.0 s。細節與限制見 ADR-040 §4「V6 完成狀態」。
+
 ### 路徑 B（延後）（2026-11-24，W3b，依審查建議，Howard 授權）
 
 整份上傳改走 ai_service 的批次端點（flow）時的需求清單。W3b 不做；做之前需 ai_service 先滿足或確認：

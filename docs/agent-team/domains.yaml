@@ -309,6 +309,7 @@ domains:
       - 凍結列舉不得收窄，舊 ai_parse_runs 列須讀得回（ADR-037 D1）
       - 候選物件只屬於該 SKU；核准工時表時才升格為主數據，升格前先比對既有詞彙與同義詞（ADR-040 D2，2026-12-10，ADR-040，Howard 核可）；AI 推定的 from／to（`from_inferred`／`to_inferred`）在編輯區與歸區清單標「AI 推定」、仍是候選要人確認，只由推定產生的候選升格規則同其他候選但保留「來源：推定」，推定的是位置名稱、距離仍由 MOST 依區域座標算（ADR-040 D1 追記，2026-12-11，Howard 2026-12-10 決定）
       - 【規劃中，ADR-037 實作後生效】外送只含 WI 語句與白名單 context（ADR-037 D6／D7）
+      - poc006 的 from／to／component 只是語意文字，只進 provenance `motion_labels` 與候選物件，不進 TMU；`*_inferred` 由模型自報、不可靠，只用於標示「AI 推定」與候選來源 `ai_inferred`，不得當自動採用依據；文字取自規則解析時不採用推定旗標；只適用路徑 A（單句），整份上傳不用（ADR-040 D1／V6，2026-12-11，接 poc006，依審查建議，Howard 授權）
 
   - id: lb-projection
     title: LB 投影層（motion→task、工具生命週期、匯出契約）
