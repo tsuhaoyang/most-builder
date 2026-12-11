@@ -119,6 +119,9 @@ export function useApproveWorksheet(worksheetId: string) {
   return useMutation({
     mutationFn: () => apiPost<unknown>(`/api/v2/worksheets/${worksheetId}/publish`),
     onSuccess: () => {
+      // ADR-040 D2：核准時候選物件升格成主數據 → 候選清單與詞彙都要重讀
+      qc.invalidateQueries({ queryKey: ['candidate-vocab', worksheetId] })
+      qc.invalidateQueries({ queryKey: ['vocab'] })
       qc.invalidateQueries({ queryKey: ['cases'] })
       qc.invalidateQueries({ queryKey: ['worksheet-versions', worksheetId] })
       qc.invalidateQueries({ queryKey: ['worksheet', worksheetId] })

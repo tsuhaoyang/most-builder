@@ -1,12 +1,13 @@
 // 工作區編輯區（ADR-038 D2／D3）：三種輸入的產出都在這裡，逐列或整組確認後「寫入工時表」。
 // 確認只是標記；寫入才落盤（追加到表尾、TMU 由後端以工時表的規則版本重算）。
 import { useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../../shared/api/client'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
+import { useEnsureVocab } from '../api'
 import {
   useCommitDrafts, useConfirmDrafts, useDeleteDraft, useDrafts, type WiDraft,
 } from './api'
@@ -54,6 +55,12 @@ export function DraftArea({
   const qc = useQueryClient()
   const rowNarr = useRowNarr()
   const { data, isLoading, error } = useDrafts(worksheetId, editable)
+  // 解析／匯入在後端建的候選物件：詞彙清單沒有就重讀，預覽句才不會顯示「目標物」佔位字（BL-ENG-27 驗收）
+  const vocabIds = useMemo(() => (data?.items ?? []).flatMap(d => {
+    const c = d.content as Record<string, unknown>
+    return ['object_vocab_id', 'from_vocab_id', 'to_vocab_id', 'component_vocab_id', 'tool_vocab_id'].map(k => c?.[k] as string | null)
+  }), [data])
+  useEnsureVocab(vocabIds)
   const confirm = useConfirmDrafts(worksheetId)
   const del = useDeleteDraft(worksheetId)
   const commit = useCommitDrafts(worksheetId)

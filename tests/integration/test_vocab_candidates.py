@@ -138,8 +138,16 @@ async def test_parsed_text_uses_active_vocab_or_creates_one_candidate_per_name(d
     cand = await db_session.get(WorkVocabItem, uuid.UUID(c2))
     assert (cand.status, cand.candidate_sku_id, cand.candidate_source) == ("candidate", sku.id, "ai")
     assert out[1].content["from_vocab_id"]
+    assert out[1].content["narrative"] is None, "連上詞彙後清掉解析時的佔位敘述"
     snap = out[1].parse_snapshot["objects"]["object_vocab_id"]
     assert snap == {"text": new, "vocab_id": c2, "candidate": True, "inferred": False}
+
+
+async def test_narrative_is_kept_when_nothing_is_linked(db_session):
+    """沒有連到任何詞彙（沒有物件文字）→ 解析時的敘述保留。"""
+    ws, _rs, _sku = await _seed_ws(db_session)
+    out = await _parsed(db_session, ws.id, [{"action_id": "a1"}])
+    assert out[0].content["narrative"] == "n"
 
 
 async def test_inferred_source_upgrades_when_stated_later(db_session):

@@ -508,3 +508,19 @@ test('AI 推定的從哪裡／到哪裡在草稿列標「AI 推定」；人改�
   await expect(rows.nth(0).getByTestId('draft-inferred')).toHaveText('AI 推定（句子沒寫）：從哪裡，請確認')
   await expect(rows.nth(1).getByTestId('draft-inferred')).toHaveCount(0)
 })
+
+
+test('草稿用到詞彙清單裡沒有的候選物件：重讀詞彙一次，預覽句顯示物件名（BL-ENG-27 驗收）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: null, object_vocab_id: 'v-new' }, { source: 'ai_service' } as never)
+  let vocabCalls = 0
+  await install(page, fake)
+  await page.route('**/api/v2/vocab**', (route) => {
+    vocabCalls += 1
+    // 第一次讀還沒有（解析時才在後端建出），第二次就有了
+    return route.fulfill({ json: vocabCalls === 1 ? [] : [{ id: 'v-new', kind: 'object', name_zh: '新物件甲', status: 'candidate' }] })
+  })
+  await enterWorkspace(page)
+  await expect(page.getByTestId('draft-narr').first()).toContainText('新物件甲')
+  await expect.poll(() => vocabCalls).toBe(2)
+})

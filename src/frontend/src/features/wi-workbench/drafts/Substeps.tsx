@@ -9,6 +9,7 @@ import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { useZoneMutations, useZones } from '../distance/api'
 import { MsgLine, ZonesBlock, dynKey, type Msg } from '../distance/DistancePanel'
 import { useRowNarr } from '../useRowNarr'
+import { useEnsureVocab } from '../api'
 import { useComputeDraftDistances, useDraftObjects, useDrafts, type DraftComputeOut, type WiDraft } from './api'
 import { draftAsRow } from './logic'
 
@@ -41,6 +42,8 @@ export function ParsedStep({ worksheetId }: { worksheetId: string }) {
   const drafts = useDrafts(worksheetId)
   const rowNarr = useRowNarr()
   const items = (drafts.data?.items ?? []).filter(open)
+  const vocabIds = useMemo(() => items.flatMap(d => FIELDS.map(([f]) => (d.content as Record<string, unknown>)[f] as string | null)), [items])
+  useEnsureVocab(vocabIds)
   return (
     <section className="bg-white rounded-xl border p-4 space-y-2" data-testid="substep-parse-panel">
       <h2 className="font-semibold">{t('workbench.substep.parseTitle')}</h2>

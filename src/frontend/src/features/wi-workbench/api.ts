@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiGet, apiPost, apiPut } from '../../shared/api/client'
 import type { ABand } from './cycle'
@@ -41,6 +42,26 @@ export const useVocab = () => {
     queryKey: ['vocab', skuId],
     queryFn: () => apiGet<Vocab[]>(skuId ? `/api/v2/vocab?sku_id=${encodeURIComponent(skuId)}` : '/api/v2/vocab'),
   })
+}
+
+/**
+ * 解析與匯入會在後端建出新的候選物件（ADR-040 D2），畫面上的詞彙清單是先前讀的，組預覽句時會缺名字。
+ * 給定畫面上用到的詞彙 id：有清單裡沒有的就重讀一次（同一組缺的 id 只重讀一次，避免讀不到時一直重試）。
+ */
+export function useEnsureVocab(ids: readonly (string | null | undefined)[]) {
+  const qc = useQueryClient()
+  const { data: vocab, isFetching } = useVocab()
+  const asked = useRef('')
+  const missing = useMemo(() => {
+    if (!vocab) return ''
+    const have = new Set(vocab.map(v => v.id))
+    return [...new Set(ids.filter((x): x is string => !!x && !have.has(x)))].sort().join(',')
+  }, [ids, vocab])
+  useEffect(() => {
+    if (!missing || isFetching || asked.current === missing) return
+    asked.current = missing
+    void qc.invalidateQueries({ queryKey: ['vocab'] })
+  }, [missing, isFetching, qc])
 }
 
 /** 在工時表裡新增物件：建成這個 SKU 的候選（同名正式詞彙或候選已存在就回它）。 */
