@@ -199,6 +199,7 @@ const zhTW = {
       deleteConfirm: '刪除這一列草稿？（不影響工時表）',
       noNarr: '（無敘述）',
       incomplete: '解析不完整：請按「編輯」補齊格位後再確認。',
+      inferred: 'AI 推定（句子沒寫）：{{list}}，請確認',
       wiGroupTruncated: '作業名稱超過 200 字，已截斷。',
       quantity: {
         applied: 'Excel 數量 {{n}}：已預填（規則 {{rule}}），請確認。',

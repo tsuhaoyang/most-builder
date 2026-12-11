@@ -47,14 +47,18 @@ _SPACES = re.compile(r"\s+")
 
 
 def normalize(text: str) -> str:
-    """比對用的正規化：NFKC（全形→半形）、合併空白、去頭尾、英文小寫。"""
+    """比對用的正規化：同 `clean_name`（NFKC、去格式／控制字元、合併空白、去頭尾），再轉小寫；不限長。"""
     s = unicodedata.normalize("NFKC", text or "")
+    s = "".join(" " if unicodedata.category(c) == "Cc" else c for c in s
+                if unicodedata.category(c) not in {"Cf", "Cs", "Zl", "Zp"})
     return _SPACES.sub(" ", s).strip().lower()
 
 
 def clean_name(text: str) -> str:
-    """要存下來的名稱：NFKC、合併空白、去頭尾，限長。保留大小寫。"""
+    """要存下來的名稱：NFKC、去掉格式／控制字元（零寬、bidi、C0／C1）、合併空白、去頭尾，限長。保留大小寫。"""
     s = unicodedata.normalize("NFKC", text or "")
+    s = "".join(" " if unicodedata.category(c) == "Cc" else c for c in s
+                if unicodedata.category(c) not in {"Cf", "Cs", "Zl", "Zp"})
     return _SPACES.sub(" ", s).strip()[:MAX_NAME]
 
 

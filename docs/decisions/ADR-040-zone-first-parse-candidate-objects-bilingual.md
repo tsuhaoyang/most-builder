@@ -108,7 +108,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 | V3 | 步驟 1 子步驟：解析 → 物件歸區（複選）→ 計算（A、B 填入草稿）→ 審核；步驟 2 移除區域設定 |
 | V4 | 手填改回交錯句型列 |
 | V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力） |
-| V6 | 接 ai_service 新 bundle（from／to 欄位） |
+| V6 ✅ | 接 ai_service 新 bundle（from／to 欄位）（2026-12-11 完成，接 poc006，見下方「V6 完成狀態」） |
 
 **V1 完成狀態**（2026-12-10，ADR-040 V1，依審查建議，Howard 授權）：
 - migration `v2_0056` 以當時預設建模政策為底，發布 `MODELING_FACTORY` 的下一版（`created_by=migration:v2_0056`），預設指向新版。`distance` 段：伸手／走動門檻沿用底版（預設 70）；`person_offset_cm` 為 `[0,0,95]`（身體中心，底版若是 admin 自訂偏移則保留）；`body_height_cm` 170、`bend_below_cm` 50、`overhead_above_cm` 150。既有工時表記住自己的版本，不受影響。
@@ -121,7 +121,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 **V2 完成狀態**（2026-12-11，V2 候選物件落地，依審查建議，Howard 授權）：
 
 - **資料**（migration `v2_0057`，加法演進，ADR-011）：`work_vocab_items` 加 `status`（`active`｜`candidate`）、`candidate_sku_id`、`candidate_source`（`ai`｜`ai_inferred`｜`rule`｜`manual`｜`import`，升格後保留）、`promoted_at`／`promoted_by`。`wi_rows` 與草稿內容加 `component_vocab_id`。downgrade 遇到候選、升格紀錄或元件時拒絕。
-- **比對**：名稱先正規化（NFKC、合併空白、英文不分大小寫），再比中文名、英文名與同義詞。同義詞存在詞彙的 `attributes.aliases`（上限 50）。名稱相近（包含、或差一字）只提示，不自動合併。
+- **比對**：名稱先正規化（NFKC、合併空白、英文不分大小寫；`clean_name` 與比對正規化也去掉零寬、bidi 與控制字元），再比中文名、英文名與同義詞。同義詞存在詞彙的 `attributes.aliases`（上限 50）。名稱相近（包含、或差一字）只提示，不自動合併。
 - **可見範圍**：`/vocab` 預設只列正式詞彙；帶 `sku_id` 才加上該 SKU 的候選。在工時表內新增物件會建成該 SKU 的候選（來源 `manual`）。別的 SKU 的候選不能存進列（422 `VOCAB_CANDIDATE_OTHER_SKU`），也不能歸區。規則解析與 AI 的 `object_text` 對不到既有詞彙時會建候選。
 - **候選物件面板**：步驟 4，analyst 以上；工時表列與草稿列分開計數。
 - **合併**：`POST /vocab/{id}/merge`（analyst）。
@@ -137,7 +137,16 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - **元件**：存檔、讀回、另存新檔、草稿都帶 `component_vocab_id`。敘述寫成「目標物的元件」，英文 "component of the object"（兩邊都有名稱才組，否則用有值的那個）。元件不歸區，沿用目標物的區域。`component_vocab_id` 只在有值時進 `content_hash`（沒有元件的既有工時表 hash 不變）。
 - **CM 的「哪裡」**：拿掉，只留從哪裡／到哪裡（Howard 2026-12-11）。這回應 V4 完成狀態中「CM 的哪裡另存或併入 `to`，在 V2 決定」：不另存也不併入。編輯器的「元件（僅預覽）」標示已拿掉；選單上候選標「（候選）」。
 - **過渡**：候選的英文名在 V5 前可為空，顯示與英文敘述退回中文名（D4 的中英皆可用在 V5 補齊）。
-- **尚未落地**：AI 的 `from_text`／`to_text`／`component_text` 與 `*_inferred` 目前不會進來（provenance 的 `motion_labels` allow-list 只有 `object_text`），等 V6 接 poc006 時一起做。
+- ~~**尚未落地**：AI 的 `from_text`／`to_text`／`component_text` 與 `*_inferred` 目前不會進來（provenance 的 `motion_labels` allow-list 只有 `object_text`），等 V6 接 poc006 時一起做。~~ 已由 V6 處理（2026-12-11，見下方「V6 完成狀態」）。
+
+**V6 完成狀態**（2026-12-11，接 poc006，依審查建議，Howard 授權）：
+- **上線**：ai_service 2026-12-11 通知 `most-wi-motion-parse-poc006` 上線（`qwen2.5:7b`，shadow）。ai_service 只載 `qwen2.5:7b`，`poc005` 不再使用。
+- **schema 與切換**：複本 `wi-motion-parse-v2.constrained.schema.json`，sha256 `738bfc9e827906455dd5651bb864bc1f67ae1c9d16aad62e4556c3ae0f9506fc`，來源 ai_service main `658d5d4`，登記在 `ai_integration/schema.py` 的 `SCHEMAS`。切換只改 `DDM_AI_SERVICE_BUNDLE_CODE`；程式預設值仍是 `poc003`，部署時必須明設 `poc006`。
+- **mapper**：讀 `from`／`to`／`component`（可空、經文字清理）與 `from_inferred`／`to_inferred`（只在對應文字有值且為 true 時成立；非布林記 `flag_invalid`）。這些是語意文字，只進 provenance `motion_labels` 與候選物件，不進 TMU。
+- **推定旗標不可靠**：旗標由模型自報（樣本「從料盒拿取」仍被標推定）。只用來在草稿列標「AI 推定（句子沒寫）」與記候選來源 `ai_inferred`；不能把「沒有標推定」當成句子有寫的證據，也不得作為自動採用依據。文字取自規則解析時不採用推定旗標。
+- **CM from**：`poc006` 的 CM `from` 一律 null。Howard 已裁示正確規則是「CM 有移動起點時可填，沒有才 null」，下一個 bundle code 實作，時程待定。
+- **適用範圍**：只適用路徑 A（單句）；整份上傳（路徑 B）不用 `poc006` 的新欄位。單句 20 個 motion 上限不變；ai_service 實測加欄後 22 個起會 422 `SCHEMA_VALIDATION_FAILED`，真實句子上限可能低於 21，遇到要回報該句。
+- **量測**（2026-12-11，拋棄式庫，正式程式路徑）：smoke 4 句全部 ai_service，p50 5.5 s。30 句 latency 全部 ai_service、0 降級、0 失敗、4 句命中 MOST 快取，p50 4.2 s、p95 7.7 s、max 12.0 s、無超過 15 s。37 個 motion 中 from 5、to 22、component 6 筆有值，from_inferred 5、to_inferred 15。拆分規則依 ai_service 的 MiniMOST 草案 v1，IE 未確認；品質不代表正式。
 
 **V4 完成狀態**（2026-12-11，ADR-040 V4，依審查建議，Howard 授權）：
 - 步驟 1 手填改為交錯句型列。GM：使用手｜從哪裡｜A1｜B1｜G｜目標物｜元件｜A2｜B2｜P｜到哪裡｜A3。CM：…｜M｜到哪裡｜X｜I｜哪裡｜A3。每列下有摘要列：動作類型、使用手、基礎 TMU、頻率、有效 TMU、CT、SIMO、納入總時間、MI 語句。版面同舊「MOST 工作台」。

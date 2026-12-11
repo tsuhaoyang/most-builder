@@ -222,3 +222,30 @@ def test_non_dict_motion_is_kept_as_invalid_not_crashing():
     motions, _ = map_content({"motions": ["not a motion", GM]}, ALLOW)
     assert "motion_invalid" in motions[0].issues
     assert motions[1].g2 == "g_pick_sel"
+
+
+# ═════════ poc006（ADR-040 V6）：位置、元件、推定旗標 ═════════
+
+def test_poc006_location_component_and_inferred_are_mapped():
+    gm = {**GM, "from": " 料盒 ", "to": "主板", "component": "DIMM 槽", "from_inferred": True, "to_inferred": False}
+    cm = {**CM, "from": None, "to": "機箱", "component": None, "from_inferred": True, "to_inferred": True}
+    (a, b), result_issues = map_content(_content(gm, cm), ALLOW)
+    assert (a.from_text, a.to_text, a.component_text, a.from_inferred, a.to_inferred) == \
+        ("料盒", "主板", "DIMM 槽", True, False)
+    assert "unknown_fields_dropped:motion" not in a.issues
+    # null 的位置沒有「推定」可言
+    assert (b.from_text, b.to_text, b.component_text, b.from_inferred, b.to_inferred) == (None, "機箱", None, False, True)
+    assert not result_issues
+
+
+def test_poc006_bad_values_become_none_with_issue():
+    m = {**GM, "from": 3, "to": "   ", "component": "\u200b", "from_inferred": "yes", "to_inferred": True}
+    (a,), _ = map_content(_content(m), ALLOW)
+    assert (a.from_text, a.to_text, a.component_text) == (None, None, None)
+    assert "text_invalid:from" in a.issues and "flag_invalid:from_inferred" in a.issues
+    assert (a.from_inferred, a.to_inferred) == (False, False)
+
+
+def test_old_bundles_without_the_new_keys_still_map():
+    (a,), _ = map_content(_content(GM), ALLOW)
+    assert (a.from_text, a.to_text, a.component_text, a.from_inferred, a.to_inferred) == (None, None, None, False, False)

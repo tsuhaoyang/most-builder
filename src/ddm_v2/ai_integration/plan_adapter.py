@@ -72,6 +72,12 @@ class MotionLabel:
     object_text: str
     # ai_service 的手別提示（不採信）。沒有手別來源可比對時不標 reason，留給審核（S4）採用時人工指定
     hand_hint: str | None = None
+    # poc006 起（ADR-040 V6）
+    from_text: str | None = None
+    to_text: str | None = None
+    component_text: str | None = None
+    from_inferred: bool = False
+    to_inferred: bool = False
 
 
 @dataclass(frozen=True)
@@ -218,7 +224,11 @@ def build_plan_from_motions(
                 notes=AI_PLANNER_NOTE,
             )
         )
-        labels[action_id] = MotionLabel(sub_activity=m.sub_activity, object_text=m.object_text, hand_hint=m.hand_hint)
+        labels[action_id] = MotionLabel(
+            sub_activity=m.sub_activity, object_text=m.object_text, hand_hint=m.hand_hint,
+            from_text=m.from_text, to_text=m.to_text, component_text=m.component_text,
+            from_inferred=m.from_inferred, to_inferred=m.to_inferred,
+        )
         for parameter, codes in _slot_codes(m):
             if allow_lists is not None:
                 allowed = [c for c in codes if c in allow_lists.get(parameter, ())]

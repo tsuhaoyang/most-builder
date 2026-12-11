@@ -231,6 +231,7 @@ const en: Widen<typeof zhTW> = {
       deleteConfirm: 'Delete this draft row? (The worksheet is not affected.)',
       noNarr: '(No description)',
       incomplete: 'Parsed incompletely: press "Edit", fill in the slots, then confirm.',
+      inferred: 'AI inferred (not in the sentence): {{list}}; please check',
       wiGroupTruncated: 'The job name was longer than 200 characters and was cut.',
       quantity: {
         applied: 'Excel quantity {{n}}: prefilled (rule {{rule}}). Please check.',

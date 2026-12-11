@@ -67,3 +67,4 @@
 2026-12-11	wi-workbench	FlowRow.tsx, WiWorkbench.tsx, i18n, e2e, ADR-040 §4	ADR-040 V4：手填改回交錯句型列＋摘要列（舊 MOST 工作台版面）；元件與 CM「哪裡」先標僅預覽，V2 補資料欄位	feat/v4-interleaved-editor
 2026-12-11	wi-workbench	FlowRow.tsx, e2e	Howard 決定：CM 只要「從哪裡／到哪裡」，交錯句型列拿掉「哪裡」（X、I 發生在到哪裡）	fix/cm-drop-where
 2026-12-11	wi-workbench	ADR-040 §4, domains.yaml, v2_0057, vocab_candidate_service.py, vocab.py, CandidateVocabPanel.tsx	ADR-040 V2 候選物件：SKU 範圍候選、同義詞比對、合併（只改草稿版本、歸區跟著走、稽核）、核准升格、元件欄；依審查建議，Howard 授權	feat/v2-candidate-objects
+2026-12-11	nlp-compiler	ADR-040 §4, domains.yaml, ai-service-integration-plan.md, ai_integration/{schema,mapper,ports,plan_adapter,provenance}.py	ADR-040 V6 接 poc006：from／to／component 只是語意文字、*_inferred 不可靠只用於標示、只適用路徑 A；預設 bundle 仍 poc003，部署須明設 poc006；依審查建議，Howard 授權	feat/v6-poc006

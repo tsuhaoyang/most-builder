@@ -68,6 +68,18 @@ export function quantityNote(d: WiDraft): QuantityNote | null {
   return q && typeof q.rule === 'string' ? q : null
 }
 
+/** ADR-040 D1／V6：AI 推定（句子沒寫）的位置欄。只有目前值仍是解析時那個詞彙才算（人改過就不再標）。 */
+export function inferredFields(d: WiDraft): Array<'from' | 'to'> {
+  const snap = d.parse_snapshot as { objects?: Record<string, { vocab_id?: string; inferred?: boolean }> } | null | undefined
+  const c = contentOf(d)
+  const out: Array<'from' | 'to'> = []
+  for (const [field, key] of [['from_vocab_id', 'from'], ['to_vocab_id', 'to']] as const) {
+    const o = snap?.objects?.[field]
+    if (o?.inferred && o.vocab_id && c[field] === o.vocab_id) out.push(key)
+  }
+  return out
+}
+
 export function wiGroupTruncated(d: WiDraft): boolean {
   const snap = d.parse_snapshot as { wi_group_truncated?: boolean } | null | undefined
   return !!snap?.wi_group_truncated

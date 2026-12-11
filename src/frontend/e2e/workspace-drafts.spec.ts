@@ -491,3 +491,20 @@ test('有未存檔修改時返回清單：確認離開後再打開同一份，�
   await expect(page.getByText('既有列')).toBeVisible()
   await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
 })
+
+
+test('AI 推定的從哪裡／到哪裡在草稿列標「AI 推定」；人改過就不再標（ADR-040 V6）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '拿螺絲', from_vocab_id: 'v-bin', to_vocab_id: 'v-board' }, { source: 'ai_service',
+    parse_snapshot: { complete: true, objects: {
+      from_vocab_id: { text: '料盒', vocab_id: 'v-bin', candidate: true, inferred: true },
+      to_vocab_id: { text: '主板', vocab_id: 'v-board', candidate: true, inferred: false } } } } as never)
+  fake.add({ cycle: GM, narrative: '放螺絲', from_vocab_id: 'v-other' }, { source: 'ai_service',
+    parse_snapshot: { complete: true, objects: {
+      from_vocab_id: { text: '料盒', vocab_id: 'v-bin', candidate: true, inferred: true } } } } as never)
+  await install(page, fake)
+  await enterWorkspace(page)
+  const rows = page.getByTestId('draft-row')
+  await expect(rows.nth(0).getByTestId('draft-inferred')).toHaveText('AI 推定（句子沒寫）：從哪裡，請確認')
+  await expect(rows.nth(1).getByTestId('draft-inferred')).toHaveCount(0)
+})

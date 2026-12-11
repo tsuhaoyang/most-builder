@@ -49,7 +49,11 @@ AI_SERVICE_KEYS: frozenset[str] = frozenset(
 MOST_OWNED_KEYS: frozenset[str] = frozenset({"motion_labels", "dropped"})
 ALLOWED_KEYS: frozenset[str] = AI_SERVICE_KEYS | MOST_OWNED_KEYS
 
-_LABEL_KEYS = frozenset({"action_id", "sub_activity", "object_text", "hand_hint"})
+_LABEL_KEYS = frozenset({
+    "action_id", "sub_activity", "object_text", "hand_hint",
+    # poc006 起（ADR-040 V6）：位置與元件文字、推定旗標
+    "from_text", "to_text", "component_text", "from_inferred", "to_inferred",
+})
 
 
 def _clean_value(value: Any) -> bool:
@@ -103,9 +107,11 @@ def _label_ok(x: Any) -> bool:
     aid = x.get("action_id")
     if not (isinstance(aid, str) and _ACTION_ID_RE.fullmatch(aid)):
         return False
-    for k in ("sub_activity", "object_text"):
+    for k in ("sub_activity", "object_text", "from_text", "to_text", "component_text"):
         v = x.get(k)
         if v is not None and not (isinstance(v, str) and len(v) <= MAX_TEXT_LEN):
             return False
+    if any(not isinstance(x.get(k, False), bool) for k in ("from_inferred", "to_inferred")):
+        return False
     hand = x.get("hand_hint")
     return hand is None or hand in _HANDS
