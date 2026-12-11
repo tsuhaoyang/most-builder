@@ -1297,10 +1297,9 @@ test('步驟 1 手填用交錯句型列：GM／CM 欄位順序、摘要列、點
   for (const label of ['動作類型', '使用手', '基礎 TMU', '頻率', '有效 TMU', 'CT (秒)', 'SIMO', '納入總時間', 'MI 語句']) {
     await expect(bar).toContainText(label)
   }
-  // 元件目前不會存檔，畫面上要標明（V2 前）；CM 沒有「哪裡」欄
-  await expect(page.getByTestId('flow-not-saved-component')).toBeVisible()
+  // ADR-040 V2：元件是可選的詞彙欄（會存檔）；CM 沒有「哪裡」欄
+  await expect(page.getByTestId('flow-item-component').locator('input')).toBeVisible()
   await expect(page.getByTestId('flow-item-where')).toHaveCount(0)
-  await expect(page.getByTestId('flow-not-saved-to')).toHaveCount(0)
   await page.getByTestId('flow-seq').selectOption('GM')
   await page.getByTestId('flow-item-G').getByRole('button').click()
   await expect(page.getByRole('heading', { name: 'G 取得' })).toBeVisible()

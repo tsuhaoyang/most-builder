@@ -104,7 +104,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 | PR | 內容 |
 |---|---|
 | V1 | 建模政策新欄位（身體中心、彎腰、伸高門檻）與 MOST 字典頁入口；距離改用身體中心 |
-| V2 | 候選物件（資料、比對同義詞、核准時升格）；解析結果寫入物件文字 |
+| V2 ✅ | 候選物件（資料、比對同義詞、核准時升格）；解析結果寫入物件文字（2026-12-11 完成，見下方「V2 完成狀態」） |
 | V3 | 步驟 1 子步驟：解析 → 物件歸區（複選）→ 計算（A、B 填入草稿）→ 審核；步驟 2 移除區域設定 |
 | V4 | 手填改回交錯句型列 |
 | V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力） |
@@ -118,11 +118,32 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - 前端 `DistanceSettingsPanel` 在工時表頁與 MOST 字典頁都有（admin 可發布）。
 - B 的建議計算留到 V3。
 
+**V2 完成狀態**（2026-12-11，V2 候選物件落地，依審查建議，Howard 授權）：
+
+- **資料**（migration `v2_0057`，加法演進，ADR-011）：`work_vocab_items` 加 `status`（`active`｜`candidate`）、`candidate_sku_id`、`candidate_source`（`ai`｜`ai_inferred`｜`rule`｜`manual`｜`import`，升格後保留）、`promoted_at`／`promoted_by`。`wi_rows` 與草稿內容加 `component_vocab_id`。downgrade 遇到候選、升格紀錄或元件時拒絕。
+- **比對**：名稱先正規化（NFKC、合併空白、英文不分大小寫），再比中文名、英文名與同義詞。同義詞存在詞彙的 `attributes.aliases`（上限 50）。名稱相近（包含、或差一字）只提示，不自動合併。
+- **可見範圍**：`/vocab` 預設只列正式詞彙；帶 `sku_id` 才加上該 SKU 的候選。在工時表內新增物件會建成該 SKU 的候選（來源 `manual`）。別的 SKU 的候選不能存進列（422 `VOCAB_CANDIDATE_OTHER_SKU`），也不能歸區。規則解析與 AI 的 `object_text` 對不到既有詞彙時會建候選。
+- **候選物件面板**：步驟 4，analyst 以上；工時表列與草稿列分開計數。
+- **合併**：`POST /vocab/{id}/merge`（analyst）。
+  - 只改該 SKU 草稿版本的列與草稿，已核准／退役版本不動。
+  - 物件歸區跟著改指；目標已有歸區時保留目標的。
+  - 候選的中英文名記成目標的同義詞。
+  - 候選軟刪並記 `merged_into`；畫面拿舊 id 存檔時自動改指到目標。
+  - 被改的工時表重算 `content_hash`，不動 `revision`。
+  - 寫一筆稽核（`entity_type=vocab_item`、`action=merge`）。
+  - 鎖順序先工時表、後詞彙。
+- **核准升格**：核准只升格工時表列上用到的候選；只在草稿裡的候選要先寫入工時表。升格期間若出現同名正式詞彙，改走合併。核准稽核 payload 記 `{promoted, merged}`。
+- **候選維護**：改名與同 SKU 同類候選重名 → 409 `VOCAB_CANDIDATE_NAME_TAKEN`；候選還有列在用不能刪 → 409 `VOCAB_CANDIDATE_IN_USE`。
+- **元件**：存檔、讀回、另存新檔、草稿都帶 `component_vocab_id`。敘述寫成「目標物的元件」，英文 "component of the object"（兩邊都有名稱才組，否則用有值的那個）。元件不歸區，沿用目標物的區域。`component_vocab_id` 只在有值時進 `content_hash`（沒有元件的既有工時表 hash 不變）。
+- **CM 的「哪裡」**：拿掉，只留從哪裡／到哪裡（Howard 2026-12-11）。這回應 V4 完成狀態中「CM 的哪裡另存或併入 `to`，在 V2 決定」：不另存也不併入。編輯器的「元件（僅預覽）」標示已拿掉；選單上候選標「（候選）」。
+- **過渡**：候選的英文名在 V5 前可為空，顯示與英文敘述退回中文名（D4 的中英皆可用在 V5 補齊）。
+- **尚未落地**：AI 的 `from_text`／`to_text`／`component_text` 與 `*_inferred` 目前不會進來（provenance 的 `motion_labels` allow-list 只有 `object_text`），等 V6 接 poc006 時一起做。
+
 **V4 完成狀態**（2026-12-11，ADR-040 V4，依審查建議，Howard 授權）：
 - 步驟 1 手填改為交錯句型列。GM：使用手｜從哪裡｜A1｜B1｜G｜目標物｜元件｜A2｜B2｜P｜到哪裡｜A3。CM：…｜M｜到哪裡｜X｜I｜哪裡｜A3。每列下有摘要列：動作類型、使用手、基礎 TMU、頻率、有效 TMU、CT、SIMO、納入總時間、MI 語句。版面同舊「MOST 工作台」。
 - 格位內容仍由既有格位視窗編輯，保留 DSX A3 建議。
 - **已知缺口**：「元件」與 CM 的「哪裡」只進 MI 預覽語句，不存進草稿或工時表（資料只有 object／from／to／tool 四個詞彙欄）。畫面已標「（僅預覽）」。
-- 後續：V2 以加法演進補 `component`（對應 ai_service 新 bundle 的 component 欄，ADR-011）；CM 的「哪裡」另存或併入 `to`，在 V2 決定。
+- 後續（V2 已處理，見上方「V2 完成狀態」）：V2 以加法演進補 `component`（對應 ai_service 新 bundle 的 component 欄，ADR-011）；CM 的「哪裡」另存或併入 `to`，在 V2 決定。
 
 ## 5. Howard 確認（2026-12-10，全部同意）
 

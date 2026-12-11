@@ -381,3 +381,29 @@ test('在步驟 3（Level）按儲存後，「未存檔」標示會清掉，步�
   await page.getByTestId('ws-step-4').click()
   await expect(page.getByTestId('step4-approve')).toBeEnabled()
 })
+
+test('步驟 4 列出候選物件，合併到相近的正式詞彙（ADR-040 D2）；合併不算未存檔修改', async ({ page }) => {
+  const fake = new FakeDistance()
+  fake.rows.forEach((r) => { r.distance_status = 'manual' })
+  await install(page, fake)
+  let cands = [{ id: 'c-1', kind: 'object', name_zh: '螺絲M3', name_en: null, candidate_source: 'ai_inferred', row_count: 2, draft_row_count: 1,
+    similar: [{ id: VOCAB, name_zh: '螺絲', name_en: null }] }]
+  const merges: unknown[] = []
+  await page.route(`**/api/v2/worksheets/${WS}/candidate-vocab`, (route) => route.fulfill({ json: cands }))
+  await page.route('**/api/v2/vocab/c-1/merge', (route) => {
+    merges.push(JSON.parse(route.request().postData() ?? '{}'))
+    cands = []
+    return route.fulfill({ json: { id: VOCAB, kind: 'object', name_zh: '螺絲', name_en: null, external_code: null,
+      source_system: 'local', is_active: true, status: 'active', candidate_source: null } })
+  })
+  await enterWorkspace(page)
+  await page.getByTestId('ws-step-4').click()
+  const panel = page.getByTestId('candidate-vocab')
+  await expect(panel.getByTestId('candidate-c-1')).toContainText('螺絲M3')
+  await expect(panel.getByTestId('candidate-c-1')).toContainText('AI 推定')
+  await expect(panel.getByTestId('candidate-c-1')).toContainText('目標物')
+  await panel.getByTestId(`candidate-merge-c-1-${VOCAB}`).click()
+  await expect(panel.getByTestId('candidate-vocab-empty')).toBeVisible()
+  expect(merges).toEqual([{ into_vocab_id: VOCAB }])
+  await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
+})

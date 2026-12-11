@@ -17,6 +17,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, StringConstraints
 
 VocabKind = Literal["object", "component", "tool", "from", "to", "hand"]
+CandidateSource = Literal["ai", "ai_inferred", "rule", "manual", "import"]
 
 
 def _blank_to_none(v: str | None) -> str | None:
@@ -24,8 +25,9 @@ def _blank_to_none(v: str | None) -> str | None:
 
 
 Stripped = Annotated[str, StringConstraints(strip_whitespace=True)]
-NameZh = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-NameEn = Annotated[Stripped | None, AfterValidator(_blank_to_none)]
+NameZh = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+NameEn = Annotated[Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None,
+                   AfterValidator(_blank_to_none)]
 
 
 class VocabItemIn(BaseModel):
@@ -35,6 +37,8 @@ class VocabItemIn(BaseModel):
     external_code: Stripped | None = None
     source_system: str = "local"
     site_id: uuid.UUID | None = None
+    # ADR-040 D2：從工時表裡新增的物件先建成這個 SKU 的候選，核准時才進主數據
+    candidate_sku_id: uuid.UUID | None = None
 
 
 class VocabPatchIn(BaseModel):
@@ -52,3 +56,28 @@ class VocabItemOut(BaseModel):
     external_code: str | None
     source_system: str
     is_active: bool
+    status: Literal["active", "candidate"] = "active"  # ADR-040 D2
+    candidate_source: CandidateSource | None = None  # ai｜ai_inferred｜rule｜manual｜import；升格後保留
+
+
+class CandidateSimilar(BaseModel):
+    id: uuid.UUID
+    name_zh: str
+    name_en: str | None
+
+
+class CandidateVocabOut(BaseModel):
+    """工時表用到的候選物件（ADR-040 D2）。`similar`：名稱相近的正式詞彙，提示 IE 合併。"""
+
+    id: uuid.UUID
+    kind: str
+    name_zh: str
+    name_en: str | None
+    candidate_source: CandidateSource | None
+    row_count: int        # 工時表列（核准時升格）
+    draft_row_count: int  # 未寫入的編輯區草稿（寫入工時表後才算）
+    similar: list[CandidateSimilar]
+
+
+class CandidateMergeIn(BaseModel):
+    into_vocab_id: uuid.UUID

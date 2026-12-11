@@ -5,7 +5,7 @@
 // 核准只在該線別最新版上（守則 §1；後端同樣擋，BL-ENG-25）；退役不限。
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../shared/api/client'
-import { useMe, canPublish, isAdmin } from '../../shared/auth/useMe'
+import { useMe, canPublish, canEdit, isAdmin } from '../../shared/auth/useMe'
 import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { useWiStore } from '../wi-workbench/store'
@@ -15,6 +15,7 @@ import { useDrafts } from '../wi-workbench/drafts/api'
 import { useApproveWorksheet, useRetireWorksheet, useWorksheetVersions, isLatestOfLine } from './api'
 import { ExportActions } from './ExportActions'
 import { AuditTimeline } from './AuditTimeline'
+import { CandidateVocabPanel } from './CandidateVocabPanel'
 
 const LEVEL_CODES = new Set(['LEVEL_VALIDATION_FAILED', 'LEVEL_VALIDATION_REQUIRED', 'LEVEL_POLICY_MISMATCH'])
 
@@ -139,6 +140,12 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
           <p className="text-sm text-red-600">{t('cases.detail.retireFailed', { message: resolveErrorMessage(retire.error, i18n) })}</p>
         )}
       </section>
+
+      {canEdit(me) && (
+        <section className="bg-white rounded-xl border p-4">
+          <CandidateVocabPanel worksheetId={worksheetId} editable={status === 'draft'} />
+        </section>
+      )}
 
       <section className="bg-white rounded-xl border p-4">
         <ExportActions key={worksheetId} worksheetId={worksheetId} />

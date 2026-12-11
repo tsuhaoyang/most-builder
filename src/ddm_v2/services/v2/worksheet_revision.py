@@ -91,6 +91,8 @@ def content_hash_from_read(payload: dict[str, Any]) -> str:
                 "from_vocab_id": r.get("from_vocab_id"),
                 "to_vocab_id": r.get("to_vocab_id"),
                 "tool_vocab_id": r.get("tool_vocab_id"),
+                # ADR-040 V2：只在有值時進雜湊，既有工時表（沒有元件）的內容雜湊不變
+                **({"component_vocab_id": r["component_vocab_id"]} if r.get("component_vocab_id") else {}),
                 "frequency": r.get("frequency"),
                 "simo_group_id": r.get("simo_group_id"),
                 "wi_group": r.get("wi_group"),

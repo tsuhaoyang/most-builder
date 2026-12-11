@@ -79,6 +79,12 @@ class ErrorCode(str, Enum):
     # --- 版本流轉（守則 §1；BL-ENG-25）---
     WORKSHEET_NOT_LATEST = "WORKSHEET_NOT_LATEST"  # 409：只能核准同 SKU＋同線別的最新版
 
+    # --- 候選物件（ADR-040 D2，V2）---
+    VOCAB_CANDIDATE_OTHER_SKU = "VOCAB_CANDIDATE_OTHER_SKU"  # 422：列指到別的 SKU 的候選物件
+    VOCAB_MERGE_INVALID = "VOCAB_MERGE_INVALID"              # 422：合併來源不是候選、目標不是同類正式詞彙
+    VOCAB_CANDIDATE_NAME_TAKEN = "VOCAB_CANDIDATE_NAME_TAKEN"  # 409：同 SKU 同類已有同名候選
+    VOCAB_CANDIDATE_IN_USE = "VOCAB_CANDIDATE_IN_USE"          # 409：候選還有列在用，不能刪（請改用合併）
+
     # --- 編輯區草稿（ADR-038 D3，W3）---
     DRAFT_INCOMPLETE = "DRAFT_INCOMPLETE"  # 409：解析出的草稿不完整且沒有人補過，不能確認或寫入
     DRAFT_STALE = "DRAFT_STALE"            # 409：草稿過期（規則版本改了／Excel 列變了），已退回待確認

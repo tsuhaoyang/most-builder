@@ -78,6 +78,11 @@ const errorsZh: ErrorCatalog = {
   // ── 距離完成檢查（ADR-038 D6）──────────────────────────────────────────
   WORKSHEET_NOT_LATEST: '這不是該線別的最新版，只能核准最新版（目前最新是 {{latest_version_no}}）',
   DISTANCE_STATUS_MISSING: '有列尚未標示距離狀態，無法核准',
+  // ── 候選物件（ADR-040 D2）────────────────────────────────────────────
+  VOCAB_CANDIDATE_OTHER_SKU: '有列用到別的 SKU 的候選物件，請重新選擇物件',
+  VOCAB_MERGE_INVALID: '只能把候選物件合併到同一類的正式詞彙',
+  VOCAB_CANDIDATE_NAME_TAKEN: '這個 SKU 已有同名的候選物件',
+  VOCAB_CANDIDATE_IN_USE: '這個候選物件還有列在用，不能刪除；請改用合併',
   // ── 編輯區草稿（ADR-038 D3）────────────────────────────────────────────
   DRAFT_INCOMPLETE: '有草稿解析不完整，請先補齊再確認',
   DRAFT_STALE: '有草稿已過期，已退回待確認，請檢查後重新確認',

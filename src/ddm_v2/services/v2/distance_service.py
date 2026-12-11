@@ -346,7 +346,8 @@ async def save_payload_from_db(session: AsyncSession, worksheet_id: uuid.UUID) -
         out.append(WiRowSaveIn(
             id=wr.id, seq_no=wr.seq_no, sub_activity=wr.sub_activity, key_parts=wr.key_parts, hand=wr.hand,
             object_vocab_id=wr.object_vocab_id, from_vocab_id=wr.from_vocab_id, to_vocab_id=wr.to_vocab_id,
-            tool_vocab_id=wr.tool_vocab_id, frequency=float(wr.frequency), simo_group_id=wr.simo_group_id,
+            tool_vocab_id=wr.tool_vocab_id, component_vocab_id=wr.component_vocab_id,
+            frequency=float(wr.frequency), simo_group_id=wr.simo_group_id,
             narrative=cyc.narrative_zh, wi_group=wr.wi_group, distance_status=wr.distance_status,
             cycle=CycleIn.model_validate(cyc.slot_inputs), level=level,
         ))

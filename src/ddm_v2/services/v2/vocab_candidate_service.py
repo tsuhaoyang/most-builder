@@ -1,0 +1,386 @@
+"""候選物件（ADR-040 D2，V2）。
+
+解析或手填出現的物件文字（目標物、從哪裡、到哪裡、元件、工具）：
+
+1. 先對**正式主數據**（`status='active'`）比對同一類、名稱或同義詞相同者（正規化後比：去頭尾空白、
+   全形轉半形、英文不分大小寫、內部空白合併），對得到就用它。同義詞存在 `attributes.aliases`（字串陣列）；
+   IE 把候選合併到正式詞彙時，候選的名稱會記成該詞彙的同義詞，下次直接對上。
+2. 再找這個 SKU 已有的候選（同一類、同名），有就共用。
+3. 都沒有才建一筆候選：只屬於這個 SKU，`candidate_source` 記怎麼來的（AI 明寫／AI 推定／規則解析／手填／匯入）。
+
+核准工時表時（`promote_for_worksheet`），把這一版用到的候選升格成正式主數據：
+- 升格前再比一次：其間有人建了同名正式詞彙 → 改指到正式詞彙（同 SKU 其他還指著這個候選的列也一起改），候選刪除；
+- 否則候選直接轉正式（`status='active'`，清掉 SKU 範圍，保留 `candidate_source` 並記升格時間與人）。
+
+英文名稱的補齊（翻譯）在 V5；這裡只處理中文名，`name_en` 保留呼叫端給的值。
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ddm_v2.models.v2.vocab import WorkVocabItem
+from ddm_v2.models.v2.wi_draft import WiDraftRow
+from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
+from ddm_v2.schemas.v2.worksheet import WiRowSaveIn
+
+KINDS = ("object", "component", "tool", "from", "to")
+SOURCES = ("ai", "ai_inferred", "rule", "manual", "import")
+MAX_NAME = 200
+
+# 列上的詞彙欄 → 詞彙類別
+ROW_FIELDS: dict[str, str] = {
+    "object_vocab_id": "object",
+    "from_vocab_id": "from",
+    "to_vocab_id": "to",
+    "tool_vocab_id": "tool",
+    "component_vocab_id": "component",
+}
+
+_SPACES = re.compile(r"\s+")
+
+
+def normalize(text: str) -> str:
+    """比對用的正規化：NFKC（全形→半形）、合併空白、去頭尾、英文小寫。"""
+    s = unicodedata.normalize("NFKC", text or "")
+    return _SPACES.sub(" ", s).strip().lower()
+
+
+def clean_name(text: str) -> str:
+    """要存下來的名稱：NFKC、合併空白、去頭尾，限長。保留大小寫。"""
+    s = unicodedata.normalize("NFKC", text or "")
+    return _SPACES.sub(" ", s).strip()[:MAX_NAME]
+
+
+async def sku_of_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> uuid.UUID | None:
+    return (await session.execute(
+        select(ProcessVersion.sku_id).join(MostWorksheet, MostWorksheet.process_version_id == ProcessVersion.id)
+        .where(MostWorksheet.id == worksheet_id)
+    )).scalar_one_or_none()
+
+
+async def _active_match(session: AsyncSession, kind: str, key: str) -> WorkVocabItem | None:
+    """同類正式詞彙中，中文或英文名正規化後相同者（取最早建立的）。同類詞彙量小，直接在 Python 端比。"""
+    for r in (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.kind == kind, WorkVocabItem.status == "active",
+                                    WorkVocabItem.deleted_at.is_(None), WorkVocabItem.is_active.is_(True))
+        .order_by(WorkVocabItem.created_at, WorkVocabItem.id)
+    )).scalars():
+        if key in names_of(r):
+            return r
+    return None
+
+
+def names_of(v: WorkVocabItem) -> set[str]:
+    """詞彙的所有比對名稱（中文、英文、同義詞），正規化後。"""
+    out = {normalize(v.name_zh)}
+    if v.name_en:
+        out.add(normalize(v.name_en))
+    aliases = (v.attributes or {}).get("aliases") or []
+    if isinstance(aliases, list):
+        out |= {normalize(a) for a in aliases if isinstance(a, str) and a.strip()}
+    out.discard("")
+    return out
+
+
+def _edit_distance_le1(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = j = diff = 0
+    while i < len(a) and j < len(b):
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+            continue
+        diff += 1
+        if diff > 1:
+            return False
+        if len(a) == len(b):
+            i += 1
+        j += 1
+    return diff + (len(b) - j) + (len(a) - i) <= 1
+
+
+def is_similar(a: str, b: str) -> bool:
+    """名稱相近（提示合併用，不自動合併）：一方包含另一方（短的至少 2 字），或只差一個字（長的至少 3 字）。"""
+    if not a or not b or a == b:
+        return False
+    if min(len(a), len(b)) >= 2 and (a in b or b in a):
+        return True
+    return min(len(a), len(b)) >= 2 and max(len(a), len(b)) >= 3 and _edit_distance_le1(a, b)
+
+
+async def similar_active(session: AsyncSession, cand: WorkVocabItem, limit: int = 3) -> list[WorkVocabItem]:
+    key = normalize(cand.name_zh)
+    out: list[WorkVocabItem] = []
+    for r in (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.kind == cand.kind, WorkVocabItem.status == "active",
+                                    WorkVocabItem.deleted_at.is_(None), WorkVocabItem.is_active.is_(True))
+        .order_by(WorkVocabItem.name_zh)
+    )).scalars():
+        if any(is_similar(key, n) for n in names_of(r)):
+            out.append(r)
+            if len(out) >= limit:
+                break
+    return out
+
+
+async def list_for_worksheet(
+    session: AsyncSession, worksheet_id: uuid.UUID,
+) -> list[tuple[WorkVocabItem, int, int]]:
+    """這份工時表用到的候選物件：(候選, 工時表列數, 未寫入草稿列數)。
+
+    核准只升格**工時表列**用到的候選；只在草稿裡的候選要等寫入工時表後才會升格，畫面分開顯示。
+    """
+    counts: dict[uuid.UUID, int] = {}
+    dcounts: dict[uuid.UUID, int] = {}
+    for r in (await session.execute(select(WiRow).where(WiRow.worksheet_id == worksheet_id))).scalars():
+        for f in ROW_FIELDS:
+            v = getattr(r, f)
+            if v is not None:
+                counts[v] = counts.get(v, 0) + 1
+    for d in (await session.execute(
+        select(WiDraftRow).where(WiDraftRow.worksheet_id == worksheet_id, WiDraftRow.status != "committed")
+    )).scalars():
+        for f in ROW_FIELDS:
+            raw = (d.content or {}).get(f)
+            try:
+                v = uuid.UUID(str(raw)) if raw else None
+            except ValueError:
+                v = None
+            if v is not None:
+                dcounts[v] = dcounts.get(v, 0) + 1
+    ids = set(counts) | set(dcounts)
+    if not ids:
+        return []
+    cands = (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.id.in_(ids), WorkVocabItem.status == "candidate",
+                                    WorkVocabItem.deleted_at.is_(None))
+        .order_by(WorkVocabItem.kind, WorkVocabItem.name_zh)
+    )).scalars().all()
+    return [(c, counts.get(c.id, 0), dcounts.get(c.id, 0)) for c in cands]
+
+
+async def draft_worksheet_ids(session: AsyncSession, sku_id: uuid.UUID | None) -> list[uuid.UUID]:
+    """這個 SKU 還在草稿狀態的工時表（依 id 排序，鎖的順序固定）。"""
+    if sku_id is None:
+        return []
+    return list((await session.execute(
+        select(MostWorksheet.id).join(ProcessVersion, ProcessVersion.id == MostWorksheet.process_version_id)
+        .where(ProcessVersion.sku_id == sku_id, ProcessVersion.status == "draft").order_by(MostWorksheet.id)
+    )).scalars().all())
+
+
+async def lock_draft_worksheets(session: AsyncSession, sku_id: uuid.UUID | None) -> list[uuid.UUID]:
+    """合併前先鎖這個 SKU 的草稿工時表（與核准、存檔同一把鎖、同一順序：先工時表、後詞彙）。"""
+    ids = await draft_worksheet_ids(session, sku_id)
+    if ids:
+        await session.execute(
+            select(MostWorksheet.id).where(MostWorksheet.id.in_(ids)).order_by(MostWorksheet.id).with_for_update()
+        )
+    return ids
+
+
+MAX_ALIASES = 50
+
+
+async def merge_into(session: AsyncSession, cand: WorkVocabItem, target: WorkVocabItem) -> dict[str, int]:
+    """候選併入正式詞彙。回傳 {rows, worksheets}（改指的列數與工時表數）。
+
+    - 只改這個 SKU **草稿**工時表的列與草稿；已核准／退役的版本不動（它們不會指到候選：核准時已升格）。
+    - 物件歸區（`sku_object_zones`）跟著改指：目標在這個 SKU 還沒歸區 → 候選的歸區轉給目標；
+      目標已有歸區 → 保留目標的，刪掉候選的。
+    - 候選的中文（與英文）名稱記成正式詞彙的同義詞（`attributes.aliases`，上限 50）。
+    - 被改的草稿工時表重算 content_hash（內容雜湊含詞彙 id）；revision 不動，畫面拿舊 id 存檔由 `remap_row_vocab` 兜底。
+    """
+    from ddm_v2.models.v2.zone import SkuObjectZone
+    from ddm_v2.services.v2.worksheet_revision import content_hash_from_read, set_content_hash
+
+    ws_ids = await draft_worksheet_ids(session, cand.candidate_sku_id)
+    touched: set[uuid.UUID] = set()
+    n_rows = 0
+    for field in ROW_FIELDS:
+        col = getattr(WiRow, field)
+        res = await session.execute(
+            update(WiRow).where(col == cand.id, WiRow.worksheet_id.in_(ws_ids)).values({field: target.id})
+            .returning(WiRow.worksheet_id)
+        )
+        hit = res.scalars().all()
+        n_rows += len(hit)
+        touched |= set(hit)
+    await _repoint_drafts(session, ws_ids, cand.id, target.id)
+    if cand.candidate_sku_id is not None:
+        oz = await session.get(SkuObjectZone, (cand.candidate_sku_id, cand.id))
+        if oz is not None:
+            mine = await session.get(SkuObjectZone, (cand.candidate_sku_id, target.id))
+            if mine is None:
+                session.add(SkuObjectZone(sku_id=oz.sku_id, vocab_item_id=target.id, zone_id=oz.zone_id,
+                                          object_x=oz.object_x, object_y=oz.object_y, object_z=oz.object_z,
+                                          assigned_by=oz.assigned_by))
+            await session.delete(oz)
+    names = names_of(target)
+    new_aliases = [n for n in (clean_name(cand.name_zh), clean_name(cand.name_en or "")) if n]
+    attrs = dict(target.attributes or {})
+    aliases = [a for a in (attrs.get("aliases") or []) if isinstance(a, str)]
+    for n in new_aliases:
+        if normalize(n) not in names and len(aliases) < MAX_ALIASES:
+            aliases.append(n)
+            names.add(normalize(n))
+    if aliases != list(attrs.get("aliases") or []):
+        attrs["aliases"] = aliases
+        target.attributes = attrs
+    # 軟刪並記下併到哪裡：畫面還拿著舊 id 存檔時，`remap_row_vocab` 會改指過去（合併不動工時表 revision）
+    cand.deleted_at = datetime.now(timezone.utc)
+    cand.is_active = False
+    cand.attributes = {**(cand.attributes or {}), "merged_into": str(target.id)}
+    await session.flush()
+    for wid in sorted(touched):
+        from ddm_v2.services.v2.worksheet_service import read_worksheet
+
+        await set_content_hash(session, worksheet_id=wid,
+                               content_hash=content_hash_from_read(await read_worksheet(session, wid)))
+    return {"rows": n_rows, "worksheets": len(touched)}
+
+
+async def remap_row_vocab(session: AsyncSession, ws: MostWorksheet, rows: list[WiRowSaveIn]) -> None:
+    """存檔前：已合併的候選改指正式詞彙；指到別的 SKU 的候選 → 422。就地修改 `rows`（WiRowSaveIn）。"""
+    ids = {getattr(r, f) for r in rows for f in ROW_FIELDS if getattr(r, f, None) is not None}
+    if not ids:
+        return
+    items = {v.id: v for v in (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.id.in_(ids), WorkVocabItem.status == "candidate")
+    )).scalars()}
+    if not items:
+        return
+    sku_id = (await session.execute(
+        select(ProcessVersion.sku_id).where(ProcessVersion.id == ws.process_version_id)
+    )).scalar_one()
+    for r in rows:
+        for f in ROW_FIELDS:
+            v = items.get(getattr(r, f, None))
+            if v is None:
+                continue
+            if v.candidate_sku_id != sku_id:
+                from ddm_v2.errors.registry import ErrorCode
+                from ddm_v2.exceptions import ValidationError
+
+                raise ValidationError(
+                    "這個候選物件屬於別的 SKU",
+                    detail={"code": ErrorCode.VOCAB_CANDIDATE_OTHER_SKU, "field": f, "vocab_id": str(v.id)},
+                )
+            into = (v.attributes or {}).get("merged_into") if v.deleted_at is not None else None
+            if into:
+                setattr(r, f, uuid.UUID(into))
+
+
+async def resolve(
+    session: AsyncSession, *, sku_id: uuid.UUID, kind: str, text: str, source: str, name_en: str | None = None,
+) -> WorkVocabItem | None:
+    """文字 → 詞彙（正式或候選）。空字串回 None。"""
+    if kind not in KINDS:
+        raise ValueError(f"kind {kind!r} cannot hold candidates")
+    if source not in SOURCES:
+        raise ValueError(f"source {source!r}")
+    name = clean_name(text)
+    if not name:
+        return None
+    key = normalize(name)
+    hit = await _active_match(session, kind, key)
+    if hit is not None:
+        return hit
+    for c in (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.kind == kind, WorkVocabItem.status == "candidate",
+                                    WorkVocabItem.candidate_sku_id == sku_id, WorkVocabItem.deleted_at.is_(None))
+    )).scalars():
+        if normalize(c.name_zh) == key:
+            # AI 推定的候選之後在句子裡被明寫：來源升級成明寫（推定只在完全沒有明寫來源時保留）
+            if c.candidate_source == "ai_inferred" and source != "ai_inferred":
+                c.candidate_source = source
+            return c
+    item = WorkVocabItem(id=uuid.uuid4(), kind=kind, name_zh=name, name_en=name_en, status="candidate",
+                         candidate_sku_id=sku_id, candidate_source=source, source_system="local")
+    # 同名候選的唯一索引擋併發：另一個交易先建了就改拿它
+    try:
+        async with session.begin_nested():
+            session.add(item)
+            await session.flush()
+    except IntegrityError:  # 唯一索引：另一個交易先建了同名候選，重查即可
+        again = (await session.execute(
+            select(WorkVocabItem).where(WorkVocabItem.kind == kind, WorkVocabItem.status == "candidate",
+                                        WorkVocabItem.candidate_sku_id == sku_id, WorkVocabItem.deleted_at.is_(None),
+                                        func.lower(WorkVocabItem.name_zh) == name.lower())
+        )).scalar_one_or_none()
+        if again is None:
+            raise
+        return again
+    return item
+
+
+async def promote_for_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, *, actor: str) -> dict[str, int]:
+    """核准時：這份工時表列上用到的候選升格成正式主數據（同名正式詞彙已存在時改指過去）。回傳統計。
+
+    呼叫端已鎖住工時表（先工時表、後詞彙）。列上若指到別的 SKU 的候選或已刪的候選 → 422（不該發生：存檔已擋）。
+    """
+    rows = (await session.execute(select(WiRow).where(WiRow.worksheet_id == worksheet_id))).scalars().all()
+    ids = {getattr(r, f) for r in rows for f in ROW_FIELDS if getattr(r, f) is not None}
+    if not ids:
+        return {"promoted": 0, "merged": 0}
+    ws = await session.get(MostWorksheet, worksheet_id)
+    sku_id = await sku_of_worksheet(session, worksheet_id)
+    cands = (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.id.in_(ids), WorkVocabItem.status == "candidate")
+        .order_by(WorkVocabItem.id).with_for_update()
+    )).scalars().all()
+    for c in cands:
+        if c.candidate_sku_id != sku_id or c.deleted_at is not None:
+            from ddm_v2.errors.registry import ErrorCode
+            from ddm_v2.exceptions import ValidationError
+
+            raise ValidationError(
+                "工時表列上有別的 SKU 的候選物件或已刪除的候選，請重新選擇物件後存檔",
+                detail={"code": ErrorCode.VOCAB_CANDIDATE_OTHER_SKU, "vocab_id": str(c.id),
+                        "worksheet_id": str(ws.id) if ws else None},
+            )
+    now = datetime.now(timezone.utc)
+    promoted = merged = 0
+    for c in cands:
+        hit = await _active_match(session, c.kind, normalize(c.name_zh))
+        if hit is not None:
+            # 其間有人建了同名（或同義詞相同）的正式詞彙：改指過去
+            await merge_into(session, c, hit)
+            merged += 1
+        else:
+            c.status = "active"
+            c.candidate_sku_id = None
+            c.promoted_at = now
+            c.promoted_by = actor
+            promoted += 1
+    await session.flush()
+    return {"promoted": promoted, "merged": merged}
+
+
+async def _repoint_drafts(session: AsyncSession, ws_ids: list[uuid.UUID], old: uuid.UUID, new: uuid.UUID) -> None:
+    if not ws_ids:
+        return
+    s_old = str(old)
+    for d in (await session.execute(
+        select(WiDraftRow).where(WiDraftRow.worksheet_id.in_(ws_ids), WiDraftRow.status != "committed")
+    )).scalars():
+        content = dict(d.content or {})
+        changed = False
+        for field in ROW_FIELDS:
+            if content.get(field) == s_old:
+                content[field] = str(new)
+                changed = True
+        if changed:
+            d.content = content

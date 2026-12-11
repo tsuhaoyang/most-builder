@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useRuleSetOptions, useVocab, useCalculate, useSaveWorksheet, type DefaultRuleSetInfo } from './api'
+import { useRuleSetOptions, useVocab, useCalculate, useSaveWorksheet, useCreateCandidateVocab, type DefaultRuleSetInfo } from './api'
 import { useWiStore, type Row } from './store'
 import { useMe, canEdit, isAdmin } from '../../shared/auth/useMe'
 import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
@@ -9,7 +9,6 @@ import { useActiveRuleSet } from '../../shared/api/useActiveRuleSet'
 import { RuleSetUnavailable } from '../../shared/ui/RuleSetUnavailable'
 import { apiPost } from '../../shared/api/client'
 import { Hint } from '../../shared/ui/Hint'
-import { useCreateVocab, type VocabIn } from '../master-data/api'
 import {
   defaultCycle, buildPayload, aBandOpts, payloadToState, shortNarr,
   type CycleState, type ASlot, type ABand,
@@ -113,7 +112,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const { data: vocab = [] } = useVocab()
   const rowNarr = useRowNarr()   // 顯示時重算，不入 state（切語言後舊列才會跟著變）
   const calc = useCalculate()
-  const createVocab = useCreateVocab()
+  const createVocab = useCreateCandidateVocab()
   const activeWs = useWorkspace(s => s.activeWs)
   const save = useSaveWorksheet(activeWs)
   const qc = useQueryClient()
@@ -482,7 +481,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
       ...loaded,
       handCode: c.hand ?? 'RH',
       freq: c.frequency ?? 1,
-      nv: { ...loaded.nv, obj: c.object_vocab_id ?? '', from: c.from_vocab_id ?? '', to: c.to_vocab_id ?? '' },
+      nv: { ...loaded.nv, obj: c.object_vocab_id ?? '', from: c.from_vocab_id ?? '', to: c.to_vocab_id ?? '',
+        component: c.component_vocab_id ?? '' },
     }
     setCur(next)
     setEditRoundTrip(opts ? buildPayload(next, opts.code) : undefined)
@@ -609,7 +609,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           slots={currentSlots.map(sl => ({ key: sl.key, isFilled: sl.isFilled, abbrev: sl.abbrev }))}
           onOpenSlot={k => setActiveSlot(k)}
           onClearSlot={clearSlot}
-          onCreateVocab={editable ? (kind, name, assign) => createVocab.mutate({ kind, name_zh: name } as VocabIn,
+          onCreateVocab={editable ? (kind, name, assign) => createVocab.mutate({ kind, name_zh: name },
             { onSuccess: v => assign(v.id) }) : undefined}
           showHandInMi={showHandInMi}
           onShowHandInMiChange={setShowHandInMi}

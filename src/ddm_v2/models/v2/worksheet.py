@@ -118,6 +118,8 @@ class WiRow(Base, TimestampMixin):
     from_vocab_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("work_vocab_items.id", ondelete="RESTRICT"))
     to_vocab_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("work_vocab_items.id", ondelete="RESTRICT"))
     tool_vocab_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("work_vocab_items.id", ondelete="RESTRICT"))
+    # ADR-040 V2（v2_0057）：元件＝目標物身上被操作的部位
+    component_vocab_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("work_vocab_items.id", ondelete="RESTRICT"))
     frequency: Mapped[float] = mapped_column(Numeric(10, 3), nullable=False, server_default=text("1"))
     simo_group_id: Mapped[str | None] = mapped_column(Text)
     wi_group: Mapped[str | None] = mapped_column(Text)  # 作業名稱（ADR-035 D10；同名＝同作業候選成員）

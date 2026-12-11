@@ -1,6 +1,8 @@
-import { useQuery, useMutation } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiGet, apiPost, apiPut } from '../../shared/api/client'
 import type { ABand } from './cycle'
+import { useWorkspace } from '../../shared/workspace'
+import { useWorksheetVersions } from '../cases/api'
 import type { NlDraftResponse, ReviewBatchIn, ReviewBatchOut } from './aiTypes'
 
 export type { NlDraftResponse, ReviewBatchIn, ReviewBatchOut }
@@ -16,7 +18,8 @@ export interface RuleSetOptions {
   b: RuleOption[]; g: GOption[]; p_bases: RuleOption[]; p_addons: PAddon[]
   m_verbs: MVerb[]; x: XOption[]; i: RuleOption[]
 }
-export interface Vocab { id: string; kind: string; name_zh: string }
+/** status＝candidate：只屬於這個 SKU 的候選物件，核准時才升格成主數據（ADR-040 D2） */
+export interface Vocab { id: string; kind: string; name_zh: string; status?: 'active' | 'candidate' }
 export interface Template { id: string; name_zh: string; seq_kind: string; cycle_template: unknown; status: string }
 export interface CalcResult { seq: string; total_tmu: number; total_seconds: number; tech_line: string }
 
@@ -29,8 +32,28 @@ export const useRuleSetOptions = (code: string | undefined) =>
     enabled: !!code,
   })
 
-export const useVocab = () =>
-  useQuery({ queryKey: ['vocab'], queryFn: () => apiGet<Vocab[]>('/api/v2/vocab') })
+/** 詞彙（ADR-040 D2）：帶工時表所屬的 SKU，一併取回這個 SKU 的候選物件。SKU 還不知道時只取正式主數據。 */
+export const useVocab = () => {
+  const activeWs = useWorkspace(s => s.activeWs)
+  const { data: v } = useWorksheetVersions(activeWs)
+  const skuId = v?.sku_id ?? ''
+  return useQuery({
+    queryKey: ['vocab', skuId],
+    queryFn: () => apiGet<Vocab[]>(skuId ? `/api/v2/vocab?sku_id=${encodeURIComponent(skuId)}` : '/api/v2/vocab'),
+  })
+}
+
+/** 在工時表裡新增物件：建成這個 SKU 的候選（同名正式詞彙或候選已存在就回它）。 */
+export const useCreateCandidateVocab = () => {
+  const qc = useQueryClient()
+  const activeWs = useWorkspace(s => s.activeWs)
+  const { data: v } = useWorksheetVersions(activeWs)
+  return useMutation({
+    mutationFn: (body: { kind: string; name_zh: string }) =>
+      apiPost<Vocab>('/api/v2/vocab', v?.sku_id ? { ...body, candidate_sku_id: v.sku_id } : body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['vocab'] }),
+  })
+}
 
 export const useTemplates = () =>
   useQuery({ queryKey: ['templates'], queryFn: () => apiGet<Template[]>('/api/v2/motion-templates') })
@@ -61,6 +84,7 @@ export interface WsReadRow {
   from_vocab_id: string | null
   to_vocab_id: string | null
   tool_vocab_id: string | null
+  component_vocab_id?: string | null
   frequency: number
   simo_group_id: string | null
   wi_group: string | null

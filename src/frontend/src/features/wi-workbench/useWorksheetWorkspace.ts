@@ -38,6 +38,7 @@ export function useWorksheetWorkspace(worksheetId: string) {
         obj: row.object_vocab_id ?? '',
         from: row.from_vocab_id ?? '',
         to: row.to_vocab_id ?? '',
+        component: row.component_vocab_id ?? '',
       },
       narr: row.cycle?.narrative ?? row.sub_activity ?? '',
       narrEn: row.cycle?.narrative_en ?? null,

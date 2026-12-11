@@ -179,7 +179,10 @@ domains:
       - "src/ddm_v2/schemas/v2/wi_draft.py"
       - "src/frontend/src/features/wi-workbench/**"
       - "src/frontend/src/features/cases/**"
+      - "src/frontend/src/features/cases/CandidateVocabPanel.tsx"
       - "src/frontend/src/features/catalog/**"
+      # ADR-040 V2：候選物件（建立、比對、合併、核准升格）
+      - "src/ddm_v2/services/v2/vocab_candidate_service.py"
       # e2e：單一伺服器 smoke（W6 後工作台／WI Set 測試已刪）
       - "src/frontend/e2e/smoke.spec.ts"
       # e2e：工作區畫面（W4，mock API）
@@ -222,6 +225,9 @@ domains:
       - 解析產生的草稿（單句 AI、整份上傳）的可接受性＝人按確認＋寫入時 `compute_rows_for_save` 以工時表規則版本重算（等價 engine_gate）；解析不完整（`parse_snapshot.complete=false`）且 cycle 未被人改過 → 確認與寫入 409 `DRAFT_INCOMPLETE`。`rule_based` 草稿同規則；W1 的外部 AI 草稿 Fail-Fast 已移除（ADR-038 D3、ADR-037 D3／D5，2026-11-24 W3）
       - 草稿一律追加表尾、不引用既有列，所以 stale 只看兩個條件：`source_rule_set_id` ≠ 工時表 `default_rule_set_id`（`rule_set_changed`）、Excel 列 `input_hash` 變了或被刪（`import_row_changed`）→ 409 `DRAFT_STALE`，整筆寫入作廢、另開交易把草稿退回 pending 並記 `stale_reason`；一般存檔不算過期（ADR-038 D3，2026-11-24 W3）
       - 草稿寫入後 provenance：`ai_service`→`ai_external`；來自 Excel 列→`imported`（帶 `source_import_id`）；其餘→`manual`。外部 AI 與 `nl-draft` 同一套分流（`wi_ai_service.external_for`），單句端點先確認工時表可編輯、編輯區有空位才呼叫 AI（2026-11-24 W3）
+      - 列上的候選物件只能屬於該工時表的 SKU（別 SKU 的候選 422 `VOCAB_CANDIDATE_OTHER_SKU`）；核准只升格工時表列上用到的候選，只在草稿裡的要先寫入工時表；升格期間出現同名正式詞彙改走合併，核准稽核 payload 記 `{promoted, merged}`（ADR-040 D2，V2，2026-12-11，依審查建議，Howard 授權）
+      - 候選合併（`POST /vocab/{id}/merge`）只改該 SKU 草稿版本的列與草稿，已核准／退役版本不動；歸區跟著改指，目標已有歸區時保留目標的；候選軟刪並記 `merged_into`，舊 id 存檔自動改指；被改的工時表重算 `content_hash`、不動 `revision`；鎖順序先工時表、後詞彙（ADR-040 D2，V2，2026-12-11）
+      - 元件欄 `component_vocab_id` 只在有值時進 `content_hash`（沒有元件的既有工時表 hash 不變）；存檔、讀回、另存新檔、草稿都要帶；CM 沒有「哪裡」欄，只有從哪裡／到哪裡（ADR-040 V2，2026-12-11，Howard）
 
   - id: motion-module
     title: 動作範本庫與 WI 大綱（motion_module／template matching）
@@ -416,6 +422,8 @@ domains:
       - "tests/unit/test_distance_suggest.py"
       - "src/frontend/src/features/wi-workbench/distance/**"
       - "src/frontend/e2e/workspace-distance.spec.ts"
+      # ADR-040 V2：候選物件歸區限制與合併改指
+      - "src/ddm_v2/services/v2/vocab_candidate_service.py"
     docs:
       - docs/decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md
       - docs/decisions/ADR-031-spatial-layout-and-distance-acquisition.md
@@ -436,6 +444,7 @@ domains:
       - 距離與 B 建議在審核前由 MOST 依區域座標與建模政策門檻（身體中心、彎腰、伸高）計算，不採用 AI 估計；仍只是建議，人確認才寫入（ADR-040 D1／D3，2026-12-10，ADR-040，Howard 核可）
       - 距離建議 `needs_ie`（a6 > 門檻、m3 > 75 cm 或沒有／多個 ladder 分量）與 `unavailable` 不寫入任何值、不截斷、不歸零；判定用未取整的距離（ADR-031 I5，ADR-038 D5.6 (c)）
       - 距離設定（門檻、人端偏移）在建模政策 `policy_json["distance"]`；新發布的設定只影響之後新建的工時表，既有工時表（含 clone）沿用自己的版本。版本沒有 `distance` 段時用 `DEFAULT_DISTANCE_SETTINGS`（70 cm、`[0,0,140]`），這組常數凍結不得修改，要換值發布新版本。新建工時表的政策版本由 `modeling_policy_defaults` 明確指定，不以 MAX 隱式選版（R2a；2026-11-24 W7b）。V1：`v2_0056` 發布的新預設版 `person_offset_cm` 為 `[0,0,95]`（身體中心）、`body_height_cm` 170／`bend_below_cm` 50／`overhead_above_cm` 150；版本沒有 B 鍵時用凍結的 `DEFAULT_BODY_SETTINGS`（170／50／150）。POST distance-settings 省略的 B 門檻沿用目前版本，彎腰門檻須低於伸高門檻，否則 422（ADR-040 D3，2026-12-10，ADR-040 V1，依審查建議，Howard 授權）
+      - 元件不歸區，沿用目標物的區域；候選物件歸區只接受屬於同一 SKU 的候選，別 SKU 的候選不能歸區；合併時物件歸區跟著改指，目標已有歸區時保留目標的（ADR-040 D2，V2，2026-12-11，依審查建議，Howard 授權）
 
   - id: excel-import
     title: Excel／CSV 匯入
