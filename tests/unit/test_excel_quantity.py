@@ -118,9 +118,32 @@ def test_excel_one_but_sentence_says_otherwise_is_flagged():
 
 
 def test_unrecognised_count_words_are_not_treated_as_no_count():
-    r = _result("鎖附三支螺絲", [("process", "螺絲")])
+    """清單外的量詞（「三排」）比不了：不當成整句重複，交 IE。"""
+    r = _result("鎖附三排螺絲", [("process", "螺絲")])
     ((f, q),) = _apply(r, 3)
-    assert (f, q["rule"]) == (1, "4"), "「三支」extract_counts 認不得：不當成整句重複"
+    assert (f, q["rule"]) == (1, "4")
+
+
+# ═════════ BL-ENG-29：量詞、兩位數中文數字、英文件數 ═════════
+
+@pytest.mark.parametrize(("text", "obj", "n"), [
+    ("鎖附三支螺絲", "螺絲", 3),
+    ("插入十六條DIMM", "DIMM", 16),
+    ("插入 16 條 DIMM", "DIMM", 16),
+    ("放上二十四片墊片", "墊片", 24),
+    ("insert 16 DIMMs into the board", "DIMM", 16),
+])
+def test_rule_1_with_more_count_words(text, obj, n):
+    r = _result(text, [("process", obj)])
+    ((f, q),) = _apply(r, n)
+    assert (f, q["rule"], q["applied"]) == (float(n), "1", True)
+
+
+@pytest.mark.parametrize("text", ["fasten the screws 3 times", "鎖螺絲三次"])
+def test_repeat_words_do_not_bind_an_object_in_both_languages(text):
+    r = _result(text, [("process", "screws" if "screws" in text else "螺絲")])
+    ((f, q),) = _apply(r, 3)
+    assert (f, q["rule"], q["reason"]) == (1, "4", "quantity_target_unclear")
 
 
 def test_excel_quantity_above_the_frequency_cap_is_invalid():
