@@ -1291,14 +1291,14 @@ test('步驟 1 手填用交錯句型列：GM／CM 欄位順序、摘要列、點
     .evaluateAll(els => els.map(e => e.getAttribute('data-testid')!.replace('flow-item-', '')))
   expect(await order()).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'A2', 'B2', 'P', 'to', 'A3'])
   await page.getByTestId('flow-seq').selectOption('CM')
-  expect(await order()).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'M', 'to', 'X', 'I', 'where', 'A3'])
+  expect(await order()).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'M', 'to', 'X', 'I', 'A3'])
   const bar = page.getByTestId('summary-bar')
   for (const label of ['動作類型', '使用手', '基礎 TMU', '頻率', '有效 TMU', 'CT (秒)', 'SIMO', '納入總時間', 'MI 語句']) {
     await expect(bar).toContainText(label)
   }
-  // 元件、哪裡目前不會存檔，畫面上要標明（V2 前）
+  // 元件目前不會存檔，畫面上要標明（V2 前）；CM 沒有「哪裡」欄
   await expect(page.getByTestId('flow-not-saved-component')).toBeVisible()
-  await expect(page.getByTestId('flow-not-saved-where')).toBeVisible()
+  await expect(page.getByTestId('flow-item-where')).toHaveCount(0)
   await expect(page.getByTestId('flow-not-saved-to')).toHaveCount(0)
   await page.getByTestId('flow-seq').selectOption('GM')
   await page.getByTestId('flow-item-G').getByRole('button').click()
