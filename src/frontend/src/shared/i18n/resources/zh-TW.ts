@@ -650,6 +650,8 @@ const zhTW = {
     slot: {
       handLabel: '使用手',
       showHandInMi: '顯示於MI',
+      notSaved: '（僅預覽）',
+      notSavedTip: '目前只用在 MI 預覽語句，還不會存進草稿或工時表',
       clearAria: '清除 {{key}}',
       repeatCount: '動作次數',
       repeatDecreaseAria: '{{label}}減少',

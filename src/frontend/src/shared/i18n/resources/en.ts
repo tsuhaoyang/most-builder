@@ -686,6 +686,8 @@ const en: Widen<typeof zhTW> = {
     slot: {
       handLabel: 'Hand',
       showHandInMi: 'Show in MI',
+      notSaved: ' (preview only)',
+      notSavedTip: 'Only used in the MI preview sentence; not yet saved to the draft or worksheet',
       clearAria: 'Clear {{key}}',
       repeatCount: 'Repetitions',
       repeatDecreaseAria: 'Decrease {{label}}',

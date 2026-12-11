@@ -600,9 +600,9 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
     await page.waitForLoadState('networkidle')
 
     // 建立器面板組一筆尚未存檔的新列：填 from/to（a3 DSX 查詢的前提）
-    await page.getByPlaceholder('—來源—').click()
+    await page.getByTestId('flow-item-from').getByPlaceholder('從哪裡').click()
     await page.getByText('料架').click()
-    await page.getByPlaceholder('—目的地—').click()
+    await page.getByTestId('flow-item-to').getByPlaceholder('到哪裡').click()
     await page.getByText('流水線').click()
 
     // mock DSX 端點（優先於 setupRoutes 的 catch-all：Playwright 後註冊的路由先比對）
@@ -645,9 +645,9 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
     await page.getByRole('button', { name: '編輯工時表' }).click()
     await page.waitForLoadState('networkidle')
 
-    await page.getByPlaceholder('—來源—').click()
+    await page.getByTestId('flow-item-from').getByPlaceholder('從哪裡').click()
     await page.getByText('料架').click()
-    await page.getByPlaceholder('—目的地—').click()
+    await page.getByTestId('flow-item-to').getByPlaceholder('到哪裡').click()
     await page.getByText('流水線').click()
 
     await page.route('**/api/v2/dsx/a3-distance', route => route.fulfill({
@@ -1278,4 +1278,29 @@ test('MOST 字典頁有距離與身體動作設定的入口（ADR-040 D3）', as
   await expect(panel).toContainText('距離與身體動作設定')
   await expect(panel.getByTestId('settings-current-person_z')).toHaveText('95 cm')
   await expect(panel.getByTestId('settings-bend_below_cm')).toBeVisible()  // admin 可編輯
+})
+
+test('步驟 1 手填用交錯句型列：GM／CM 欄位順序、摘要列、點格位開視窗（ADR-040 V4）', async ({ page }) => {
+  await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
+  await gotoAndWait(page)
+  await clickNavAndWait(page, /工時表/)
+  await page.getByText('組裝站作業').click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.waitForLoadState('networkidle')
+  const order = async () => page.getByTestId('flow-row').locator('[data-testid^="flow-item-"]')
+    .evaluateAll(els => els.map(e => e.getAttribute('data-testid')!.replace('flow-item-', '')))
+  expect(await order()).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'A2', 'B2', 'P', 'to', 'A3'])
+  await page.getByTestId('flow-seq').selectOption('CM')
+  expect(await order()).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'M', 'to', 'X', 'I', 'where', 'A3'])
+  const bar = page.getByTestId('summary-bar')
+  for (const label of ['動作類型', '使用手', '基礎 TMU', '頻率', '有效 TMU', 'CT (秒)', 'SIMO', '納入總時間', 'MI 語句']) {
+    await expect(bar).toContainText(label)
+  }
+  // 元件、哪裡目前不會存檔，畫面上要標明（V2 前）
+  await expect(page.getByTestId('flow-not-saved-component')).toBeVisible()
+  await expect(page.getByTestId('flow-not-saved-where')).toBeVisible()
+  await expect(page.getByTestId('flow-not-saved-to')).toHaveCount(0)
+  await page.getByTestId('flow-seq').selectOption('GM')
+  await page.getByTestId('flow-item-G').getByRole('button').click()
+  await expect(page.getByRole('heading', { name: 'G 取得' })).toBeVisible()
 })
