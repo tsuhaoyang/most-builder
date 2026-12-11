@@ -44,7 +44,9 @@ MAX_ANGLE_DEG = 360.0
 _HANDS = {"LH", "RH", "BH"}
 _SEQ_KINDS = {"GM", "CM"}
 _A_KINDS = {"reach", "foot", "twist", "return"}
-_MOTION_KEYS = {"hand", "seq_kind", "sub_activity", "object", "slots"}
+_MOTION_KEYS = {"hand", "seq_kind", "sub_activity", "object", "slots",
+                # poc006 起（ADR-040 V6）：位置與元件；舊 bundle 沒有這些鍵
+                "from", "to", "component", "from_inferred", "to_inferred"}
 _SLOT_KEYS = {"s0_A", "s1_B", "s2_G", "s3", "s4", "s5", "s6_A"}
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # Hangul 填充字元（NFKC 會把 U+3164／U+FFA0 轉成 U+1160）與點字空白
@@ -176,6 +178,11 @@ def _motion(index: int, raw: Any, allow_lists: AllowLists) -> MotionSuggestion:
         fields["x4"] = _code(slots.get("s4"), allow_lists.get("X", set()), issues, "s4")
         fields["i5"] = _code(slots.get("s5"), allow_lists.get("I", set()), issues, "s5")
     # seq_kind 無效時中段無法解讀：三格一律留空（issue 已記 seq_kind_invalid）
+    from_text = _optional_text(m, "from", issues)
+    to_text = _optional_text(m, "to", issues)
+    for flag in ("from_inferred", "to_inferred"):
+        if flag in m and not isinstance(m[flag], bool):
+            issues.append(f"flag_invalid:{flag}")
 
     return MotionSuggestion(
         index=index,
@@ -183,9 +190,24 @@ def _motion(index: int, raw: Any, allow_lists: AllowLists) -> MotionSuggestion:
         seq_kind_hint=seq,
         sub_activity=_clean_text(m.get("sub_activity"), issues, "sub_activity"),
         object_text=_clean_text(m.get("object", ""), issues, "object"),
+        from_text=from_text,
+        to_text=to_text,
+        component_text=_optional_text(m, "component", issues),
+        # 推定旗標只在有值時才有意義（null 的位置沒有「推定」可言）
+        from_inferred=from_text is not None and m.get("from_inferred") is True,
+        to_inferred=to_text is not None and m.get("to_inferred") is True,
         issues=tuple(issues),
         **fields,
     )
+
+
+def _optional_text(m: dict[str, Any], key: str, issues: list[str]) -> str | None:
+    """poc006 的可空文字欄：沒有這個鍵或 null → None；其他型別記 issue 後當 None；空白 → None。"""
+    v = m.get(key)
+    if v is None:
+        return None
+    text = _clean_text(v, issues, key)
+    return text or None
 
 
 def map_content(content: Any, allow_lists: AllowLists) -> tuple[list[MotionSuggestion], list[str]]:

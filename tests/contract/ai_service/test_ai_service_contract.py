@@ -153,3 +153,17 @@ def test_poc005_sends_the_same_constrained_schema_as_poc004():
     p4, p5 = "most-wi-motion-parse-poc004", "most-wi-motion-parse-poc005"
     assert SCHEMAS[p5].sha256 == "71d2157ded5d364c3144635f02c630f8ddbb2e2586df411e9ab7eb5df3828a5c"
     assert wi_motion_parse_schema(p5) == wi_motion_parse_schema(p4)
+
+
+def test_poc006_adds_location_and_component_fields_only():
+    """S-097（ADR-040 V6）：motion 多 from／to／component（string|null）與 from_inferred／to_inferred（boolean）；
+    slots 與 code 清單和 poc004 相同。ai_service main 658d5d4 的 sha256 釘值。"""
+    p4, p6 = "most-wi-motion-parse-poc004", "most-wi-motion-parse-poc006"
+    assert SCHEMAS[p6].sha256 == "738bfc9e827906455dd5651bb864bc1f67ae1c9d16aad62e4556c3ae0f9506fc"
+    d4, d6 = wi_motion_parse_schema(p4)["$defs"], wi_motion_parse_schema(p6)["$defs"]
+    new = {"from", "to", "component", "from_inferred", "to_inferred"}
+    for kind in ("motion_gm", "motion_cm"):
+        assert set(d6[kind]["properties"]) - set(d4[kind]["properties"]) == new, kind
+        assert new <= set(d6[kind]["required"]), kind
+    for key in ("slots_gm", "slots_cm", "b_code", "g_code", "m_code", "x_code", "i_code", "p_slot"):
+        assert d6[key] == d4[key], key

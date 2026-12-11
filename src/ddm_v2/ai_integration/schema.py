@@ -9,6 +9,8 @@ ai_service 的 `structured-completion` 要求呼叫端送 `json_schema`（服務
 - poc004：`wi-motion-parse.constrained.schema.json`，commit `7560d0d`（2026-11-27 複製；S-086 約束解碼）
 - poc005：與 poc004 同一份檔（S-095 只換模型；2026-12-04 對 ai_service b00daf5 核對 sha256 相同）。
   上游若讓 poc005 的 schema 與 poc004 分岔，要拆成獨立複本檔。
+- poc006：`wi-motion-parse-v2.constrained.schema.json`，ai_service main `658d5d4`（2026-12-11 複製；S-097）。
+  motion 多 `from`／`to`／`component`（string|null）與 `from_inferred`／`to_inferred`（boolean），其他不變。
 
 複本是漂移風險：ai_service 改 schema＝發新 bundle code（ai_service ADR-011 D5）。換 bundle 時
 必須在 `SCHEMAS` 加上該 bundle 的複本、sha256 與來源 commit；`tests/contract/ai_service/` 會在 hash 不符時變紅。
@@ -55,6 +57,13 @@ SCHEMAS: dict[str, VendoredSchema] = {
         _DIR / "wi-motion-parse.constrained.schema.json",
         "71d2157ded5d364c3144635f02c630f8ddbb2e2586df411e9ab7eb5df3828a5c",
         "7560d0d",
+    ),
+    # S-097（ADR-040 V6）：qwen2.5:7b；每個 motion 加 from／to／component 與 from_inferred／to_inferred。
+    # 只走路徑 A（單句）；*_inferred 由模型自報、不可靠，MOST 只拿來標「AI 推定」，不影響 TMU。
+    "most-wi-motion-parse-poc006": VendoredSchema(
+        _DIR / "wi-motion-parse-v2.constrained.schema.json",
+        "738bfc9e827906455dd5651bb864bc1f67ae1c9d16aad62e4556c3ae0f9506fc",
+        "658d5d4",
     ),
 }
 

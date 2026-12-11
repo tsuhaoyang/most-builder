@@ -11,7 +11,7 @@ import {
   useCommitDrafts, useConfirmDrafts, useDeleteDraft, useDrafts, type WiDraft,
 } from './api'
 import {
-  countDrafts, draftAsRow, groupDrafts, parseIssues, parsedIncomplete, quantityNote, wiGroupTruncated,
+  countDrafts, draftAsRow, groupDrafts, inferredFields, parseIssues, parsedIncomplete, quantityNote, wiGroupTruncated,
 } from './logic'
 
 /** 409 回應指到的草稿 id（DRAFT_INCOMPLETE 的 draft_ids、DRAFT_STALE 的 drafts[].draft_id）。 */
@@ -154,6 +154,7 @@ export function DraftArea({
               const issues = parseIssues(d)
               const otherIssues = issues.filter(i => i !== 'ai_unknown_code')  // 這個有專屬提示，不再列原始碼
               const qty = quantityNote(d)
+              const inferred = inferredFields(d)
               return (
                 <li key={d.id} data-testid="draft-row" data-status={d.status} data-source={d.source}
                   data-flagged={flagged.has(d.id) ? 'true' : undefined}
@@ -180,8 +181,13 @@ export function DraftArea({
                       </>
                     )}
                   </div>
-                  {(parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty) && (
+                  {(parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty || inferred.length > 0) && (
                     <div className="mt-1 space-y-0.5 text-xs">
+                      {inferred.length > 0 && (
+                        <div className="text-violet-700" data-testid="draft-inferred">
+                          {t('workbench.drafts.inferred', { list: inferred.map((k) => t(`workbench.slot.context.${k}`)).join(' / ') })}
+                        </div>
+                      )}
                       {d.stale_reason && (
                         <div className="text-amber-700" data-testid="draft-stale">
                           {t(`workbench.drafts.stale.${d.stale_reason}`)}

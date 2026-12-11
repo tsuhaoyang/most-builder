@@ -412,3 +412,55 @@ async def test_english_narrative_when_names_missing(client, db_session):
     assert r.status_code == 200, r.text
     en = (await client.get(f"/api/v2/worksheets/{ws.id}")).json()["rows"][0]["cycle"]["narrative_en"]
     assert f"{comp['name_zh']} of the {obj.name_zh}" in en and " of the  " not in en
+
+
+# ═════════ V6：poc006 的位置與元件經正式 AI 路徑進候選 ═════════
+
+async def test_poc006_from_sentence_links_locations_component_and_inferred(client, db_session, monkeypatch):
+    import copy as _copy
+    import os
+
+    from ddm_v2.ai_integration import runtime as rt
+    from ddm_v2.ai_integration.mapper import map_content
+    from ddm_v2.ai_integration.ports import WiParseResult
+
+    bundle = "most-wi-motion-parse-poc006"
+    src, dst, comp = _uniq("料盒"), _uniq("主板"), _uniq("DIMM槽")
+    motion = {
+        "hand": "LH", "seq_kind": "GM", "sub_activity": "左手拿取假DIMM", "object": _uniq("假DIMM"),
+        "from": src, "to": dst, "component": comp, "from_inferred": True, "to_inferred": False,
+        "slots": {"s0_A": {"kind": "reach", "magnitude_cm": 35}, "s1_B": "b_stand", "s2_G": "g_pick_sel",
+                  "s3": {"kind": "reach", "magnitude_cm": 2.5}, "s4": None,
+                  "s5": {"base": "p_hold", "addon": ["a_align"]}, "s6_A": {"kind": "reach", "magnitude_cm": 2.5}},
+    }
+
+    class _Port:
+        async def parse(self, requests, *, allow_lists, lane):
+            (req,) = requests
+            motions, issues = map_content({"motions": [_copy.deepcopy(motion)]}, allow_lists)
+            return [WiParseResult(item_id=req.item_id, status="ok", motions=tuple(motions), issues=tuple(issues),
+                                  provenance={"request_id": "req-6", "run_id": "run-6", "bundle_code": bundle,
+                                              "model_served": "qwen2.5:7b", "prompt_version": "pv-6"})]
+
+    for k in list(os.environ):
+        if k.startswith("DDM_AI_SERVICE_"):
+            monkeypatch.delenv(k, raising=False)
+    rt.reset_for_tests(rt.AiRuntime(parser=_Port(), enabled=True, available=True, service_bundle_code=bundle))
+    try:
+        ws, _rs, _sku = await _seed_ws(db_session)
+        r = await client.post(f"/api/v2/worksheets/{ws.id}/drafts/from-sentence",
+                              json={"text": f"拿起假DIMM放到主板{uuid.uuid4().hex[:4]}", "hand": "LH"})
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["ai"]["status"] == "ai_service", body["ai"]
+        (d,) = body["items"]
+        c, objs = d["content"], d["parse_snapshot"]["objects"]
+        assert {k: objs[k]["text"] for k in ("from_vocab_id", "to_vocab_id", "component_vocab_id")} == \
+            {"from_vocab_id": src, "to_vocab_id": dst, "component_vocab_id": comp}
+        assert objs["from_vocab_id"]["inferred"] is True and objs["to_vocab_id"]["inferred"] is False
+        vf = await db_session.get(WorkVocabItem, uuid.UUID(c["from_vocab_id"]))
+        vc = await db_session.get(WorkVocabItem, uuid.UUID(c["component_vocab_id"]))
+        assert (vf.kind, vf.candidate_source) == ("from", "ai_inferred")
+        assert (vc.kind, vc.candidate_source) == ("component", "ai")
+    finally:
+        rt.reset_for_tests()

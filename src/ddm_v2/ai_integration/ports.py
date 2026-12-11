@@ -72,6 +72,12 @@ class MotionSuggestion(BaseModel):
     seq_kind_hint: SeqKind | None
     sub_activity: str
     object_text: str
+    # poc006 起（ADR-040 V6）：位置與元件文字（語意值，只給審核與詞彙對應用，不進 TMU）
+    from_text: str | None = None
+    to_text: str | None = None
+    component_text: str | None = None
+    from_inferred: bool = False  # 模型自報的「推定」，不可靠：只用來標示
+    to_inferred: bool = False
     a0: ASlotSuggestion | None
     b1: str | None
     g2: str | None

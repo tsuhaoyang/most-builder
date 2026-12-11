@@ -925,10 +925,16 @@ async def link_parsed_objects(
         for field, kind, role, label_key in _LINK_FIELDS:
             if getattr(p.item.content, field) is not None:
                 continue  # 已有值（例：規則解析已連到詞彙）不覆蓋
-            text = (_role_text(action, role) if action is not None else None) or (str(label.get(label_key) or "").strip() or None)
+            text = _role_text(action, role) if action is not None else None
+            from_label = False
+            if not text:
+                raw = label.get(label_key)
+                text = raw.strip() or None if isinstance(raw, str) else None
+                from_label = text is not None
             if not text:
                 continue
-            inferred = bool(label.get(label_key.replace("_text", "_inferred"))) and from_ai
+            # 推定旗標只對 AI label 的文字有意義（文字取自規則解析時不採用）；模型自報、不可靠，只用來標示
+            inferred = from_label and from_ai and label.get(label_key.replace("_text", "_inferred")) is True
             source = "ai_inferred" if inferred else ("ai" if from_ai else "rule")
             item = await cand.resolve(session, sku_id=sku_id, kind=kind, text=text, source=source)
             if item is None:

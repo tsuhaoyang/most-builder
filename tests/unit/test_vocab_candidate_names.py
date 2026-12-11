@@ -13,6 +13,7 @@ def test_normalize_folds_width_case_and_spaces():
     assert normalize("  ＤＩＭＭ　 槽 ") == "dimm 槽"
     assert clean_name("  ＤＩＭＭ　 槽 ") == "DIMM 槽"
     assert clean_name("x" * 300) == "x" * 200
+    assert clean_name("螺\u200b絲\u202e\x07") == "螺絲"
 
 
 def test_names_include_english_and_aliases():

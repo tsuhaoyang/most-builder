@@ -135,3 +135,12 @@ def test_validate_accepts_the_largest_legitimate_shape():
         "dropped": [f"a{i}:a0.magnitude_hint" for i in range(1, 11)],
         "run_id": "run-1", "attempts": 3, "latency_ms": 12.5,
     })
+
+
+def test_poc006_label_fields_are_allowed_and_type_checked():
+    ok = {"action_id": "a1", "sub_activity": "s", "object_text": "o", "hand_hint": "RH",
+          "from_text": "料盒", "to_text": "主板", "component_text": "槽", "from_inferred": True, "to_inferred": False}
+    validate_provenance({"motion_labels": [ok]})
+    for bad in ({**ok, "from_inferred": "true"}, {**ok, "to_text": 3}, {**ok, "to_text": "x" * 10_000}):
+        with pytest.raises(ValueError):
+            validate_provenance({"motion_labels": [bad]})

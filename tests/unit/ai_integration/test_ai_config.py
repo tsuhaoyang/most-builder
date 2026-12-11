@@ -213,7 +213,8 @@ def test_dns_failure_is_unreachable():
     assert exc.value.kind is AiServiceErrorKind.UNREACHABLE
 
 
-@pytest.mark.parametrize("bundle", ["most-wi-motion-parse-poc004", "most-wi-motion-parse-poc005"])
+@pytest.mark.parametrize("bundle", ["most-wi-motion-parse-poc004", "most-wi-motion-parse-poc005",
+                                    "most-wi-motion-parse-poc006"])
 def test_constrained_bundles_pass_validation(bundle: str):
     validate_config(load_config(_env(DDM_AI_SERVICE_BUNDLE_CODE=bundle)), resolver=_private)
 

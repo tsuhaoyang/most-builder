@@ -874,7 +874,11 @@ async def _parse_external(
         )
         prov, dropped_keys = sanitize_ai_service_provenance(res.provenance)
         prov["motion_labels"] = [
-            {"action_id": aid, "sub_activity": lb.sub_activity, "object_text": lb.object_text, "hand_hint": lb.hand_hint}
+            {"action_id": aid, "sub_activity": lb.sub_activity, "object_text": lb.object_text, "hand_hint": lb.hand_hint,
+             # poc006 起（ADR-040 V6）：只在有值時帶，舊 bundle 的 provenance 形狀不變
+             **{k: v for k, v in (("from_text", lb.from_text), ("to_text", lb.to_text),
+                                  ("component_text", lb.component_text)) if v},
+             **{k: True for k, v in (("from_inferred", lb.from_inferred), ("to_inferred", lb.to_inferred)) if v}}
             for aid, lb in build.labels.items()
         ]
         prov["dropped"] = list(build.dropped)
