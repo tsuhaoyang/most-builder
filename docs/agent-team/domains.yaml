@@ -301,7 +301,7 @@ domains:
       - 解析的 `routing_reasons` 含 `ai_unknown_code` 時，同句每列草稿的 `parse_snapshot.issues` 第一個放 `ai_unknown_code`，編輯區顯示提示（不認得的代碼已被丟、不進計算，請逐格核對）；不改 `complete`（cycle 仍經引擎驗證，整句層級旗標，`complete=false` 會逼人為改而改）。ai_service 的 schema 驗證只檢查最外層，S-085／`poc004` 落地前不得自動或批次採用這類草稿；日後若加任何無人確認的採用捷徑，必須排除帶此旗標的列。回收條件：S-085／`poc004` 上線並重測後重新評估（ADR-038 D3，BL-ENG-23 相關，2026-11-24，ai_service A3 回覆後，依審查建議，Howard 授權）
       - ai_service 候選的預覽 draft（`chosen` 恆為 None，`preview_drafts`）其 complete／引擎結果不得作為「可接受 motion」的依據（ADR-037 D3 澄清，2026-11-22）。編輯區草稿以預覽值預填但狀態為 pending，須經人確認、寫入時重算才算數（ADR-038 D3，2026-11-24 W3）；整份上傳的 parse job 以路徑 A 走外部 AI（`lane=batch`，只送 description）：建立者執行時被降權則以 rule_based 完成，額度用完的列降級、不自動重試（ADR-037 D7／D8、ADR-038 W3b，2026-11-24）
       - 凍結列舉不得收窄，舊 ai_parse_runs 列須讀得回（ADR-037 D1）
-      - 候選物件只屬於該 SKU；核准工時表時才升格為主數據，升格前先比對既有詞彙與同義詞（ADR-040 D2，2026-12-10，ADR-040，Howard 核可）
+      - 候選物件只屬於該 SKU；核准工時表時才升格為主數據，升格前先比對既有詞彙與同義詞（ADR-040 D2，2026-12-10，ADR-040，Howard 核可）；AI 推定的 from／to（`from_inferred`／`to_inferred`）在編輯區與歸區清單標「AI 推定」、仍是候選要人確認，只由推定產生的候選升格規則同其他候選但保留「來源：推定」，推定的是位置名稱、距離仍由 MOST 依區域座標算（ADR-040 D1 追記，2026-12-11，Howard 2026-12-10 決定）
       - 【規劃中，ADR-037 實作後生效】外送只含 WI 語句與白名單 context（ADR-037 D6／D7）
 
   - id: lb-projection

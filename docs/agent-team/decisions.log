@@ -63,3 +63,4 @@
 2026-12-10	wi-workbench	JobsShell.tsx, WritebackPanel.tsx, e2e, delivery plan, BACKLOG BL-ENG-27/28	整體驗收完成（獨立環境、poc005、假 DSX）：流程走通、AI 25 次全成功；修 Level 存檔不清未存檔、回寫在未存檔時先擋；開 BL-ENG-27（AI／匯入列無物件詞彙，距離算不出）、BL-ENG-28	fix/level-save-clears-unsaved
 2026-12-10	wi-workbench,spatial-distance,nlp-compiler,i18n	ADR-040, ADR-038, ADR-039, DOC_REGISTRY, decisions/README, BACKLOG, domains.yaml	ADR-040 accepted：先歸區再審核，距離與 B 審核前由 MOST 算，量測高度改身體中心 95 cm，候選物件核准時才升格，資料欄位全面中英；交付 V1–V6	docs/adr-040-draft
 2026-12-10	spatial-distance	v2_0056, policy_service, schemas/v2/distance.py, routes/v2/distance.py, DistanceSettingsPanel.tsx, DictionaryPage.tsx, ADR-040, domains.yaml, spatial-distance.md	ADR-040 V1：新預設建模政策（身體中心 95、彎腰 50、伸高 150、身高 170），既有工時表不變；設定面板在工時表頁與 MOST 字典頁	feat/v1-body-center-thresholds
+2026-12-11	nlp-compiler	ADR-040 D1/§3, domains.yaml	ai_service poc006 的 from／to 可推定（from_inferred／to_inferred）：MOST 標「AI 推定」、仍是候選要人確認、距離端點來源記推定、升格保留來源；估計值不進 TMU 不變	docs/adr-040-inferred
