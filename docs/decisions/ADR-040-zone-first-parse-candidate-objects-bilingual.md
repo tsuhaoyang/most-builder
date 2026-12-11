@@ -118,6 +118,12 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - 前端 `DistanceSettingsPanel` 在工時表頁與 MOST 字典頁都有（admin 可發布）。
 - B 的建議計算留到 V3。
 
+**V4 完成狀態**（2026-12-11，ADR-040 V4，依審查建議，Howard 授權）：
+- 步驟 1 手填改為交錯句型列。GM：使用手｜從哪裡｜A1｜B1｜G｜目標物｜元件｜A2｜B2｜P｜到哪裡｜A3。CM：…｜M｜到哪裡｜X｜I｜哪裡｜A3。每列下有摘要列：動作類型、使用手、基礎 TMU、頻率、有效 TMU、CT、SIMO、納入總時間、MI 語句。版面同舊「MOST 工作台」。
+- 格位內容仍由既有格位視窗編輯，保留 DSX A3 建議。
+- **已知缺口**：「元件」與 CM 的「哪裡」只進 MI 預覽語句，不存進草稿或工時表（資料只有 object／from／to／tool 四個詞彙欄）。畫面已標「（僅預覽）」。
+- 後續：V2 以加法演進補 `component`（對應 ai_service 新 bundle 的 component 欄，ADR-011）；CM 的「哪裡」另存或併入 `to`，在 V2 決定。
+
 ## 5. Howard 確認（2026-12-10，全部同意）
 
 1. 身體中心預設 95 cm、彎腰 50 cm、伸高 150 cm 這三個預設值。

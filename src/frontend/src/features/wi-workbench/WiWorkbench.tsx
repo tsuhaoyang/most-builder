@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useRuleSetOptions, useVocab, useCalculate, useSaveWorksheet, type DefaultRuleSetInfo } from './api'
 import { useWiStore, type Row } from './store'
@@ -8,17 +8,17 @@ import { TMU_SEC } from '../../shared/config'
 import { useActiveRuleSet } from '../../shared/api/useActiveRuleSet'
 import { RuleSetUnavailable } from '../../shared/ui/RuleSetUnavailable'
 import { apiPost } from '../../shared/api/client'
-import { ComboBox } from '../../shared/ui/ComboBox'
 import { Hint } from '../../shared/ui/Hint'
 import { useCreateVocab, type VocabIn } from '../master-data/api'
 import {
-  defaultCycle, buildPayload, aBandOpts, payloadToState,
+  defaultCycle, buildPayload, aBandOpts, payloadToState, shortNarr,
   type CycleState, type ASlot, type ABand,
 } from './cycle'
 import { DraftArea } from './drafts/DraftArea'
 import { SentenceInput } from './drafts/SentenceInput'
 import { UploadInput } from './drafts/UploadInput'
 import { DistancePanel } from './distance/DistancePanel'
+import { FlowRow } from './editor/FlowRow'
 import { useCreateDrafts, usePatchDraft, type WiDraft, type WiDraftContent } from './drafts/api'
 import { contentOf, editorContent, editorWouldSimplify, resetDistanceRows } from './drafts/logic'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
@@ -37,8 +37,6 @@ type InputMode = 'manual' | 'sentence' | 'upload'
 // ─── Local types ───────────────────────────────────────────────────────────────
 interface WiGroup { id: string; name: string; rowIds: string[] }
 type SlotKey = 'a0' | 'b1' | 'g' | 'a3' | 'b4' | 'p' | 'm' | 'x' | 'i' | 'a6'
-
-const HAND_CODES = ['RH', 'LH', 'BH'] as const
 
 // ── [ADR-023 §3.4-4] 使用已下架規則版本的警示徽章 ──────────────────────────────
 // 純提示：本工序表基於已下架的 rule-set 版本；值仍為原版回放（正確），只是重新分析時
@@ -62,16 +60,6 @@ function RetiredRuleSetBadge({ drs }: { drs: DefaultRuleSetInfo | null | undefin
       </span>
     </div>
   )
-}
-
-const SLOT_COLORS: Record<string, { filled: string; empty: string }> = {
-  A: { filled: 'bg-blue-600 text-white border-blue-600', empty: 'bg-blue-50 text-blue-400 border-blue-200 border-dashed' },
-  B: { filled: 'bg-slate-500 text-white border-slate-500', empty: 'bg-slate-50 text-slate-400 border-slate-200 border-dashed' },
-  G: { filled: 'bg-green-600 text-white border-green-600', empty: 'bg-green-50 text-green-400 border-green-200 border-dashed' },
-  P: { filled: 'bg-amber-500 text-white border-amber-500', empty: 'bg-amber-50 text-amber-400 border-amber-200 border-dashed' },
-  M: { filled: 'bg-amber-500 text-white border-amber-500', empty: 'bg-amber-50 text-amber-400 border-amber-200 border-dashed' },
-  X: { filled: 'bg-purple-600 text-white border-purple-600', empty: 'bg-purple-50 text-purple-400 border-purple-200 border-dashed' },
-  I: { filled: 'bg-teal-600 text-white border-teal-600', empty: 'bg-teal-50 text-teal-400 border-teal-200 border-dashed' },
 }
 
 // ─── Sel: small native select (amber-bg) ───────────────────────────────────────
@@ -166,6 +154,21 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
 
   // ── [C] slot modal ─────────────────────────────────────────────────────────
   const [activeSlot, setActiveSlot] = useState<SlotKey | null>(null)
+  const [showHandInMi, setShowHandInMi] = useState(true)
+  function clearSlot(k: SlotKey) {
+    switch (k) {
+      case 'a0': set({ a0: { reach: 0, twist: 0, foot: 0 } }); break
+      case 'b1': set({ b1: null }); break
+      case 'g': set({ g: '', gMod: {}, gRepeat: 1 }); break
+      case 'a3': set({ a3: { reach: 0, twist: 0, foot: 0 } }); break
+      case 'b4': set({ b4: null }); break
+      case 'p': set({ p_base: '', p_addons: [], precision: false, pRepeat: 1 }); break
+      case 'm': set({ m: { verb: '', distance: 30, angle: 90, rev: 1, dia: 10 } }); break
+      case 'x': set({ x: 'x_none', x_sec: 0 }); break
+      case 'i': set({ i: 'i_none' }); break
+      case 'a6': set({ a6: { reach: 0, twist: 0, foot: 0 } }); break
+    }
+  }
 
   // ── debounced backend calculate ───────────────────────────────────────────
   const payload = useMemo(() => (opts ? buildPayload(cur, opts.code) : null), [cur, opts])
@@ -205,18 +208,11 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   // ── helpers ───────────────────────────────────────────────────────────────
   const set = (patch: Partial<CycleState>) => setCur(c => ({ ...c, ...patch }))
   const gm = cur.seq === 'GM'
-  const vopts = (kind: string) => vocab.filter(v => v.kind === kind).map(v => ({ v: v.id, l: v.name_zh }))
   const vname = (_kind: string, id: string) => vocab.find(v => v.id === id)?.name_zh ?? ''
   const label = (kind: string, code: string) => {
     const m: Record<string, { code: string; label: string }[]> = { g: opts.g, p_base: opts.p_bases, m_verb: opts.m_verbs }
     return m[kind]?.find(o => o.code === code)?.label ?? ''
   }
-  const mkVocab = (kind: string, nvKey: 'obj' | 'from' | 'to', ph: string) => (
-    <ComboBox options={vopts(kind)} value={cur.nv[nvKey]} placeholder={ph}
-      onPick={id => set({ nv: { ...cur.nv, [nvKey]: id } })}
-      onCreate={editable ? (name) => createVocab.mutate({ kind, name_zh: name } as VocabIn,
-        { onSuccess: v => setCur(c => ({ ...c, nv: { ...c.nv, [nvKey]: v.id } })) }) : undefined} />
-  )
 
   // ── slot builder helpers (used in modal) ───────────────────────────────────
   const aBlock = (slot: ASlot, onSlot: (s: ASlot) => void) => (
@@ -604,54 +600,26 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           </div>
         )}
 
-        {/* Sequence type + hand */}
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 className="font-semibold">{t('workbench.wiEditor.editorTitle')}</h2>
-          <label className="text-sm flex items-center gap-1">
-            <input type="radio" checked={gm} onChange={() => set({ seq: 'GM' })} /> {t('workbench.wiEditor.seqGm')}
-          </label>
-          <label className="text-sm flex items-center gap-1">
-            <input type="radio" checked={!gm} onChange={() => set({ seq: 'CM' })} /> {t('workbench.wiEditor.seqCm')}
-          </label>
-          <div className="flex items-center gap-1 ml-2">
-            <span className="text-sm text-slate-500">{t('workbench.wiEditor.handLabel')}</span>
-            <Sel value={cur.handCode} onChange={v => set({ handCode: v })}
-              opts={HAND_CODES.map(code => ({ v: code, l: t(`workbench.hand.${code}`) }))}
-              cls="border rounded px-1 py-0.5 text-sm" />
-          </div>
-        </div>
-
-        {/* Context fields (vocabulary) */}
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-slate-500">{t('workbench.wiEditor.fromLabel')}</span>{mkVocab('from', 'from', t('workbench.wiEditor.vocabFrom'))}
-          <span className="text-slate-500">{t('workbench.wiEditor.getLabel')}</span>{mkVocab('object', 'obj', t('workbench.wiEditor.vocabObject'))}
-          {gm && <><span className="text-slate-500">{t('workbench.wiEditor.toLabel')}</span>{mkVocab('to', 'to', t('workbench.wiEditor.vocabTo'))}</>}
-          {!gm && <><span className="text-slate-500">{t('workbench.wiEditor.atLabel')}</span>{mkVocab('to', 'to', t('workbench.wiEditor.vocabWhere'))}</>}
-        </div>
-
-        {/* [C] Visual slot blocks */}
-        <div className="flex flex-wrap gap-2 py-1">
-          {currentSlots.map(slot => {
-            const clr = SLOT_COLORS[slot.param] ?? SLOT_COLORS['A']
-            const cls = `flex flex-col items-center justify-center min-w-[72px] px-2 py-2 rounded-lg border-2
-              cursor-pointer transition-all select-none hover:opacity-80 active:scale-95
-              ${slot.isFilled ? clr.filled : clr.empty}`
-            return (
-              <button key={slot.key} className={cls} onClick={() => setActiveSlot(slot.key)}
-                title={slotModalLabel(slot.key)}>
-                <span className="text-[10px] font-medium opacity-70 leading-none mb-1">{slot.label}</span>
-                <span className="font-bold text-sm leading-none">{slot.abbrev}</span>
-                <span className={`w-2 h-2 rounded-full mt-1.5 ${slot.isFilled ? 'bg-green-400' : 'bg-gray-300'}`} />
-              </button>
-            )
-          })}
-        </div>
+        {/* ADR-040 V4：交錯句型列＋摘要列（舊「MOST 工作台」的版面）；格位內容仍由下方格位視窗編輯 */}
+        <h2 className="font-semibold">{t('workbench.wiEditor.editorTitle')}</h2>
+        <FlowRow
+          cur={cur}
+          setCur={setCur}
+          vocab={vocab}
+          slots={currentSlots.map(sl => ({ key: sl.key, isFilled: sl.isFilled, abbrev: sl.abbrev }))}
+          onOpenSlot={k => setActiveSlot(k)}
+          onClearSlot={clearSlot}
+          onCreateVocab={editable ? (kind, name, assign) => createVocab.mutate({ kind, name_zh: name } as VocabIn,
+            { onSuccess: v => assign(v.id) }) : undefined}
+          showHandInMi={showHandInMi}
+          onShowHandInMiChange={setShowHandInMi}
+          tmu={tmu}
+          tech={tech}
+          miSentence={shortNarr(cur, label, vname, showHandInMi)}
+        />
 
         {/* Tech line + TMU + controls */}
         <div className="flex flex-wrap items-center gap-3 pt-2 border-t text-sm">
-          <span className="text-slate-500">{t('workbench.wiEditor.freqLabel')}</span>
-          <input type="number" min={1} className="border rounded w-16 px-1 py-0.5"
-            value={cur.freq} onChange={e => set({ freq: parseInt(e.target.value) || 1 })} />
           <span className="text-slate-500">{t('workbench.wiEditor.simoLabel')}</span>
           <input className="border rounded w-20 px-1 py-0.5" value={cur.simoGroup}
             onChange={e => set({ simoGroup: e.target.value })} placeholder={t('workbench.wiEditor.simoPlaceholder')} />
@@ -663,7 +631,6 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           <datalist id="wi-group-options">
             {wiGroupOptions.map(name => <option key={name} value={name} />)}
           </datalist>
-          <span className="font-mono text-slate-500 text-xs">{tech || '—'}</span>
           <span className="ml-auto">
             <Trans
               i18nKey="workbench.wiEditor.rowTmu"
