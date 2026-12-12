@@ -50,10 +50,10 @@ class World:
                                     placement_count=3, placements=[], synced_by="t")
         db_session.add(snap)
         await db_session.flush()
-        cat = (await db_session.execute(select(ZoneCategory).where(ZoneCategory.code == "incoming"))).scalar_one()
+        cat = (await db_session.execute(select(ZoneCategory).where(ZoneCategory.code == "pick"))).scalar_one()
 
         def zone(name, xyz):
-            return SkuZone(id=uuid.uuid4(), sku_id=sku.id, category_id=cat.id, name=name, dsx_object_id=name,
+            return SkuZone(id=uuid.uuid4(), sku_id=sku.id, category_id=cat.id, name=name, dsx_zone_code=name,
                            center_x=Decimal(str(xyz[0])), center_y=Decimal(str(xyz[1])), center_z=Decimal(str(xyz[2])),
                            center_snapshot_id=snap.id, created_by="t")
 

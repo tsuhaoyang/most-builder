@@ -84,6 +84,7 @@ const errorsZh: ErrorCatalog = {
   VOCAB_CANDIDATE_NAME_TAKEN: '這個 SKU 已有同名的候選物件',
   VOCAB_CANDIDATE_IN_USE: '這個候選物件還有列在用，不能刪除；請改用合併',
   ROW_ID_TAKEN: '有新列的識別碼和別份工時表重複，請重新整理後再存檔',
+  ZONE_NOT_IN_DSX: '這個區域 DSX 已無，不能再把物件歸進去；請選別的區域',
   // ── 編輯區草稿（ADR-038 D3）────────────────────────────────────────────
   DRAFT_INCOMPLETE: '有草稿解析不完整，請先補齊再確認',
   DRAFT_STALE: '有草稿已過期，已退回待確認，請檢查後重新確認',

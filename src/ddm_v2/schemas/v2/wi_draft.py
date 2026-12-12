@@ -246,8 +246,8 @@ class DraftEndpointOut(BaseModel):
     vocab_item_id: uuid.UUID | None = None
     zone_id: uuid.UUID | None = None
     point: list[float] | None = None
-    source: str | None = None  # person_offset｜zone_center｜object_coordinate
-    point_source: str | None = None
+    source: str | None = None  # person_offset｜dsx_operator｜zone_center｜object_coordinate
+    point_source: str | None = None  # dsx_zone（區域中心來自 DSX 區域同步）
     snapshot_id: uuid.UUID | None = None
     reason: str | None = None
     inferred: bool = False  # 這個位置是 AI 推定的（句子沒寫）

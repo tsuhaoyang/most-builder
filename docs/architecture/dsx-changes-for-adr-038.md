@@ -30,6 +30,8 @@
 
 MOST 對回應的限制（超過就整份拒絕，畫面顯示「DSX 無法連線」）：本文 ≤ 2 MB、物件與擺放各 ≤ 2000 筆、字串 ≤ 200 字、座標絕對值 ≤ 1000 cm、`object_id` 不重複、`station_id` 必填、`placement_revision` 為 0～2^31−1 的整數。座標未就緒（HTTP 409 或 `ready=false`）時，畫面顯示「DSX 座標尚未就緒」，不會同步。
 
+> 追記（2026-12-12，依審查建議，Howard 授權）：上表 `GET /api/v1/objects` 用於區域綁定的用途已被 ADR-041 §3.5 取代，MOST 不再呼叫；區域改讀 `GET /api/v1/placements` 的 `zones`，格式見 [DSX 整合 API 契約草案](dsx-integration-api-contract-draft.md) 文末〈ADR-041 §3.5 暫行格式〉。
+
 ## 3. 需確認
 
 1. **座標系（需確認）。** MOST 假設站內座標是**公分、Z 軸朝上**（依 DSX `config.yaml` 的 `meters_per_unit: 0.01`、`up_axis: Z`）。MOST 的人端偏移 `[0, 0, 140]`（肩高）只在 Z 朝上時成立；若 DSX 場景改成 Y 朝上或改單位，請先通知 MOST，否則 a0／a6 會算錯。

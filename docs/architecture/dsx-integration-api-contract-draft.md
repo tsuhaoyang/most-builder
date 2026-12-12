@@ -4,6 +4,7 @@
 **2026-11-23，ADR-038 追記：** [ADR-038](../decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md) D5 調整本文方向，下列各項優先於本文原述（原文保留備查）：
 - 距離計算方向改為 **MOST 拉 DSX `GET /api/v1/placements`、存按 SKU 的快照，距離由 MOST 算**（D5.4）。
 - MOST 代理 DSX `GET /api/v1/objects`，供區域綁定下拉（D5.3）。
+  - 追記（2026-12-12）：已被 ADR-041 §3.5 取代，MOST 不再呼叫 `GET /api/v1/objects`，見文末〈ADR-041 §3.5 暫行格式〉。
 - `work_vocab_items.external_code` 綁定與 `__to` 後綴由**區域綁定**取代（D5.3）。
 - v1 只用 DSX 既有 API，**DSX 不需改程式**。
 - 現有 `POST /api/v2/dsx/a3-distance` 在新流程落地前繼續可用（D5.4、D7）。
@@ -205,3 +206,37 @@ DSX data-service **目前零認證**（`network_mode: host`，dev port 8023，`a
 - **已存檔 `WiRow` 的重新編輯**：目前整個工作台沒有「把已存檔列載回建立器重新編輯」的功能（`workbench.table.edit`／`editTitle` 這組 i18n key 已存在但未接線，唯一引用它們的 `MiCompositionTable.tsx` 是動作模組庫的編輯/複製，與 `WiRow` 無關）。因此本 MVP 的 DSX 建議查詢**只服務「組新列」情境**，已存檔列事後想補查距離建議目前做不到——這是獨立、有價值的功能缺口，範圍比本 MVP 大（牽動 `WiWorkbench.tsx` 的 `doSave()` 更新既有列 vs 新增列語意），列為後續，不在本次範圍
 - **組新列時查到的建議沒有出處快照**（見 §3.1 的 `wi_row_id` 選填說明）——只有已存檔列（未來若做了上一條的重新編輯功能）才會留稽核紀錄
 - **DSX 的 409（場景座標未就緒）目前訊息不夠精準**（見 §3.1）
+
+---
+
+## ADR-041 §3.5 暫行格式（2026-12-12，依審查建議，Howard 授權；待 DSX 確認）
+
+來源：[ADR-041](../decisions/ADR-041-six-step-flow-and-row-lifecycle.md) §3.5、§5。MOST 已移除使用者自建區域與綁 DSX 物件的功能，區域改由 DSX 同步。下列是 MOST 目前期待的格式，**不是 DSX 已確認的契約**。
+
+### `GET /api/v1/placements` 新增欄位
+
+- `zones`（**必填**；沒有區域就回 `[]`）：`[{code, name, type, center_cm:{x,y,z}}]`
+  - `code` 在同一場景內唯一。
+  - `type` 限 `pick`、`assembly`、`tool`、`trash`、`fixture`。
+  - 單位是公分，座標系同 placements（站內局部座標，Z 朝上）。
+- `operator`（選填）：`{code, body_center_cm:{x,y,z}}`，是作業員身體中心。
+
+### MOST 的拒絕條件
+
+遇到以下任一情況，MOST 整份拒絕（不截斷、不猜）：
+
+- 缺 `zones`
+- 未知 `type`
+- 重複 `code`
+- 座標絕對值大於 1000
+- 缺 `center`
+
+### 不再使用的 API
+
+MOST 不再呼叫 `GET /api/v1/objects`。
+
+### 待 DSX 回覆（ADR-041 §5 原文）
+
+1. 真 DSX 的區域欄位格式（DSX 編號、類型、中心座標如何給）。
+2. 作業員身體中心座標的提供方式與個數。
+3. 座標原點：以工作站原點，還是以作業員為原點。

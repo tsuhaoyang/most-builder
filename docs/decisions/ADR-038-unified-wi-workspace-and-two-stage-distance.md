@@ -167,6 +167,8 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
   且因 `external_code` 唯一，「到哪裡」的詞彙項要加 `__to` 後綴（`dsx_service.SYNTHETIC_TO_SUFFIX`）。
   綁定改放在區域上後，「從哪裡」與「到哪裡」指向同一個區域即可，不再需要後綴。既有資料遷移方式在實作計畫定。
 
+> **2026-12-12，D5.3／D5.4 區域改由 DSX 同步，依審查建議，Howard 授權**（原文保留；由 [ADR-041](ADR-041-six-step-flow-and-row-lifecycle.md) §3.5 取代 D5.3 的「使用者建區域、綁 DSX 物件、類別 admin 可新增」與 D5.4 的「物件座標同步」）：區域不再由使用者建立或綁物件；類別固定五種；區域由 `POST /skus/{id}/zones/sync` 依 DSX 編號建立、更新、刪除或標「DSX 已無」。`POST /zone-categories`、`POST /skus/{id}/zones`、`PATCH`／`DELETE /zones/{id}`、`GET /dsx/objects` 已移除。完成狀態見 ADR-041 §6〈F1 第二部分完成狀態〉。
+
 #### D5.4 座標交接：MOST 拉取、存快照；使用者按「同步」才更新（Howard 2026-11-23）
 
 - **現行**：MOST 每次要距離就呼叫 DSX 的 `POST /api/v1/distance`，MOST 不存座標。
@@ -184,6 +186,8 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
 - > **2026-11-23 修訂，Howard 裁決**：這個案子只改 MOST。DSX 需要配合或確認的事項，整理在一份獨立文件（由主 context 於 W7 撰寫，路徑待定），由 Howard 交給 DSX repo。
 
 > **2026-11-24，W7b，依審查建議，Howard 授權**（上一則「路徑待定」的結果；原文保留）：該文件已寫成 [`docs/architecture/dsx-changes-for-adr-038.md`](../architecture/dsx-changes-for-adr-038.md)，列出 DSX 需確認的假設（`anchor_cm` 是否已含旋轉與人端偏移、站內原點、`placement_revision`、共用場景），由 Howard 轉交 DSX repo。
+
+> **2026-12-12，依審查建議，Howard 授權**：下列 W7a 的區域類別、物件綁定、`GET /dsx/objects`、`ZONE_IN_USE`、「換綁清中心」等已由 ADR-041 §3.5／§6 取代，保留作歷史。
 
 > **2026-11-24，W7a，依審查建議，Howard 授權**（D5.3–D5.4 的 W7a 實作結果；原文保留）：
 >

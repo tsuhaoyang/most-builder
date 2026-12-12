@@ -36,7 +36,7 @@ const MOCK_OPTS = {
   m_verbs: [], x: [{ code: 'x_none', label: '無機器時間', mode: 'none' }],
   i: [{ code: 'i_none', label: '無', label_en: 'None' }],
 }
-const CAT = { id: 'cat-bin', code: 'bin', name_zh: '料盒', name_en: 'Bin', sort_order: 1, is_active: true }
+const CAT = { id: 'cat-pick', code: 'pick', name_zh: '拿料區', name_en: 'Pick', sort_order: 10, builtin: true }
 const VOCAB = 'v-screw'
 const NOW = '2026-11-24T10:00:00Z'
 
@@ -71,7 +71,11 @@ class FakeDistance {
   snapshots: Array<Record<string, unknown>> = []
   assignments: Record<string, string | null> = {}
   suggestions: Array<Record<string, unknown>> = []
-  dsx: { available: boolean; reason?: string } = { available: true }
+  // DSX 回的區域（ADR-041 §3.5：區域只由同步建立）
+  dsxZones: Array<{ code: string; name: string; center: { x: number; y: number; z: number } }> = [
+    { code: 'Z-PICK-1', name: '螺絲盒區', center: { x: 30, y: 20, z: 90 } },
+  ]
+  dsxDown = false
   nextStation = 'ST-01'
   saves: Array<Record<string, unknown>> = []
   applies: Array<Record<string, unknown>> = []
@@ -111,25 +115,32 @@ function install(page: Page, fake: FakeDistance) {
       ] })
     if (path === '/api/v2/zone-categories') return json(route, [CAT])
     if (path === `/api/v2/skus/${SKU}/zones` && method === 'GET') return json(route, fake.zoneList())
-    if (path === `/api/v2/skus/${SKU}/zones` && method === 'POST') {
-      const b = body()
-      const z = { id: `z${fake.zones.length + 1}`, sku_id: SKU, category_id: b.category_id, name: b.name,
-        dsx_object_id: b.dsx_object_id ?? null, center: null, center_snapshot_id: null, updated_at: NOW }
-      fake.zones.push(z)
-      return json(route, z, 201)
-    }
-    if (path === '/api/v2/dsx/objects')
-      return json(route, fake.dsx.available
-        ? { available: true, objects: [{ id: 'bin-a', label_zh: '螺絲盒', vocab_code: null, visible: true }] }
-        : { available: false, reason: fake.dsx.reason, objects: [] })
     if (path === `/api/v2/skus/${SKU}/zones/sync` && method === 'POST') {
+      if (fake.dsxDown) return err(route, 502, 'DSX_UNREACHABLE')
       const prev = fake.snapshots.at(-1) ?? null
       const snap = { id: `snap-${fake.snapshots.length + 1}`, sku_id: SKU, dsx_station_id: fake.nextStation,
-        placement_revision: fake.snapshots.length + 7, synced_by: 'IEC141289', synced_at: NOW, placement_count: 1 }
+        placement_revision: fake.snapshots.length + 7, synced_by: 'IEC141289', synced_at: NOW, placement_count: 1,
+        operator: { code: 'OP-1', x: 0, y: 0, z: 95 } }
       fake.snapshots.push(snap)
-      for (const z of fake.zones) if (z.dsx_object_id) { z.center = { x: 30, y: 20, z: 90 }; z.center_snapshot_id = snap.id }
-      return json(route, { snapshot: snap, previous_snapshot: prev, zones: fake.zones, missing_zone_ids: [],
-        unbound_zone_ids: fake.zones.filter(z => !z.dsx_object_id).map(z => z.id) })
+      const added: string[] = []
+      const missing: string[] = []
+      let removed = 0
+      for (const d of fake.dsxZones) {
+        let z = fake.zones.find(x => x.dsx_zone_code === d.code)
+        if (!z) {
+          z = { id: `z${fake.zones.length + 1}`, sku_id: SKU, dsx_zone_code: d.code, updated_at: NOW }
+          fake.zones.push(z); added.push(z.id as string)
+        }
+        Object.assign(z, { name: d.name, category_id: CAT.id, center: d.center, center_snapshot_id: snap.id, dsx_missing: false })
+      }
+      for (const z of [...fake.zones]) {
+        if (fake.dsxZones.some(d => d.code === z.dsx_zone_code)) continue
+        if (Object.values(fake.assignments).includes(z.id as string)) {
+          Object.assign(z, { dsx_missing: true, center: null, center_snapshot_id: null }); missing.push(z.id as string)
+        } else { fake.zones.splice(fake.zones.indexOf(z), 1); removed++ }
+      }
+      return json(route, { snapshot: snap, previous_snapshot: prev, zones: fake.zones, added_zone_ids: added,
+        missing_zone_ids: missing, removed_count: removed })
     }
     if (path === `/api/v2/skus/${SKU}/object-zones` && method === 'PUT') {
       for (const i of body().items as Array<{ vocab_item_id: string; zone_id: string | null }>) fake.assignments[i.vocab_item_id] = i.zone_id
@@ -216,25 +227,24 @@ async function gotoZoning(page: Page) {
   await expect(page.getByTestId('zones-block')).toBeVisible()
 }
 
-async function addZoneAndSync(page: Page, name = '螺絲盒區') {
+/** ADR-041 §3.5：區域只由 DSX 同步帶入（沒有手動新增）。 */
+async function syncZones(page: Page) {
   await gotoZoning(page)
-  await page.getByTestId('zones-edit-toggle').click()
-  await page.getByTestId('zone-add-category').selectOption(CAT.id)
-  await page.getByTestId('zone-add-name').fill(name)
-  await page.getByTestId('zone-add-object').selectOption('bin-a')
-  await page.getByTestId('zone-add-submit').click()
-  await expect(page.getByTestId('zone-row').filter({ hasText: name })).toBeVisible()
+  await expect(page.getByTestId('zone-add')).toHaveCount(0)
   await page.getByTestId('zones-sync').click()
   await expect(page.getByTestId('zones-msg')).toContainText('已同步')
 }
 
-test('設區域 → 同步 → 歸區 → 算距離 → 套用 → 標無距離 → 存檔 → 核准通過', async ({ page }) => {
+test('同步區域 → 歸區 → 算距離 → 套用 → 標無距離 → 存檔 → 核准通過', async ({ page }) => {
   const fake = new FakeDistance()
   await install(page, fake)
   await enterWorkspace(page)
 
-  await addZoneAndSync(page)
+  await syncZones(page)
+  await expect(page.getByTestId('zones-msg')).toContainText('新增 1 個區域')
   await expect(page.getByTestId('zone-row').first()).toContainText('(30, 20, 90) cm')
+  await expect(page.getByTestId('zone-row').first()).toContainText('Z-PICK-1')
+  await expect(page.getByTestId('zones-operator')).toContainText('(0, 0, 95) cm（OP-1）')
   await expect(page.getByTestId('zones-snapshot')).toContainText('IEC141289')
   await page.getByTestId('ws-step-2').click()
   await expect(page.getByTestId('zones-moved')).toBeVisible()
@@ -305,23 +315,26 @@ test('缺距離狀態時核准被擋，並指出是哪一列', async ({ page }) 
   await expect(page.getByTestId('distance-row').nth(1)).toHaveAttribute('data-focus', 'true')
 })
 
-test('DSX 連不到、站別不同、同一物件綁多個區域、套用 409 列出原因', async ({ page }) => {
+test('DSX 連不到、站別不同、DSX 已無的區域、套用 409 列出原因', async ({ page }) => {
   const fake = new FakeDistance()
+  fake.dsxZones.push({ code: 'Z-TOOL-1', name: '工具區', center: { x: 45, y: 10, z: 100 } })
   await install(page, fake)
   await enterWorkspace(page)
 
-  await addZoneAndSync(page, '區A')
-  await page.getByTestId('zone-add-category').selectOption(CAT.id)
-  await page.getByTestId('zone-add-name').fill('區B')
-  await page.getByTestId('zone-add-object').selectOption('bin-a')
-  await page.getByTestId('zone-add-submit').click()
-  // 第二個區域綁同一個 DSX 物件 → 提示
-  await expect(page.getByTestId('zones-dup')).toContainText('bin-a（區A、區B）')
+  await syncZones(page)
+  await expect(page.getByTestId('zone-row')).toHaveCount(2)
+  fake.assignments[VOCAB] = 'z1'  // 螺絲已歸在 Z-PICK-1
 
+  // DSX 少了兩個區域：有物件的留著標「DSX 已無」，沒有的刪掉；站別不同也提示
+  fake.dsxZones = []
   fake.nextStation = 'ST-99'
   await page.getByTestId('zones-sync').click()
   await expect(page.getByTestId('zones-msg')).toContainText('DSX 站別與上次不同（ST-01 → ST-99）')
   await expect(page.getByTestId('zones-msg')).toContainText('DSX 擺放已更新')
+  await expect(page.getByTestId('zones-msg')).toContainText('1 個區域 DSX 已無，已移除')
+  await expect(page.getByTestId('zones-msg')).toContainText('1 個區域 DSX 已無，但還有物件歸在底下')
+  await expect(page.getByTestId('zone-row')).toHaveCount(1)
+  await expect(page.getByTestId('zone-missing')).toHaveText('DSX 已無')
 
   await page.getByTestId('ws-step-2').click()
   await page.getByTestId('distance-compute').click()
@@ -336,14 +349,11 @@ test('DSX 連不到、站別不同、同一物件綁多個區域、套用 409 �
   await expect(page.getByTestId('distance-row').nth(0)).toHaveAttribute('data-flag', 'suggestion_changed')
   await expect(page.getByTestId('distance-row').nth(0)).toContainText('請按「算距離」後再確認')
 
-  // DSX 連不到：清快取後重新打開區域編輯
-  fake.dsx = { available: false, reason: 'dsx_unreachable' }
-  await page.reload()
-  await page.waitForLoadState('networkidle')
-  await enterWorkspace(page)
+  // DSX 連不到：同步失敗，畫面說明原因
+  fake.dsxDown = true
   await gotoZoning(page)
-  await page.getByTestId('zones-edit-toggle').click()
-  await expect(page.getByTestId('dsx-unavailable')).toContainText('DSX 無法連線')
+  await page.getByTestId('zones-sync').click()
+  await expect(page.getByTestId('zones-msg')).toContainText('DSX')
 })
 
 test('admin 看到距離與身體動作設定並發布新版（ADR-040 D3；只影響之後新建的工時表）', async ({ page }) => {
@@ -425,8 +435,8 @@ test('步驟 4 列出候選物件，合併到相近的正式詞彙（ADR-040 D2�
 
 test('步驟 1 子步驟：解析標 AI 推定 → 物件複選歸區 → 計算 A、B → 前往審核（ADR-040 V3）', async ({ page }) => {
   const fake = new FakeDistance()
-  fake.zones.push({ id: 'z1', sku_id: SKU, category_id: CAT.id, name: '料盒區', dsx_object_id: 'bin-a',
-    center: { x: 0, y: 40, z: 30 }, center_snapshot_id: 's1', updated_at: NOW })
+  fake.zones.push({ id: 'z1', sku_id: SKU, category_id: CAT.id, name: '料盒區', dsx_zone_code: 'Z-PICK-1',
+    dsx_missing: false, center: { x: 0, y: 40, z: 30 }, center_snapshot_id: 's1', updated_at: NOW })
   const draft = (id: string, text: string, inferred: boolean) => ({
     id, worksheet_id: WS, group_key: 'g1', order_in_group: 0, sort_order: 1, source: 'ai_service', status: 'pending',
     content: { hand: 'RH', frequency: 1, narrative: text, from_vocab_id: 'v-bin', to_vocab_id: null, object_vocab_id: VOCAB,

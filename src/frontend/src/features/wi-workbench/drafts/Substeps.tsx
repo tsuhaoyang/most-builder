@@ -89,6 +89,8 @@ export function ZoningStep({ worksheetId, editable }: { worksheetId: string; edi
   const objects = useDraftObjects(worksheetId)
   const sku = objects.data?.sku_id
   const zones = useZones(sku)
+  const zoneLabel = (z?: { name: string; dsx_missing: boolean }) =>
+    z ? (z.dsx_missing ? t('workbench.distance.zones.missingName', { name: z.name }) : z.name) : '—'
   const m = useZoneMutations(sku ?? '', worksheetId)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [zone, setZone] = useState('')
@@ -128,7 +130,8 @@ export function ZoningStep({ worksheetId, editable }: { worksheetId: string; edi
             <span>{t('workbench.substep.picked', { count: picked.size })}</span>
             <select className="border rounded px-1 py-0.5" value={zone} onChange={e => setZone(e.target.value)} data-testid="zoning-zone">
               <option value="">{t('workbench.distance.objects.noZone')}</option>
-              {zones.data?.zones?.map(z => <option key={z.id} value={z.id}>{z.name}</option>)}
+              {/* DSX 已無的區域不能再歸進去（ADR-041 §3.5） */}
+              {zones.data?.zones?.filter(z => !z.dsx_missing).map(z => <option key={z.id} value={z.id}>{`${z.name} · ${z.dsx_zone_code}`}</option>)}
             </select>
             <button type="button" className="px-2 py-1 bg-blue-600 text-white rounded disabled:opacity-40" data-testid="zoning-assign"
               disabled={!picked.size || !zone || m.assign.isPending} onClick={() => void assign(zone, [...picked])}>
@@ -154,7 +157,7 @@ export function ZoningStep({ worksheetId, editable }: { worksheetId: string; edi
                 {t('workbench.substep.usage', { roles: o.roles.map(r => t(`workbench.substep.role.${r}`)).join('/'), count: o.draft_count })}
               </span>
               <span className={`text-xs ${o.zone_id ? 'text-slate-600' : 'text-amber-700'}`} data-testid="zoning-zone-name">
-                {o.zone_id ? (zones.data?.zones?.find(z => z.id === o.zone_id)?.name ?? '—') : t('workbench.substep.notAssigned')}
+                {o.zone_id ? zoneLabel(zones.data?.zones?.find(z => z.id === o.zone_id)) : t('workbench.substep.notAssigned')}
               </span>
             </li>
           ))}

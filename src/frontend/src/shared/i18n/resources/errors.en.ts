@@ -80,6 +80,7 @@ const errorsEn: ErrorCatalog = {
   VOCAB_CANDIDATE_NAME_TAKEN: 'This SKU already has a candidate object with that name',
   VOCAB_CANDIDATE_IN_USE: 'This candidate object is still used by rows and cannot be deleted; merge it instead',
   ROW_ID_TAKEN: 'A new row has an id already used by another worksheet; reload and save again',
+  ZONE_NOT_IN_DSX: 'This zone is no longer in DSX; objects cannot be assigned to it. Pick another zone',
   // ── Workspace drafts (ADR-038 D3) ───────────────────────────────────────
   DRAFT_INCOMPLETE: 'Some drafts were parsed incompletely; fill them in before confirming',
   DRAFT_STALE: 'Some drafts are out of date and were moved back to pending; review and confirm them again',

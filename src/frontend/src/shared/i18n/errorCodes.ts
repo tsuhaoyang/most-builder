@@ -59,6 +59,7 @@ export const ERROR_CODES = [
   'VOCAB_CANDIDATE_IN_USE',
   // 每列的處理紀錄（ADR-041）
   'ROW_ID_TAKEN',
+  'ZONE_NOT_IN_DSX',
   // 編輯區草稿（ADR-038 D3）
   'DRAFT_INCOMPLETE',
   'DRAFT_STALE',

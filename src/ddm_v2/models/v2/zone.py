@@ -1,4 +1,6 @@
-"""SKU 標準工作站的區域、DSX 座標快照、物件歸區（ADR-038 D5.1–D5.5；migration v2_0054）。
+"""SKU 標準工作站的區域、DSX 座標快照、物件歸區（ADR-038 D5.1–D5.5；migration v2_0054；ADR-041 §3.5／v2_0059）。
+
+ADR-041 §3.5：區域由 DSX 同步建立（DSX 編號 `dsx_zone_code`），類型固定五種（`ZONE_TYPES`），不提供手動新增。
 
 MOST 沒有工位：一個 SKU 一個標準工作站（D5.1），所以全部按 `skus.id` 保存，不按工序版本。
 座標是站內局部座標（公分，原點＝作業員站位），只來自使用者按「同步」時拉到的 DSX 快照（D5.4、I6）。
@@ -29,6 +31,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from ddm_v2.models.v2.base import Base, uuid_pk
 
+# ADR-041 §3.5：固定五種區域類型（DSX 回的 type 必須是其中之一）
+ZONE_TYPES = ("pick", "assembly", "tool", "trash", "fixture")
+
 
 def _now_col() -> Mapped[datetime]:
     return mapped_column(DateTime(timezone=True), nullable=False, server_default=text("NOW()"))
@@ -49,6 +54,7 @@ class ZoneCategory(Base):
     __table_args__ = (
         UniqueConstraint("code", name="uq_zone_categories_code"),
         CheckConstraint("code ~ '^[a-z][a-z0-9_]{0,39}$'", name="code_format"),
+        CheckConstraint("code IN ('pick','assembly','tool','trash','fixture')", name="fixed_codes"),
     )
 
 
@@ -61,6 +67,10 @@ class SkuPlacementSnapshot(Base):
     placement_revision: Mapped[int] = mapped_column(Integer, nullable=False)
     # [{object_id, x, y, z, point_source}]；point_source＝anchor｜station_local
     placements: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    # [{code, name, type, x, y, z}]：DSX 回的區域原樣（ADR-041 §3.5）
+    zones: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    # {code, x, y, z}：作業員身體中心；DSX 沒給為 null
+    operator: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     placement_count: Mapped[int] = mapped_column(Integer, nullable=False)
     synced_by: Mapped[str] = mapped_column(Text, nullable=False)
     synced_at: Mapped[datetime] = _now_col()
@@ -76,8 +86,11 @@ class SkuZone(Base):
     category_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("zone_categories.id", ondelete="RESTRICT"), nullable=False
     )
+    # DSX 顯示名稱（同步時覆寫）
     name: Mapped[str] = mapped_column(Text, nullable=False)
-    dsx_object_id: Mapped[str | None] = mapped_column(Text)
+    dsx_zone_code: Mapped[str] = mapped_column(Text, nullable=False)
+    # 最近一次同步 DSX 已無這個區域（仍有物件歸在它底下，所以留著；中心座標已清空）
+    dsx_missing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     center_x: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     center_y: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     center_z: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
@@ -90,7 +103,7 @@ class SkuZone(Base):
     updated_at: Mapped[datetime] = _now_col()
 
     __table_args__ = (
-        UniqueConstraint("sku_id", "name", name="uq_sku_zones_sku_name"),
+        UniqueConstraint("sku_id", "dsx_zone_code", name="uq_sku_zones_sku_code"),
         UniqueConstraint("id", "sku_id", name="uq_sku_zones_id_sku"),
         CheckConstraint(
             "(center_x IS NULL) = (center_y IS NULL) AND (center_y IS NULL) = (center_z IS NULL)",

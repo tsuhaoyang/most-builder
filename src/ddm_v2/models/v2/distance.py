@@ -41,6 +41,7 @@ class WiRowDistanceSuggestion(Base):
         PG_UUID(as_uuid=True), ForeignKey("sku_placement_snapshots.id", ondelete="SET NULL")
     )
     threshold_cm: Mapped[Decimal] = mapped_column(Numeric(8, 1), nullable=False)
+    # 建模政策的人端偏移（設定值）；實際用的人的位置記在 endpoints（DSX 有作業員身體中心時是 dsx_operator）
     person_offset_cm: Mapped[list[float]] = mapped_column(JSONB, nullable=False)
     modeling_policy_version_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("modeling_policy_versions.id", ondelete="RESTRICT")

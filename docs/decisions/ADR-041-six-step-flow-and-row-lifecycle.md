@@ -252,7 +252,7 @@ Specification        ObjectNotZoned、ParseIncomplete、DistanceMissing、Comput
 
 ## 6. F1 第一部分完成狀態（2026-12-11 起算；寫 2026-12-12，依審查建議，Howard 授權）
 
-F1 拆成兩部分。第一部分（每列處理紀錄）已落地；第二部分（區域改由 DSX 同步）未做。
+F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部分（區域改由 DSX 同步）未做。~~ 第二部分已落地（見本節末〈F1 第二部分完成狀態〉）。
 
 **落地**
 - `v2_0058`：`row_stages`、`row_events` 兩張表，加 `row_events` 的 append-only trigger（UPDATE、直接 DELETE 都拒絕，只放行刪工時表的 CASCADE）。
@@ -282,4 +282,38 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；第二部�
 - LB 回寫 `apply-offline`
 
 **拆分**
-- §3.5 區域改由 DSX 同步，移到 F1 第二部分，等真 DSX 欄位確認（見 §5）；先用假 DSX 定暫行介面。
+- §3.5 區域改由 DSX 同步，移到 F1 第二部分，等真 DSX 欄位確認（見 §5）；先用假 DSX 定暫行介面。~~（未做）~~ 已落地，見下節。
+
+### F1 第二部分完成狀態（2026-12-12，依審查建議，Howard 授權）
+
+§3.5 的區域改由 DSX 同步已落地，DSX 欄位格式是**暫行**，待真 DSX 確認（§5 第 1–3 點）。
+
+**資料（`v2_0059`）**
+- `zone_categories` 固定五種：`pick` 拿料區、`assembly` 組裝區、`tool` 工具區、`trash` 垃圾桶、`fixture` 治具區；CHECK `ck_zone_categories_fixed_codes`。
+- `sku_zones` 移除 `dsx_object_id` 與「同 SKU 名稱唯一」；新增 `dsx_zone_code`（同 SKU 唯一，`uq_sku_zones_sku_code`）與 `dsx_missing_at`。
+- `sku_placement_snapshots` 新增 `zones`、`operator`（jsonb）。
+- 開發期資料（區域、歸區、快照、距離建議）一律清除，不轉換（D6）。downgrade 有資料時拒絕。
+
+**暫行 DSX 格式**（`GET /api/v1/placements` 另回）
+- `zones: [{code, name, type, center_cm{x,y,z}}]`：必填；真的沒有區域要回 `[]`。
+- `operator: {code, body_center_cm{x,y,z}}`：選填。
+- 缺 `zones`、未知類型、重複編號、座標超範圍、缺 `center_cm` → 整份拒絕，視同 `DSX_UNREACHABLE` 502。
+
+**同步 `POST /skus/{id}/zones/sync`（analyst）**
+- 依 DSX 編號新增或更新區域：名稱取 DSX 顯示名稱，類型與中心座標照 DSX。
+- DSX 已無的區域：沒有物件歸在底下就刪；有物件就標 `dsx_missing_at`、清中心（不刪，提示人重新歸區）；DSX 之後又回該編號就恢復。
+- 上限 200 區，以**同步後的總數**計（DSX 回的區域加上留著的 DSX 已無區域），超過整份拒絕（422）。
+- 回傳 `added_zone_ids`、`missing_zone_ids`、`removed_count`；快照帶 `operator`。
+
+**`ZONE_NOT_IN_DSX`（422）**：不能新歸進 DSX 已無的區域；已經歸在那裡、重送現值的放行。後端與前端（歸區下拉排除 DSX 已無的區域，選項附 DSX 編號以分辨同名）都擋。
+
+**移除**
+- 端點：`POST /zone-categories`、`POST /skus/{id}/zones`、`PATCH /zones/{id}`、`DELETE /zones/{id}`、`GET /dsx/objects`。區域不再由使用者建立、改名、刪除或綁 DSX 物件。
+- 程式：`dsx_client.list_objects`、`DsxObject`；假 DSX 的 `/api/v1/objects`（現只剩 `placements`、`distance`）。
+- `ErrorCode.ZONE_IN_USE` 留在登記表，已無來源。
+- 前端區域區塊改為唯讀加「同步」，顯示 DSX 編號、類型、「DSX 已無」標記與作業員位置。
+
+**距離（暫行，待 Howard 確認，並待真 DSX 確認座標原點，§5 第 2、3 點）**
+- 人的位置優先用 DSX 作業員身體中心：最新快照有 `operator` 時，端點 `source=dsx_operator`；沒有才用建模政策的人端偏移（`source=person_offset`，ADR-040 D3）。區域中心的 `point_source=dsx_zone`。
+- 草稿計算的輸入指紋納入 `operator`，部署後已算過的草稿會一次判 `compute_stale`（開發期無害）。
+- `wi_row_distance_suggestions.person_offset_cm` 仍存政策設定值；實際用的位置看 `endpoints`。

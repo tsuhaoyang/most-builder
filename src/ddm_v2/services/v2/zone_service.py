@@ -1,22 +1,25 @@
-"""區域、DSX 座標同步、物件歸區（ADR-038 D5.1–D5.5，W7a）。
+"""區域、DSX 同步、物件歸區（ADR-038 D5.1–D5.5，W7a；ADR-041 §3.5）。
 
-- 區域按 SKU 保存（D5.1），綁 DSX 物件 id（D5.3）。中心座標**只**由 `sync_from_dsx` 寫入（D5.4、I6）：
-  使用者按「同步」→ 拉 DSX `GET /api/v1/placements` → 存一份快照 → 綁了物件的區域取該物件的量測點當中心。
-  沒按同步，3D 裡的拖動不會改變任何已存的座標。
+- 區域按 SKU 保存（D5.1），**只由 `sync_from_dsx` 建立與更新**（ADR-041 §3.5）：使用者按「同步」→ 拉 DSX
+  `GET /api/v1/placements` → 存一份快照 → 依 DSX 的區域（DSX 編號、名稱、類型、中心座標）新增或更新 `sku_zones`。
+  不提供手動新增、改名、改類型。沒按同步，3D 裡的拖動不會改變任何已存的座標（I6）。
+- DSX 少了某個區域：沒有物件歸在它底下就刪掉；還有就留著、標「DSX 已無」、清掉中心座標，提示人重新歸區。
+- 快照另存作業員身體中心座標；算距離時「人」的位置優先用它（沒有才用建模政策的人端偏移）。
 - 物件歸區：(SKU, 物件) → 區域，按 SKU 記住（D5.2 步驟 3）；物件是 `work_vocab_items`。
-- DSX 沒有認證，回應當不可信輸入（`dsx_client` 有筆數與字串上限、拒絕非有限數）。
+- DSX 沒有認證，回應當不可信輸入（`dsx_client` 有筆數與字串上限、拒絕非有限數與未知的區域類型）。
 
-權限只用既有四級角色（BL-ENG-19）：讀 viewer、寫 analyst、新增區域類別 admin。
+權限只用既有四級角色（BL-ENG-19）：讀 viewer、寫 analyst。
 """
 from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -37,24 +40,12 @@ class ZoneNotFound(Exception):
     pass
 
 
-class CategoryNotFound(Exception):
-    pass
+class ZoneNotInDsx(Exception):
+    """要把物件歸進「DSX 已無」的區域（沒有中心座標，算不出距離）。已經歸在那裡的不受影響。"""
 
-
-class CategoryExists(Exception):
-    pass
-
-
-class ZoneNameTaken(Exception):
-    pass
-
-
-class ZoneInUse(Exception):
-    """區域還有物件歸在它底下，不能刪（先取消歸區）。"""
-
-    def __init__(self, count: int) -> None:
-        super().__init__(f"還有 {count} 個物件歸在這個區域")
-        self.count = count
+    def __init__(self, ids: Sequence[uuid.UUID]) -> None:
+        super().__init__(", ".join(sorted(str(i) for i in ids)))
+        self.ids = list(ids)
 
 
 class TooManyZones(Exception):
@@ -75,6 +66,15 @@ class DsxMisconfigured(Exception):
     """DSX 整合開著但設定不完整（沒有 base URL）。"""
 
 
+@dataclass
+class SyncChanges:
+    added: list[uuid.UUID] = field(default_factory=list)
+    # DSX 已無、但還有物件歸在底下而留著的區域
+    missing: list[uuid.UUID] = field(default_factory=list)
+    # DSX 已無、沒有物件而刪掉的區域數
+    removed: int = 0
+
+
 # 每個 SKU 保留最近幾份座標快照（區域只引用最新一份；舊的留著查歷史，太舊的刪掉）
 KEEP_SNAPSHOTS_PER_SKU = 20
 
@@ -92,7 +92,8 @@ def point_of(x: Decimal | None, y: Decimal | None, z: Decimal | None) -> dict[st
 def zone_out(z: SkuZone) -> dict[str, Any]:
     return {
         "id": z.id, "sku_id": z.sku_id, "category_id": z.category_id, "name": z.name,
-        "dsx_object_id": z.dsx_object_id, "center": point_of(z.center_x, z.center_y, z.center_z),
+        "dsx_zone_code": z.dsx_zone_code, "dsx_missing": z.dsx_missing_at is not None,
+        "center": point_of(z.center_x, z.center_y, z.center_z),
         "center_snapshot_id": z.center_snapshot_id, "updated_at": z.updated_at,
     }
 
@@ -101,26 +102,22 @@ def snapshot_out(s: SkuPlacementSnapshot) -> dict[str, Any]:
     return {
         "id": s.id, "sku_id": s.sku_id, "dsx_station_id": s.dsx_station_id,
         "placement_revision": s.placement_revision, "synced_by": s.synced_by, "synced_at": s.synced_at,
-        "placement_count": s.placement_count,
+        "placement_count": s.placement_count, "operator": operator_point(s),
     }
+
+
+def operator_point(s: SkuPlacementSnapshot | None) -> dict[str, Any] | None:
+    """快照裡的作業員身體中心（DSX 沒給為 None）。`latest_snapshot` 會延後載入 placements，但 operator 照常載入。"""
+    op = s.operator if s is not None else None
+    if not op:
+        return None
+    return {"code": op["code"], "x": float(op["x"]), "y": float(op["y"]), "z": float(op["z"])}
 
 
 # ── 類別 ────────────────────────────────────────────────────────────────────
 
 async def list_categories(session: AsyncSession) -> list[ZoneCategory]:
     return list((await session.execute(select(ZoneCategory).order_by(ZoneCategory.sort_order, ZoneCategory.code))).scalars())
-
-
-async def add_category(
-    session: AsyncSession, *, code: str, name_zh: str, name_en: str, sort_order: int, actor: str
-) -> ZoneCategory:
-    if (await session.execute(select(ZoneCategory.id).where(ZoneCategory.code == code))).first():
-        raise CategoryExists(code)
-    cat = ZoneCategory(id=uuid.uuid4(), code=code, name_zh=name_zh, name_en=name_en, sort_order=sort_order,
-                       builtin=False, created_by=actor, created_at=_now())
-    session.add(cat)
-    await session.flush()
-    return cat
 
 
 # ── 區域 ────────────────────────────────────────────────────────────────────
@@ -138,7 +135,8 @@ async def _require_sku(session: AsyncSession, sku_id: uuid.UUID, *, lock: bool =
 
 async def list_zones(session: AsyncSession, sku_id: uuid.UUID) -> tuple[list[SkuZone], SkuPlacementSnapshot | None]:
     await _require_sku(session, sku_id)
-    zones = list((await session.execute(select(SkuZone).where(SkuZone.sku_id == sku_id).order_by(SkuZone.name))).scalars())
+    zones = list((await session.execute(
+        select(SkuZone).where(SkuZone.sku_id == sku_id).order_by(SkuZone.dsx_zone_code))).scalars())
     return zones, await latest_snapshot(session, sku_id)
 
 
@@ -147,87 +145,12 @@ async def latest_snapshot(session: AsyncSession, sku_id: uuid.UUID) -> SkuPlacem
     return (
         await session.execute(
             select(SkuPlacementSnapshot)
-            .options(defer(SkuPlacementSnapshot.placements))
+            .options(defer(SkuPlacementSnapshot.placements), defer(SkuPlacementSnapshot.zones))
             .where(SkuPlacementSnapshot.sku_id == sku_id)
             .order_by(SkuPlacementSnapshot.synced_at.desc(), SkuPlacementSnapshot.id.desc())
             .limit(1)
         )
     ).scalar_one_or_none()
-
-
-async def _require_category(session: AsyncSession, category_id: uuid.UUID) -> None:
-    if await session.get(ZoneCategory, category_id) is None:
-        raise CategoryNotFound(str(category_id))
-
-
-async def _name_taken(session: AsyncSession, sku_id: uuid.UUID, name: str, *, except_id: uuid.UUID | None = None) -> bool:
-    stmt = select(SkuZone.id).where(SkuZone.sku_id == sku_id, SkuZone.name == name)
-    if except_id is not None:
-        stmt = stmt.where(SkuZone.id != except_id)
-    return (await session.execute(stmt)).first() is not None
-
-
-async def create_zone(
-    session: AsyncSession, sku_id: uuid.UUID, *, category_id: uuid.UUID, name: str, dsx_object_id: str | None,
-    actor: str,
-) -> SkuZone:
-    await _require_sku(session, sku_id, lock=True)
-    await _require_category(session, category_id)
-    n = (await session.execute(select(func.count()).select_from(SkuZone).where(SkuZone.sku_id == sku_id))).scalar_one()
-    if n >= MAX_ZONES_PER_SKU:
-        raise TooManyZones(f"每個 SKU 最多 {MAX_ZONES_PER_SKU} 個區域")
-    if await _name_taken(session, sku_id, name):
-        raise ZoneNameTaken(name)
-    now = _now()
-    z = SkuZone(id=uuid.uuid4(), sku_id=sku_id, category_id=category_id, name=name, dsx_object_id=dsx_object_id,
-                created_by=actor, created_at=now, updated_at=now)
-    session.add(z)
-    await session.flush()
-    return z
-
-
-async def _lock_zone(session: AsyncSession, zone_id: uuid.UUID) -> SkuZone:
-    """鎖順序一律「先 SKU、再區域」（與新增、同步、歸區相同），避免互相等待而死結。"""
-    sku_id = (await session.execute(select(SkuZone.sku_id).where(SkuZone.id == zone_id))).scalar_one_or_none()
-    if sku_id is None:
-        raise ZoneNotFound(str(zone_id))
-    await _require_sku(session, sku_id, lock=True)
-    z = (await session.execute(
-        select(SkuZone).where(SkuZone.id == zone_id).with_for_update().execution_options(populate_existing=True)
-    )).scalar_one_or_none()
-    if z is None:
-        raise ZoneNotFound(str(zone_id))
-    return z
-
-
-async def patch_zone(session: AsyncSession, zone_id: uuid.UUID, fields: dict[str, Any], *, actor: str) -> SkuZone:
-    z = await _lock_zone(session, zone_id)
-    if fields.get("category_id") is not None:
-        await _require_category(session, fields["category_id"])
-        z.category_id = fields["category_id"]
-    if fields.get("name") is not None and fields["name"] != z.name:
-        if await _name_taken(session, z.sku_id, fields["name"], except_id=z.id):
-            raise ZoneNameTaken(fields["name"])
-        z.name = fields["name"]
-    if "dsx_object_id" in fields and fields["dsx_object_id"] != z.dsx_object_id:
-        z.dsx_object_id = fields["dsx_object_id"]
-        # 換了綁定的物件，舊座標就不屬於這個區域了；要重新同步
-        z.center_x = z.center_y = z.center_z = None
-        z.center_snapshot_id = None
-    z.updated_by = actor
-    z.updated_at = _now()
-    await session.flush()
-    return z
-
-
-async def delete_zone(session: AsyncSession, zone_id: uuid.UUID) -> None:
-    # 拿著 SKU 鎖計數：歸區也要先鎖 SKU，所以計數之後不會有人插進來
-    z = await _lock_zone(session, zone_id)
-    n = (await session.execute(select(func.count()).select_from(SkuObjectZone).where(SkuObjectZone.zone_id == z.id))).scalar_one()
-    if n:
-        raise ZoneInUse(n)
-    await session.delete(z)
-    await session.flush()
 
 
 # ── DSX ─────────────────────────────────────────────────────────────────────
@@ -241,18 +164,13 @@ def _dsx_settings() -> tuple[str, float]:
     return s.dsx_api_base_url, s.dsx_timeout_s
 
 
-async def dsx_objects() -> list[dsx_client.DsxObject]:
-    base_url, timeout_s = _dsx_settings()
-    return await dsx_client.list_objects(base_url=base_url, timeout_s=timeout_s)
-
-
 async def sync_from_dsx(
     session: AsyncSession, sku_id: uuid.UUID, *, actor: str
-) -> tuple[SkuPlacementSnapshot, SkuPlacementSnapshot | None, list[SkuZone], list[uuid.UUID], list[uuid.UUID]]:
-    """拉 DSX 座標、存快照、更新綁定區域的中心。
+) -> tuple[SkuPlacementSnapshot, SkuPlacementSnapshot | None, list[SkuZone], SyncChanges]:
+    """拉 DSX、存快照、依 DSX 的區域新增／更新／刪除 `sku_zones`（ADR-041 §3.5）。
 
-    回傳 (新快照, 前一份快照, 區域, 快照裡找不到物件的區域, 沒綁物件的區域)。前一份讓畫面提示
-    「DSX 站別或版本和上次不同」（DSX 共用一個場景，同步進哪個 SKU 靠使用者，D5.4）。
+    回傳 (新快照, 前一份快照, 同步後的區域, 變動)。前一份讓畫面提示「DSX 站別或版本和上次不同」
+    （DSX 共用一個場景，同步進哪個 SKU 靠使用者，D5.4）。
 
     呼叫端的 session 在這之前不能有未提交的寫入：呼叫 DSX 前會結束目前交易，等外部服務期間不占 DB 連線。
     """
@@ -263,40 +181,67 @@ async def sync_from_dsx(
     await session.commit()
     data = await dsx_client.get_placements(base_url=base_url, timeout_s=timeout_s)
     await _require_sku(session, sku_id, lock=True)
+    existing = {z.dsx_zone_code: z for z in (await session.execute(
+        select(SkuZone).where(SkuZone.sku_id == sku_id).with_for_update()
+    )).scalars()}
+    dsx_codes = {z.code for z in data.zones}
+    gone = [z for c, z in existing.items() if c not in dsx_codes]
+    in_use = set((await session.execute(
+        select(SkuObjectZone.zone_id).where(SkuObjectZone.zone_id.in_([z.id for z in gone]))
+    )).scalars()) if gone else set()
+    # 上限算同步後的總數：DSX 這次的區域＋DSX 已無但還有物件而留著的
+    total = len(data.zones) + len(in_use)
+    if total > MAX_ZONES_PER_SKU:
+        raise TooManyZones(f"同步後會有 {total} 個區域，每個 SKU 最多 {MAX_ZONES_PER_SKU} 個")
     previous = await latest_snapshot(session, sku_id)
-    points = {p.object_id: p for p in data.placements}
     now = _now()
+    op = data.operator
     snap = SkuPlacementSnapshot(
         id=uuid.uuid4(), sku_id=sku_id, dsx_station_id=data.station_id, placement_revision=data.placement_revision,
         placements=[{"object_id": p.object_id, "x": p.x, "y": p.y, "z": p.z, "point_source": p.point_source}
                     for p in data.placements],
+        zones=[{"code": z.code, "name": z.name, "type": z.type, "x": z.x, "y": z.y, "z": z.z} for z in data.zones],
+        operator={"code": op.code, "x": op.x, "y": op.y, "z": op.z} if op else None,
         placement_count=len(data.placements), synced_by=actor, synced_at=now,
     )
     session.add(snap)
     await session.flush()
-    zones = list((await session.execute(
-        select(SkuZone).where(SkuZone.sku_id == sku_id).order_by(SkuZone.name).with_for_update()
-    )).scalars())
-    missing: list[uuid.UUID] = []
-    unbound: list[uuid.UUID] = []
-    for z in zones:
-        if not z.dsx_object_id:
-            unbound.append(z.id)
-            continue
-        p = points.get(z.dsx_object_id)
-        if p is None:
-            # 不沿用舊座標：快照裡沒有就是現在不知道它在哪，算距離時會明確回報
-            missing.append(z.id)
-            z.center_x = z.center_y = z.center_z = None
-            z.center_snapshot_id = None
-        else:
-            z.center_x, z.center_y, z.center_z = (Decimal(str(round(v, 2))) for v in (p.x, p.y, p.z))
-            z.center_snapshot_id = snap.id
+    cats = {c.code: c.id for c in (await session.execute(select(ZoneCategory))).scalars()}
+    changes = SyncChanges()
+    for dz in data.zones:
+        z = existing.pop(dz.code, None)
+        if z is None:
+            z = SkuZone(id=uuid.uuid4(), sku_id=sku_id, dsx_zone_code=dz.code, created_by=actor, created_at=now)
+            session.add(z)
+            changes.added.append(z.id)
+        z.name = dz.name
+        z.category_id = cats[dz.type]
+        z.center_x, z.center_y, z.center_z = (Decimal(str(round(v, 2))) for v in (dz.x, dz.y, dz.z))
+        z.center_snapshot_id = snap.id
+        z.dsx_missing_at = None
         z.updated_by = actor
         z.updated_at = now
+    # DSX 已無的區域：沒有物件歸在它底下就刪；有就留著標「DSX 已無」，不沿用舊座標（現在不知道它在哪）。
+    # 拿著 SKU 鎖判斷：歸區也要先鎖 SKU，所以判斷之後不會有人插進來
+    if existing:
+        for z in existing.values():
+            if z.id in in_use:
+                if z.dsx_missing_at is None:
+                    z.dsx_missing_at = now
+                z.center_x = z.center_y = z.center_z = None
+                z.center_snapshot_id = None
+                z.updated_by = actor
+                z.updated_at = now
+                changes.missing.append(z.id)
+            else:
+                await session.delete(z)
+                changes.removed += 1
     await session.flush()
     await _prune_snapshots(session, sku_id)
-    return snap, previous, zones, missing, unbound
+    zones = list((await session.execute(
+        select(SkuZone).where(SkuZone.sku_id == sku_id).order_by(SkuZone.dsx_zone_code)
+    )).scalars())
+    return snap, previous, zones, changes
 
 
 async def _prune_snapshots(session: AsyncSession, sku_id: uuid.UUID) -> None:
@@ -341,12 +286,14 @@ async def set_object_zones(
     if missing := [v for v in to_assign if v not in found]:
         raise VocabNotFound(missing)
     zone_ids = {z for z in wanted.values() if z is not None}
+    missing_zones: set[uuid.UUID] = set()
     if zone_ids:
-        ok = set((await session.execute(
-            select(SkuZone.id).where(SkuZone.id.in_(list(zone_ids)), SkuZone.sku_id == sku_id)
-        )).scalars())
-        if bad := sorted(zone_ids - ok, key=str):
+        found_zones = (await session.execute(
+            select(SkuZone.id, SkuZone.dsx_missing_at).where(SkuZone.id.in_(list(zone_ids)), SkuZone.sku_id == sku_id)
+        )).all()
+        if bad := sorted(zone_ids - {z for z, _ in found_zones}, key=str):
             raise ZoneNotFound(", ".join(str(b) for b in bad))
+        missing_zones = {z for z, m in found_zones if m is not None}
     existing = {
         r.vocab_item_id: r
         for r in (await session.execute(
@@ -354,6 +301,10 @@ async def set_object_zones(
             .with_for_update()
         )).scalars()
     }
+    # ADR-041 §3.5：不能新歸進 DSX 已無的區域；已經在那裡的（整批重送現值）放行
+    if into_missing := [v for v, z in wanted.items()
+                        if z in missing_zones and (existing.get(v) is None or existing[v].zone_id != z)]:
+        raise ZoneNotInDsx(into_missing)
     now = _now()
     for vocab_id, zone_id in wanted.items():
         row = existing.get(vocab_id)
