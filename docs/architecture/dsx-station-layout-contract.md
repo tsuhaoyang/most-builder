@@ -1,0 +1,163 @@
+# MOST ↔ DSX 工作站設置契約（v3）
+
+**狀態：** 📤 正式版，待 DSX 團隊確認（文末〈待 DSX 回覆〉）
+**文件類型：** 跨專案契約（MOST 對 DSX 的需求與格式；DSX 照此開發。由 Howard 轉交 DSX repo）
+**建立日期：** 2026-12-12（2026-12-12，SKU 設置版本制，Howard 授權）
+**依據：** [ADR-041](../decisions/ADR-041-six-step-flow-and-row-lifecycle.md) §3.5〈修訂：SKU 設置版本制〉、
+[ADR-038](../decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md) D5
+**取代：** 舊的 `GET /api/v1/placements`、`GET /api/v1/objects`、`POST /api/v1/distance` 不再被 MOST 的新流程使用，本契約不保留它們
+（歷史原文見 [dsx-integration-api-contract-draft.md](dsx-integration-api-contract-draft.md)、[dsx-changes-for-adr-038.md](dsx-changes-for-adr-038.md)）。
+
+## 1. 概念與流程
+
+MOST 為每個 SKU 保存「工作站設置」的**版本**。一個版本包含區域（編號、名稱、類型、中心座標）、作業員身體中心，以及 DSX 自己的完整場景資料 `scene`。
+MOST 是版本的正本；DSX 只負責讓 IE 在 3D 畫面調整場景，並在 MOST 要求時回報目前場景。
+
+1. SKU 還沒有任何設置：MOST 呼叫 `POST /api/v1/sessions`（`mode=edit`、`base.type=original`），請 DSX 開「原始工作站」，MOST 把回傳的 `embed_url` 嵌進步驟 1 的畫面。
+2. IE 在 DSX 畫面調整（移動、新增、刪除區域，調整作業員位置）。
+3. 調整完，IE 在 MOST 按「擷取目前設置」。MOST 呼叫 `GET /api/v1/sessions/{session_id}/layout`，取回區域、作業員位置與 `scene`，存成該 SKU 的新版本。**存檔流程由 MOST 觸發，DSX 不做存檔。**
+4. 版本存了不可修改。要改只能以最新版為底：MOST 呼叫 `POST /api/v1/sessions`（`mode=edit`、`base.type=scene`，`scene` 是最新版存的內容），IE 調整後再擷取，存成下一版。
+5. 看歷史設置：MOST 以該版存的 `scene` 呼叫 `POST /api/v1/sessions`（`mode=view`、`base.type=scene`）。DSX 場景必須唯讀；這種 session 不能被存成新版本。
+6. 用完 MOST 呼叫 `DELETE /api/v1/sessions/{session_id}` 關閉；MOST 沒關也沒關係，session 逾時（建議 1 小時）DSX 自動關閉。
+
+重點規則：
+
+- **版本號由 MOST 發**（每個 SKU 從 1 遞增）。DSX 自己的 revision 若有，只當參考，不影響 MOST。
+- **`scene` 是 DSX 自己的完整場景資料，MOST 原樣保存、原樣送回，不解讀。** 單份序列化後上限 1 MB。**DSX 要保證舊版 scene 永遠讀得回來**（見〈待 DSX 回覆〉）。
+- 設置按 SKU（MOST 端；不同廠區的同一個 SKU 編號是不同的 SKU）。DSX 不需要保存設置，`site_code`、`sku_code` 只供 DSX 顯示與稽核。
+- DSX 沒有認證，只在內網；MOST 是呼叫方，瀏覽器不直連 DSX 的 API（只有 iframe 載入 `embed_url`）。
+- 區域內的 `objects` 清單**選填、盡力而為**：DSX 沒有所有物件的 3D 模型，沒模型的物件不會出現，仍由使用者在 MOST 手動歸區。MOST 只用這份清單做「建議歸區」，不當完整名單。
+
+## 2. 座標系
+
+- 單位：公分。
+- 原點＝**作業員站位**（不是工作站原點）。區域中心與作業員身體中心都是以此為原點的站內局部座標。
+- +X＝作業員右手邊，+Y＝正前方，+Z＝向上。
+- MOST 只算兩點間的直線距離，再依建模政策門檻決定伸手或走動；不使用 DSX 的路徑或距離。
+
+## 3. 端點
+
+三支端點都在 DSX 的 `/api/v1` 下。MOST 的 DSX 位址由設定（`DDM_DSX_API_BASE_URL`）決定。
+
+### 3.1 `POST /api/v1/sessions`
+
+建立編輯或唯讀的 session。
+
+請求：
+
+```json
+{
+  "site_code": "TW-HQ",
+  "sku_code": "SKU-0001",
+  "mode": "edit",
+  "base": {"type": "original"}
+}
+```
+
+`base` 為下列之一：
+
+- `{"type": "original"}`：開 DSX 的原始工作站。
+- `{"type": "scene", "scene": <MOST 保存的 scene，原樣>}`：還原該場景。
+
+欄位：
+
+| 欄位 | 說明 |
+|---|---|
+| `site_code` | MOST 的廠區 `external_code`；只供 DSX 顯示與稽核 |
+| `sku_code` | SKU 編號；只供 DSX 顯示與稽核 |
+| `mode` | `edit` 或 `view`。`view` 時 DSX 場景唯讀 |
+| `base` | 見上 |
+
+回應 200：
+
+```json
+{"session_id": "b7f3c1d2-5e0a-4a1e-9d0c-3f2a6c9e1a11", "embed_url": "http://dsx.internal:8000/embed/b7f3c1d2-5e0a-4a1e-9d0c-3f2a6c9e1a11"}
+```
+
+- `session_id`：非空字串。
+- `embed_url`：MOST 把它放進 iframe。必須是 http(s)，且主機與連接埠和 MOST 設定的 DSX 位址相同，否則 MOST 拒絕（視同 `DSX_UNREACHABLE`）。
+- session 逾時（建議 1 小時）自動關閉。
+
+### 3.2 `GET /api/v1/sessions/{session_id}/layout`
+
+回報該 session 目前的場景。
+
+回應 200：
+
+```json
+{
+  "mode": "edit",
+  "ready": true,
+  "operator": {"code": "OP-1", "body_center_cm": {"x": 0, "y": 0, "z": 95}},
+  "zones": [
+    {
+      "code": "PICK-01",
+      "name": "左側拿料區",
+      "type": "pick",
+      "center_cm": {"x": -45.5, "y": 30, "z": 80},
+      "objects": [{"code": "SCREW-M3", "label_zh": "M3 螺絲"}]
+    },
+    {"code": "ASM-01", "name": "組裝區", "type": "assembly", "center_cm": {"x": 0, "y": 40, "z": 85}}
+  ],
+  "scene": {"…": "DSX 自己的完整場景資料，MOST 不解讀"}
+}
+```
+
+- `ready=false`（3D 場景還沒載入完）要明說，不能回空的 `zones`；也可改回 HTTP 409。兩者 MOST 都視為「未就緒」。`ready=false` 時其他欄位可省略。
+- `operator` 可省略或為 `null`，視同沒給。
+- `objects` 可省略。
+- session 不存在或已逾時：HTTP 404。
+
+### 3.3 `DELETE /api/v1/sessions/{session_id}`
+
+關閉 session。已關閉或不存在也回成功（冪等，200 或 204）。
+
+## 4. 欄位規則與 MOST 的拒絕條件
+
+以下任一不符，MOST **整份拒絕、不收一半、不截斷**，視同 `DSX_UNREACHABLE`（502）：
+
+- 回應不是 JSON 物件，或必填欄位缺漏、型別不符。
+- `mode` 不是 `edit` 或 `view`（`GET layout` 的 `mode` 也要是這兩者之一）。
+- `zones` 缺漏（沒有區域要回 `[]`）。
+- `type` 不在 `pick`（拿料區）／`assembly`（組裝區）／`tool`（工具區）／`trash`（垃圾桶）／`fixture`（治具區）。
+- `code` 為空、超過 200 字，或在同一場景重複。
+- `name` 超過 200 字。
+- 座標不是有限數，或任一軸絕對值 > 1000。缺 `center_cm` 也拒絕。
+- `zones` 超過 200 個，或單一區域的 `objects` 超過 200 個。
+- `scene` 缺漏、不是 JSON 物件，或序列化後超過 1 MB。
+- `embed_url` 不是 http(s)，或主機與連接埠和 MOST 設定的 DSX 位址不同。
+
+## 5. 錯誤對應
+
+| DSX 回應或情況 | MOST 回給使用者 |
+|---|---|
+| 連不到、逾時、格式不符 | `DSX_UNREACHABLE` 502 |
+| DSX 未開（MOST 設定未啟用） | `DSX_DISABLED` 503 |
+| `ready=false` 或 HTTP 409 | `DSX_NOT_READY` 409 |
+| `GET layout` 404（session 不存在或已逾時） | `LAYOUT_SESSION_EXPIRED` 409 |
+| 擷取時 `mode≠edit` | `LAYOUT_SESSION_READ_ONLY` 409 |
+
+## 6. 範例：建立唯讀 session 還原歷史版本
+
+```json
+POST /api/v1/sessions
+{
+  "site_code": "TW-HQ",
+  "sku_code": "SKU-0001",
+  "mode": "view",
+  "base": {"type": "scene", "scene": {"…": "MOST 先前從 GET layout 取得並原樣保存的 scene"}}
+}
+```
+
+```json
+200
+{"session_id": "c1d2e3f4-0000-4000-8000-000000000002", "embed_url": "http://dsx.internal:8000/embed/c1d2e3f4-0000-4000-8000-000000000002"}
+```
+
+## 7. 待 DSX 回覆
+
+1. 欄位名稱與結構是否照本文。
+2. 座標原點是否照「作業員站位」提供區域中心與作業員身體中心。
+3. 原始工作站如何由 `site_code`／`sku_code` 決定：是否所有 SKU 共用同一個預設場景。
+4. `scene` 的版本相容承諾：舊版 scene 是否永遠能被還原（DSX 升級後仍可讀）。
+5. `embed_url` 在 iframe 的行為：sandbox 限制、是否能用 `postMessage` 通知 MOST「調整完成」（可選；沒有也可，使用者按 MOST 的「擷取目前設置」即可）。

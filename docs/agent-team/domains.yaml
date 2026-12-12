@@ -15,7 +15,7 @@
 #   - 來源範本：line-balance_stream-weaver_v2/docs/agent-team/domains.yaml（commit 2b59ddc）。
 
 version: 1
-updated: 2026-11-22
+updated: 2026-12-12
 
 # 不歸任何領域的業務檔白名單（check_agent_config.py check_8 消費）。
 # 判準：純結構／框架接線／設定／通用基底，無業務邏輯，改它不需要領域守衛。每條附理由。
@@ -418,8 +418,8 @@ domains:
       - 所有使用者可見資料欄位中英皆可用；機器翻譯標「待覆核」，不進 TMU（ADR-040 D4、ADR-032，2026-12-10，ADR-040，Howard 核可）
 
   - id: spatial-distance
-    title: 區域、DSX 座標快照、物件歸區與自動算距離（ADR-038 D5）
-    anchors: [zone_service, sync_from_dsx, set_object_zones, worksheet_objects, dsx_client]
+    title: SKU 設置版本、區域、物件歸區與自動算距離（ADR-038 D5；ADR-041 §3.5 版本制）
+    anchors: [zone_service, capture_layout, layout_service, set_object_zones, worksheet_objects, dsx_client]
     paths:
       - "src/ddm_v2/services/v2/zone_service.py"
       - "src/ddm_v2/api/routes/v2/zone.py"
@@ -428,6 +428,11 @@ domains:
       - "src/ddm_v2/services/v2/dsx_client.py"
       - "migrations/versions_v2/v2_0054_sku_zones.py"
       - "migrations/versions_v2/v2_0059_dsx_zones.py"
+      - "migrations/versions_v2/v2_0060_sku_layout_versions.py"
+      # F1c：SKU 設置版本制（程式稍後新增）
+      - "src/ddm_v2/services/v2/layout_service.py"
+      - "src/ddm_v2/api/routes/v2/layout.py"
+      - "src/ddm_v2/models/v2/layout.py"
       - "tests/integration/test_zones.py"
       - "tests/unit/test_dsx_client_w7.py"
       - "scripts/dsx_dummy_server.py"
@@ -451,22 +456,26 @@ domains:
       - docs/roadmap/adr-038-delivery-plan.md
       - docs/decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md
       - docs/decisions/ADR-041-six-step-flow-and-row-lifecycle.md
-    keywords: [zone, 區域, dsx, placement, 座標, 快照, snapshot, 歸區, 距離, distance, reach, foot, 標準工作站]
+      - docs/architecture/dsx-station-layout-contract.md
+    keywords: [zone, 區域, dsx, layout, 設置, 版本, capture, 擷取, scene, session, 座標, 歸區, 距離, distance, reach, foot, 標準工作站]
     invariants:
-      - 區域、座標快照、物件歸區一律按 SKU（skus.id）保存，不按工序版本、不按廠區；不新增工位主數據（ADR-038 D5.1）
-      - 區域中心座標只由「從 DSX 同步」寫入並記快照 id；不即時查 DSX，3D 裡的拖動在下次同步前不改變任何已存座標（ADR-038 D5.4、I6）
-      - ~~快照裡找不到綁定物件時清空中心並回報；換綁 DSX 物件清空中心~~ 已被取代（2026-12-12，依審查建議，Howard 授權；ADR-041 §3.5）。區域不再綁 DSX 物件；同步時 DSX 已無的區域：沒有物件歸區就刪，有物件就標 `dsx_missing_at`、清空中心（不沿用舊座標），DSX 回來時恢復；回傳 `added_zone_ids`、`missing_zone_ids`、`removed_count`
-      - 區域只由 `POST /skus/{id}/zones/sync` 建立與更新（名稱取 DSX 顯示名稱，類型與中心照 DSX）；沒有手動新增、改名、刪除、綁物件的端點，也沒有 `GET /dsx/objects`；類別固定五種 `pick`／`assembly`／`tool`／`trash`／`fixture`（CHECK `ck_zone_categories_fixed_codes`），不可自訂（ADR-041 §3.5，2026-12-12，依審查建議，Howard 授權）
-      - '`dsx_zone_code`（DSX 編號）同 SKU 唯一；同步後區域總數（DSX 回的加上留著的 DSX 已無區域）上限 200，超過整份拒絕 422（ADR-041 §6，2026-12-12，依審查建議，Howard 授權）'
-      - 暫行 DSX 格式（待真 DSX 確認）：`GET /api/v1/placements` 的 `zones` 必填（真的沒有要回 `[]`）、`operator` 選填；缺 `zones`、未知類型、重複編號、座標超範圍、缺 center 一律整份拒絕，視同 `DSX_UNREACHABLE` 502，不截斷、不猜（ADR-041 §6，2026-12-12，依審查建議，Howard 授權）
-      - 不能新歸進 DSX 已無的區域：422 `ZONE_NOT_IN_DSX`；已歸在那裡、重送現值的放行；前後端都擋（歸區下拉排除 DSX 已無的區域）（ADR-041 §6，2026-12-12，依審查建議，Howard 授權）
-      - 「人」的位置優先序（已確認，2026-12-12，Howard 授權）：該 SKU 最近一次 DSX 同步的快照有作業員身體中心 → 用它（endpoint `source=dsx_operator`）；沒有才用建模政策人端偏移（`person_offset`）；區域中心 `point_source=dsx_zone`。草稿計算的輸入指紋含 `operator`；`wi_row_distance_suggestions.person_offset_cm` 仍存政策值，實際位置看 `endpoints`（ADR-041 §6、ADR-040 D3，2026-12-12，依審查建議，Howard 授權）
-      - 座標原點＝作業員站位（不是工作站原點）：DSX 區域中心與作業員身體中心都是以作業員站位為原點的站內局部座標（公分，Z 朝上）；假 DSX 照此（作業員身體中心 (0,0,95)）。真 DSX 是否照此提供待 DSX 確認，MOST 的設計與計算不因此改變（ADR-041 §2.3、§5 第 3 點，2026-12-12，Howard 授權）
-      - DSX 設置（區域、中心座標、作業員位置、物件歸區）一律跟著該 SKU，不跨 SKU、不跨廠區；不同廠區的同一個 SKU 編號是不同的 SKU（skus 掛在廠區→產品底下），各自有自己的設置（ADR-041 §2.3，2026-12-12，Howard 授權）
-      - DSX 三種失敗分開回報（未開 503 DSX_DISABLED、連不到 502 DSX_UNREACHABLE、未就緒 409 DSX_NOT_READY）；~~物件清單連不到回 available=false~~ 已隨 `GET /dsx/objects` 移除（2026-12-12，ADR-041 §3.5）；DSX 失敗一律以上述錯誤碼回報，不偽裝成空區域清單（ADR-038 D5.4）
-      - DSX 沒有認證：瀏覽器不直連 DSX；DSX 回應當不可信輸入（本文 ≤ 2 MB、≤ 2000 筆，超過整份拒絕不截斷；字串 ≤ 200；座標 |v| ≤ 1000 cm 且為有限數；拒絕重複 id；station_id 必填；placement_revision 0..2^31-1）
-      - 鎖順序一律先 SKU 再區域；物件歸區只接受未刪除且啟用的物件；呼叫 DSX 前先結束資料庫交易（不在等 DSX 時佔連線）
-      - 物件歸區的區域必須屬於同一 SKU（複合 FK）；~~區域還有物件歸區時不能刪（ZONE_IN_USE）~~ 已取代（2026-12-12，ADR-041 §3.5）：沒有刪除端點，同步時有物件歸區的區域不刪、改標 DSX 已無；`ZONE_IN_USE` 留在登記表但已無來源
+      - '設置版本、區域、物件歸區一律按 SKU（skus.id）保存，不按工序版本、不按廠區；不新增工位主數據（ADR-038 D5.1）。區域與物件歸區屬於 `sku_layout_versions` 的某一版（`layout_version_id`）（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - '~~區域中心座標只由「從 DSX 同步」寫入並記快照 id；3D 裡的拖動在下次同步前不改變任何已存座標（ADR-038 D5.4、I6）~~ 同步覆寫已被版本制取代（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）。座標只在「擷取」時寫入新版本，不即時查 DSX；擷取後在 DSX 的拖動不改變任何已存版本（ADR-038 I6 精神不變，正本由快照改為版本）'
+      - '~~快照裡找不到綁定物件時清空中心；區域只由 `POST /skus/{id}/zones/sync` 建立與更新；`dsx_missing_at`、`added_zone_ids`／`missing_zone_ids`／`removed_count`~~ 同步覆寫與「DSX 已無」已被版本制取代（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）。`POST /skus/{id}/zones/sync`、`GET /skus/{id}/zones`、`GET／PUT /skus/{id}/object-zones` 已移除；`sku_zones` 沒有 `dsx_missing_at` 與 `center_snapshot_id`；區域類別固定五種 `pick`／`assembly`／`tool`／`trash`／`fixture`（CHECK `ck_zone_categories_fixed_codes`），不可自訂'
+      - '設置版本不可變：`sku_layout_versions` 與其 `sku_zones` 建立後不得 UPDATE（DB trigger 擋），DELETE 只放行 SKU 刪除的 CASCADE（作法同 `row_events`）；要改只能以最新版為底擷取成下一版。`version_no` 由 MOST 發，每 SKU 從 1 遞增（同 SKU 唯一）；DSX 自己的 revision 只當參考（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - '`scene` 是 DSX 的完整場景資料，MOST 原樣保存（jsonb 必填，記 `scene_hash`、`scene_bytes`）、原樣送回 DSX，不解讀、不改寫、不從中推導區域或座標；單份序列化後 ≤ 1 MB，超過整份拒絕。歷史版本以 `mode=view` 唯讀還原，不能擷取成新版本（擷取時 session `mode≠edit` → 409 `LAYOUT_SESSION_READ_ONLY`）（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - '擷取（capture）：先鎖 SKU；內容（區域、作業員、`scene_hash`）與最新版完全相同就不建新版、回 unchanged；否則 `version_no`＝最大值＋1。物件歸區從「擷取前的最新版」依區域編號（`dsx_zone_code`）帶到新版，區域已不存在的歸區不帶並回報掉了幾筆。`base_version_id` 由呼叫端帶入、驗證屬於同 SKU；不是最新版時仍可存並回報 `based_on_latest=false`。「存成新版本」只由 MOST 的「擷取目前設置」觸發，DSX 不做存檔流程（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - '工時表釘版：`most_worksheets.layout_version_id`（可空、FK SET NULL，服務層驗證與工時表同 SKU）。第一次需要時（算距離、看或改物件歸區）固定釘在當時的最新版，只在草稿版本寫入、已凍結版本不寫入；之後 SKU 出新版，舊工時表不自動變。SKU 還沒有任何版本時不釘，距離回 `not_assigned`／`zone_not_synced`。改用新版只經 `POST /worksheets/{id}/layout-version`（草稿限定）：把舊版有歸區、新版沒有歸區且區域編號仍存在的物件補帶過去，並刪除該工時表已存的距離建議（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - '物件歸區（`sku_object_zones`）按版本，主鍵 (`layout_version_id`, `vocab_item_id`)，`zone_id` 須是同一版本的區域（複合 FK）；它是 MOST 使用者資料，**可編輯**（區域與版本本身不可變）。讀寫走 `GET／PUT /worksheets/{id}/object-zones`（取代 `/skus/{id}/object-zones`），PUT 不能把物件歸進不屬於釘住版本的區域，否則 422 `ZONE_NOT_IN_LAYOUT`（取代 `ZONE_NOT_IN_DSX`）；歸區只接受未刪除且啟用的物件（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - '「人」的位置優先序（沿用 2026-12-12 Howard 授權，來源改為釘住的版本）：該工時表釘住版本的 `operator` 有身體中心 → 用它（endpoint `source=dsx_operator`）；沒有才用建模政策人端偏移（`person_offset`）；區域中心 `point_source=dsx_zone`。草稿計算的輸入指紋含 `operator` 與釘住的版本。`wi_row_distance_suggestions.person_offset_cm` 仍存政策值，實際位置看 `endpoints`；該表以 `layout_version_id`（FK SET NULL）取代 `snapshot_id`（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - '座標原點＝作業員站位（不是工作站原點）：DSX 區域中心與作業員身體中心都是以作業員站位為原點的站內局部座標（公分，+X 右手邊、+Y 正前方、+Z 向上）；MOST 只算直線距離。真 DSX 是否照此提供待 DSX 確認（契約〈待 DSX 回覆〉），MOST 的設計與計算不因此改變（ADR-041 §2.3、§5，2026-12-12，Howard 授權）'
+      - 'DSX 設置（版本、區域、中心座標、作業員位置、物件歸區）一律跟著該 SKU，不跨 SKU、不跨廠區；不同廠區的同一個 SKU 編號是不同的 SKU（skus 掛在廠區→產品底下），各自有自己的版本序列（ADR-041 §2.3，2026-12-12，Howard 授權）。`site_code`（廠區 `external_code`）與 `sku_code` 只供 DSX 顯示與稽核'
+      - 'DSX 契約是 sessions 三端點（`POST /api/v1/sessions`、`GET /api/v1/sessions/{id}/layout`、`DELETE /api/v1/sessions/{id}`），正本見 `docs/architecture/dsx-station-layout-contract.md`；`GET /api/v1/placements`、`GET /api/v1/objects`、`POST /api/v1/distance` 不再被新流程使用、契約不保留（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - 'DSX 回應當不可信輸入，不合就整份拒絕、不截斷、不猜，視同 `DSX_UNREACHABLE` 502：`zones` 必填（沒有要回 `[]`）；`type` 限五種；`code` 非空、≤200 字、同場景唯一；`name` ≤200 字；座標有限數且 |v| ≤ 1000；`zones` ≤200、單區 `objects` ≤200；`scene` 必填、JSON 物件、≤1 MB；`mode` 必須是 `edit` 或 `view`；缺 `operator` 或為 null 視同沒給。區域內 `objects` 選填、盡力而為：DSX 沒有所有物件的 3D 模型，只用於「建議歸區」，不得當完整名單，沒模型的物件仍由使用者在 MOST 手動歸區（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - '`embed_url` 必須是 http(s)，且主機與連接埠和 MOST 設定的 DSX 位址（`DDM_DSX_API_BASE_URL`）相同，否則拒絕（`DSX_UNREACHABLE`）；DSX 沒有認證，瀏覽器不直連 DSX 的 API，只有 iframe 載入 `embed_url`（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - 'DSX 失敗分開回報：未開 503 `DSX_DISABLED`、連不到或格式不符 502 `DSX_UNREACHABLE`、未就緒（`ready=false` 或 DSX 409）409 `DSX_NOT_READY`、session 404 → 409 `LAYOUT_SESSION_EXPIRED`；版本不存在 404 `LAYOUT_NOT_FOUND`；一律以錯誤碼回報，不偽裝成空區域清單（ADR-038 D5.4）（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - '角色：讀版本（`GET /skus/{id}/layouts`、`GET /layouts/{id}`、`GET /worksheets/{id}/layout`）viewer；`POST .../layout-sessions` 的 `edit`、`layouts/capture`、`DELETE .../layout-sessions/{session_id}`、`PUT /worksheets/{id}/object-zones`、`POST /worksheets/{id}/layout-version` 為 analyst；`mode=view` 只要 viewer 且必須給 `layout_version_id`（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
+      - '鎖順序：擷取先鎖 SKU；工時表釘版與改用新版先鎖工時表再讀版本；呼叫 DSX 前先結束資料庫交易（不在等 DSX 時佔連線）（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉）'
       - 算出的距離只是建議（帶出處），不直接寫入 TMU 路徑；MOST 只算公分，TMU 一律由引擎算（ADR-031 I1、I4、I5）
       - 套用距離建議是列級：該列每一格都是 `suggested` 才套用，且請求要帶 `computed_at`（使用者看到的那次計算）與 `base_revision`；否則 409 `DISTANCE_NOT_APPLICABLE`／`DISTANCE_SUGGESTION_CHANGED`，不做格位級部分套用。成功走整份存檔，目標列 `distance_status=confirmed`（ADR-038 D5.6，2026-11-24 W7b）
       - 前端整份存檔只對使用者在畫面上改過距離狀態的列帶 `distance_status`（store 的 `distanceStatusChanged`），其餘列不帶；每列都帶會繞過 W7b「改了距離輸入就退回」（ADR-038 D6，2026-11-24 W8）

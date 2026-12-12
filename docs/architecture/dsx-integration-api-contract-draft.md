@@ -1,6 +1,7 @@
 # DSX 整合 API 契約草案（MVP，v2）
 
 **狀態：** ⏳ 草案——先建 MVP、邊做邊調（User 2026-08-24 裁決，不卡在 ADR-031 正式核可才動工）
+**追記（2026-12-12，SKU 設置版本制，Howard 授權）**：MOST 與 DSX 的現行契約改為 sessions 三端點，見 [dsx-station-layout-contract.md](dsx-station-layout-contract.md)；`GET /api/v1/placements`、`GET /api/v1/objects`、`POST /api/v1/distance` 不再被新流程使用，本文不再維護（原文保留備查）。
 **2026-11-23，ADR-038 追記：** [ADR-038](../decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md) D5 調整本文方向，下列各項優先於本文原述（原文保留備查）：
 - 距離計算方向改為 **MOST 拉 DSX `GET /api/v1/placements`、存按 SKU 的快照，距離由 MOST 算**（D5.4）。
 - MOST 代理 DSX `GET /api/v1/objects`，供區域綁定下拉（D5.3）。
