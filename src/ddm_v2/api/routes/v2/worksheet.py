@@ -14,6 +14,7 @@ from ddm_v2.most_engine import SequenceError
 from ddm_v2.most_engine.rule_set_data import RuleSetIncomplete
 from ddm_v2.schemas.v2.worksheet import WorksheetReadOut, WorksheetSaveIn
 from ddm_v2.services.v2 import worksheet_service as svc
+from ddm_v2.services.v2.row_records import RowIdTaken
 
 router = APIRouter(prefix="/api/v2", tags=["v2-worksheet"])
 
@@ -34,6 +35,10 @@ async def save_worksheet(worksheet_id: uuid.UUID, payload: WorksheetSaveIn, sess
     except svc.NotEditable as e:
         msg = str(e)
         raise ConflictError(msg, detail={"code": ErrorCode.CONFLICT})
+    except RowIdTaken as e:
+        # ADR-041 §3：新列的 id 已屬於別張工時表（處理紀錄以列 id 為鍵，不能借用）
+        raise ConflictError(str(e), detail={"code": ErrorCode.ROW_ID_TAKEN,
+                                            "row_ids": [str(i) for i in e.row_ids[:50]]}) from None
     except svc.SimoPairInvalid as e:
         compat = {"code": "SIMO_PAIR_INVALID", "message": str(e)}
         raise ValidationError(

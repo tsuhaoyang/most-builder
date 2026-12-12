@@ -197,7 +197,7 @@ async def _worksheet_context(session: AsyncSession, worksheet_id: uuid.UUID, *, 
 
 
 @dataclass
-class _Locator:
+class Locator:
     """SKU 的物件 → 端點（座標與出處）。"""
 
     zones: dict[uuid.UUID, SkuZone]
@@ -221,7 +221,7 @@ class _Locator:
                         "zone_center", ps, z.center_snapshot_id)
 
 
-async def locator(session: AsyncSession, sku_id: uuid.UUID) -> _Locator:
+async def locator(session: AsyncSession, sku_id: uuid.UUID) -> Locator:
     zones = {z.id: z for z in (await session.execute(select(SkuZone).where(SkuZone.sku_id == sku_id))).scalars()}
     assignments = {a.vocab_item_id: a for a in (await session.execute(
         select(SkuObjectZone).where(SkuObjectZone.sku_id == sku_id)
@@ -234,7 +234,7 @@ async def locator(session: AsyncSession, sku_id: uuid.UUID) -> _Locator:
         for p in snap.placements or []:
             # 沒記就是不知道，不補猜測值（出處不能編造）
             point_sources[(snap.id, p.get("object_id") or "")] = p.get("point_source")
-    return _Locator(zones, assignments, point_sources)
+    return Locator(zones, assignments, point_sources)
 
 
 async def ladder_codes(session: AsyncSession, cycles: Sequence[dict[str, Any]], ws: MostWorksheet) -> set[str]:
@@ -423,7 +423,8 @@ async def apply_suggestions(
             r = r.model_copy(update={"cycle": CycleIn.model_validate(cycle), "distance_status": "confirmed"})
         rows.append(r)
     out = await save_worksheet(
-        session, worksheet_id, WorksheetSaveIn(rows=rows, base_revision=base_revision), edited_by=actor
+        session, worksheet_id, WorksheetSaveIn(rows=rows, base_revision=base_revision), edited_by=actor,
+        record_stage="compute",
     )
     now = _now()
     for items in stored.values():

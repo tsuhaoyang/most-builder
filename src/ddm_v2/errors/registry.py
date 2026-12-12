@@ -85,6 +85,9 @@ class ErrorCode(str, Enum):
     VOCAB_CANDIDATE_NAME_TAKEN = "VOCAB_CANDIDATE_NAME_TAKEN"  # 409：同 SKU 同類已有同名候選
     VOCAB_CANDIDATE_IN_USE = "VOCAB_CANDIDATE_IN_USE"          # 409：候選還有列在用，不能刪（請改用合併）
 
+    # --- 每列的處理紀錄（ADR-041 §3）---
+    ROW_ID_TAKEN = "ROW_ID_TAKEN"  # 409：存檔的新列 id 已屬於別張工時表
+
     # --- 編輯區草稿（ADR-038 D3，W3）---
     DRAFT_INCOMPLETE = "DRAFT_INCOMPLETE"  # 409：解析出的草稿不完整且沒有人補過，不能確認或寫入
     DRAFT_STALE = "DRAFT_STALE"            # 409：草稿過期（規則版本改了／Excel 列變了），已退回待確認

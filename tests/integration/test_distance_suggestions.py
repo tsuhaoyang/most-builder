@@ -221,6 +221,10 @@ async def test_apply_writes_distances_confirms_and_recomputes_tmu(client, db_ses
     assert rows[near["id"]]["cycle"]["total_tmu"] != saved["rows"][0]["cycle"]["total_tmu"], "TMU 由引擎重算"
     applied = (await client.get(f"/api/v2/worksheets/{st.ws.id}/distance-suggestions")).json()["items"]
     assert {x["applied_by"] is not None for x in applied if x["wi_row_id"] == near["id"]} == {True}
+    # ADR-041 §3：套用距離建議記成 compute（不是人工修改）
+    stage = (await db_session.execute(text(
+        "SELECT stage FROM row_events WHERE row_id = :r ORDER BY id DESC LIMIT 1"), {"r": uuid.UUID(near["id"])})).scalar_one()
+    assert stage == "compute"
 
 
 async def test_apply_refuses_when_inputs_changed_since_compute(client, db_session):
