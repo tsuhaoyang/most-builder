@@ -113,18 +113,18 @@ JIT：第一次出現的員工編號 → 自動建一筆 **viewer**（無 MOST �
 | `GET /zone-categories` | viewer（`current_user`） |
 | `GET /skus/{id}/layouts`（版本清單，不含 scene） | viewer |
 | `GET /layouts/{id}`（版本明細：區域、作業員） | viewer |
-| `GET /worksheets/{id}/layout`（釘住的版本、`is_latest`） | viewer |
-| `GET /worksheets/{id}/object-zones` | viewer |
-| `GET /worksheets/{id}/objects`（這份 WI 用到的物件與歸區） | viewer |
-| `POST /skus/{id}/layout-sessions`，`mode=view` | viewer（必須給 `layout_version_id`） |
+| `GET /worksheets/{id}/layout`（釘住的版本、`is_latest`；草稿版本且未釘版時第一次呼叫會釘版，viewer 也會觸發） | viewer |
+| `GET /worksheets/{id}/object-zones`（同上，首次釘版） | viewer |
+| `GET /worksheets/{id}/objects`（這份 WI 用到的物件與歸區；同上，首次釘版） | viewer |
+| `POST /skus/{id}/layout-sessions`，`mode=view` | viewer（必須給 `layout_version_id`；計入每人 session 上限） |
 | `POST /skus/{id}/layout-sessions`，`mode=edit` | analyst |
-| `POST /skus/{id}/layouts/capture` | analyst |
-| `DELETE /skus/{id}/layout-sessions/{session_id}` | analyst |
-| `PUT /worksheets/{id}/object-zones` | analyst |
+| `POST /skus/{id}/layouts/capture`（body 只有 `session_id`，帶 `base_version_id` 回 422；唯讀或對不上 MOST 記的 session 回 409） | analyst |
+| `DELETE /skus/{id}/layout-sessions/{session_id}`（已關閉或不認得的 session 回 409，MOST 端不冪等） | analyst |
+| `PUT /worksheets/{id}/object-zones`（只限草稿版本，凍結版本 409） | analyst |
 | `POST /worksheets/{id}/layout-version`（改用新版，草稿限定） | analyst |
 
 - 讀取沿用 ADR-019 的「讀取全開 viewer+」；寫入 analyst；沒有 admin 才能呼叫的區域端點。
-- 新錯誤碼：`LAYOUT_SESSION_EXPIRED` 409、`LAYOUT_SESSION_READ_ONLY` 409、`LAYOUT_NOT_FOUND` 404、`ZONE_NOT_IN_LAYOUT` 422（取代 `ZONE_NOT_IN_DSX`）。DSX 失敗仍為 `DSX_DISABLED` 503、`DSX_UNREACHABLE` 502、`DSX_NOT_READY` 409。
+- 新錯誤碼：`LAYOUT_SESSION_EXPIRED` 409、`LAYOUT_SESSION_READ_ONLY` 409、`LAYOUT_NOT_FOUND` 404、`ZONE_NOT_IN_LAYOUT` 422（取代 `ZONE_NOT_IN_DSX`）、`NO_LAYOUT` 409（SKU 沒有任何版本而需要版本）。每人 1 小時內開 session 超過 10 個回 `RATE_LIMITED` 429（沿用既有碼），且不呼叫 DSX（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。DSX 失敗仍為 `DSX_DISABLED` 503、`DSX_UNREACHABLE` 502、`DSX_NOT_READY` 409。
 - ~~`POST /skus/{sku_id}/zones/sync`、`GET /skus/{sku_id}/zones`、`GET`／`PUT /skus/{sku_id}/object-zones`~~ 已移除（2026-12-12，SKU 設置版本制，Howard 授權）。
 
 **（歷史）區域、DSX 座標同步與物件歸區（ADR-038 D5，W7a；2026-12-12 起已被上方版本制取代，下表保留原文）**（2026-11-24，W7a，依審查建議，Howard 授權）：

@@ -16,7 +16,7 @@
 
 ## 程式入口
 - 路徑：`src/ddm_v2/services/v2/{zone_service,dsx_client}.py`、`src/ddm_v2/api/routes/v2/zone.py`、`src/ddm_v2/schemas/v2/zone.py`、`src/ddm_v2/models/v2/zone.py`、`migrations/versions_v2/v2_0054_sku_zones.py`、`migrations/versions_v2/v2_0059_dsx_zones.py`
-- F1c（SKU 設置版本制；程式稍後新增，路徑登記在 `domains.yaml` 的 `spatial-distance` paths）：migration v2_0060、`layout_service`（services/v2）、`layout`（api/routes/v2 與 models/v2）
+- F1c（SKU 設置版本制；已落地，路徑登記在 `domains.yaml` 的 `spatial-distance` paths）：migration v2_0060、`layout_service`（services/v2）、`layout`（api/routes/v2、models/v2、schemas/v2）
 - W7b：`src/ddm_v2/services/v2/{distance_service,policy_service}.py`、`src/ddm_v2/api/routes/v2/distance.py`（檔頭列出 5 個端點）、`src/ddm_v2/schemas/v2/distance.py`、`src/ddm_v2/models/v2/distance.py`、`migrations/versions_v2/v2_0055_distance_suggestions.py`
 - graphify 錨點：`zone_service`、`capture_layout`、`layout_service`、`set_object_zones`、`worksheet_objects`、`dsx_client`
 
@@ -30,11 +30,14 @@
 
 ## SKU 設置版本制（F1c，2026-12-12，SKU 設置版本制，Howard 授權）
 - 流程：SKU 沒有設置時，MOST 請 DSX 開「原始工作站」（`POST /api/v1/sessions`，`mode=edit`、`base.type=original`）；IE 在 DSX 調整；MOST 按「擷取目前設置」取回區域、作業員、`scene`，存成新版本。要改只能以最新版為底存成下一版；歷史版本用 `mode=view` 唯讀還原，不能存成新版本。
-- 版本不可變（DB trigger 擋 UPDATE）。`version_no` 由 MOST 發，每 SKU 從 1 遞增；DSX 的 revision 只當參考。
-- `scene` 是 DSX 的完整場景，MOST 原樣保存、原樣送回，不解讀；單份 ≤ 1 MB。
-- 擷取：內容與最新版完全相同就不建新版（unchanged）；物件歸區依區域編號從前一版帶到新版，區域已不存在的不帶並回報筆數；不是最新版為底時回 `based_on_latest=false`。
+- 版本不可變（DB trigger 擋 UPDATE 與 TRUNCATE；`sku_zones` 只能在建立版本的同一交易新增，`created_at` 用資料庫 `NOW()`）。`version_no` 由 MOST 發，每 SKU 從 1 遞增；DSX 的 revision 只當參考。
+- `scene` 是 DSX 的完整場景，MOST 原樣保存、原樣送回，不解讀；單份 ≤ 1 MB；「原樣」指語意相同（經 JSONB，鍵順序與數字格式可能改變）。
+- session 由 MOST 記錄（`layout_sessions`）：擷取與關閉須對得上該 SKU，對不上 409 `LAYOUT_SESSION_EXPIRED` 且不呼叫 DSX；擷取 API 不收 `base_version_id`（用記下的底）；MOST 對已關閉的 session 的 DELETE 回 409（DSX 端仍須冪等）；每人 1 小時最多開 10 個，超過 429 `RATE_LIMITED`（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
+- 擷取：內容與最新版（以存版本時算好的 `scene_hash` 比對）完全相同就不建新版（unchanged）；物件自己的座標只在區域中心沒變時帶；物件歸區依區域編號從前一版帶到新版，區域已不存在的不帶並回報筆數；不是最新版為底時回 `based_on_latest=false`。
 - 工時表第一次算距離或看物件歸區時釘在最新版（只限草稿版本）；SKU 出新版後舊工時表不自動變，使用者可用 `POST /worksheets/{id}/layout-version` 改用新版（草稿限定，補帶歸區、刪除已存的距離建議）。
-- 物件歸區按版本且可編輯，端點改為 `GET／PUT /worksheets/{id}/object-zones`；歸進不屬於釘住版本的區域回 422 `ZONE_NOT_IN_LAYOUT`。
+- 讀取端點（layout／object-zones／objects）在草稿版本且未釘版時第一次呼叫也會釘版；另存新檔沿用同一版；改用另一版會讓草稿判 `compute_stale`；鎖順序先工時表再 SKU（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
+- 物件歸區按版本且可編輯、只有草稿版本能改（凍結版本 409；同版本工時表共用，其他草稿已存的距離建議需重算），端點改為 `GET／PUT /worksheets/{id}/object-zones`；歸進不屬於釘住版本的區域回 422 `ZONE_NOT_IN_LAYOUT`。
+- DSX 回應輸入驗證補強：`session_id` fullmatch `[A-Za-z0-9][A-Za-z0-9._~-]{0,199}`、名稱或標籤超過 200 字整份拒絕、任何字串含 NUL 整份拒絕（契約 §3.1、§4）。
 - 區域內 `objects` 清單選填、盡力而為，只用於「建議歸區」，沒模型的物件仍由使用者手動歸區。
 - 人的位置（沿用）：釘住版本的作業員身體中心優先（`source=dsx_operator`），沒有才用建模政策人端偏移（`person_offset`）；區域中心 `point_source=dsx_zone`。座標原點＝作業員站位（公分，+X 右手邊、+Y 正前方、+Z 向上）；待 DSX 確認會照此提供。
 - DSX 設置按 SKU，不跨 SKU、不跨廠區（同一 SKU 編號在不同廠區是不同的 SKU）。

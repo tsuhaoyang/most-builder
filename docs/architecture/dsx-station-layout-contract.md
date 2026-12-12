@@ -23,7 +23,7 @@ MOST 是版本的正本；DSX 只負責讓 IE 在 3D 畫面調整場景，並在
 重點規則：
 
 - **版本號由 MOST 發**（每個 SKU 從 1 遞增）。DSX 自己的 revision 若有，只當參考，不影響 MOST。
-- **`scene` 是 DSX 自己的完整場景資料，MOST 原樣保存、原樣送回，不解讀。** 單份序列化後上限 1 MB。**DSX 要保證舊版 scene 永遠讀得回來**（見〈待 DSX 回覆〉）。
+- **`scene` 是 DSX 自己的完整場景資料，MOST 原樣保存、原樣送回，不解讀。** 「原樣」指語意相同：MOST 經 JSONB 保存，鍵順序與數字格式可能改變、內容不變，DSX 不得依賴位元組相同（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。單份序列化後上限 1 MB。**DSX 要保證舊版 scene 永遠讀得回來**（見〈待 DSX 回覆〉）。
 - 設置按 SKU（MOST 端；不同廠區的同一個 SKU 編號是不同的 SKU）。DSX 不需要保存設置，`site_code`、`sku_code` 只供 DSX 顯示與稽核。
 - DSX 沒有認證，只在內網；MOST 是呼叫方，瀏覽器不直連 DSX 的 API（只有 iframe 載入 `embed_url`）。
 - 區域內的 `objects` 清單**選填、盡力而為**：DSX 沒有所有物件的 3D 模型，沒模型的物件不會出現，仍由使用者在 MOST 手動歸區。MOST 只用這份清單做「建議歸區」，不當完整名單。
@@ -74,7 +74,7 @@ MOST 是版本的正本；DSX 只負責讓 IE 在 3D 畫面調整場景，並在
 {"session_id": "b7f3c1d2-5e0a-4a1e-9d0c-3f2a6c9e1a11", "embed_url": "http://dsx.internal:8000/embed/b7f3c1d2-5e0a-4a1e-9d0c-3f2a6c9e1a11"}
 ```
 
-- `session_id`：非空字串。
+- `session_id`：必須 `fullmatch` 正規式 `[A-Za-z0-9][A-Za-z0-9._~-]{0,199}`（長度 1–200，第一個字元必須是英數，擋 `.`、`..`；用 fullmatch，因為 `$` 會放行結尾換行）。不合就整份拒絕。MOST 把它放進 URL 路徑前還會再做 URL 編碼（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
 - `embed_url`：MOST 把它放進 iframe。必須是 http(s)，且主機與連接埠和 MOST 設定的 DSX 位址相同，否則 MOST 拒絕（視同 `DSX_UNREACHABLE`）。
 - session 逾時（建議 1 小時）自動關閉。
 
@@ -110,7 +110,7 @@ MOST 是版本的正本；DSX 只負責讓 IE 在 3D 畫面調整場景，並在
 
 ### 3.3 `DELETE /api/v1/sessions/{session_id}`
 
-關閉 session。已關閉或不存在也回成功（冪等，200 或 204）。
+關閉 session。**DSX 端必須冪等**：已關閉或不存在也回成功（200 或 204）。MOST 端不再保證冪等：MOST 自己記錄開過的 session，對已關閉或不認得的 session 的 DELETE 會回 409，不會呼叫 DSX（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
 
 ## 4. 欄位規則與 MOST 的拒絕條件
 
@@ -121,7 +121,8 @@ MOST 是版本的正本；DSX 只負責讓 IE 在 3D 畫面調整場景，並在
 - `zones` 缺漏（沒有區域要回 `[]`）。
 - `type` 不在 `pick`（拿料區）／`assembly`（組裝區）／`tool`（工具區）／`trash`（垃圾桶）／`fixture`（治具區）。
 - `code` 為空、超過 200 字，或在同一場景重複。
-- `name` 超過 200 字。
+- `name`（區域名稱）或物件 `label_zh` 等標籤給了但超過 200 字（只有沒給或全空白才退回編號）。
+- 任何字串（含 `scene` 內的值與鍵）含 NUL（`\u0000`），因為 MOST 的資料庫不收（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
 - 座標不是有限數，或任一軸絕對值 > 1000。缺 `center_cm` 也拒絕。
 - `zones` 超過 200 個，或單一區域的 `objects` 超過 200 個。
 - `scene` 缺漏、不是 JSON 物件，或序列化後超過 1 MB。

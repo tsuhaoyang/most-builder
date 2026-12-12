@@ -241,19 +241,23 @@ SKU 的 DSX 工作站設置改成**版本制**，**取代**上節的「同步覆
 
 | 表 | 改動 |
 |---|---|
-| `sku_layout_versions`（新） | `id`、`sku_id`（FK skus，CASCADE）、`version_no`（同 SKU 唯一）、`base_version_id`（NULL＝以原始工作站為底）、`operator`（jsonb，`{code,x,y,z}` 或 NULL）、`scene`（jsonb，必填）、`scene_hash`、`scene_bytes`、`zone_count`、`created_by`、`created_at`。**不可變**：DB trigger 擋 UPDATE，DELETE 只放行 SKU 刪除的 CASCADE（同 `row_events` 作法） |
-| `sku_zones` | 改屬於版本：`layout_version_id`（FK，CASCADE）取代 `sku_id`；`dsx_zone_code`（同版本唯一）、`name`、`category_id`（固定五種）、`center_x/y/z`（必填）、`dsx_objects`（jsonb，選填清單）。拿掉 `dsx_missing_at`、`center_snapshot_id`。同樣不可變 |
+| `sku_layout_versions`（新） | `id`、`sku_id`（FK skus，CASCADE）、`version_no`（同 SKU 唯一）、`base_version_id`（NULL＝以原始工作站為底）、`operator`（jsonb，`{code,x,y,z}` 或 NULL）、`scene`（jsonb，必填）、`scene_hash`、`scene_bytes`、`zone_count`、`created_by`、`created_at`。**不可變**：DB trigger 擋 UPDATE，DELETE 只放行 SKU 刪除的 CASCADE（同 `row_events` 作法），並擋 TRUNCATE（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權） |
+| `sku_zones` | 改屬於版本：`layout_version_id`（FK，CASCADE）取代 `sku_id`；`dsx_zone_code`（同版本唯一）、`name`、`category_id`（固定五種）、`center_x/y/z`（必填）、`dsx_objects`（jsonb，選填清單）。拿掉 `dsx_missing_at`、`center_snapshot_id`。同樣不可變、擋 TRUNCATE；另外只能在建立版本的同一個交易裡新增（INSERT trigger 比對版本 `created_at` 與交易時間，所以 `created_at` 一律用資料庫 `NOW()`）（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權） |
 | `sku_object_zones` | 改屬於版本：主鍵 (`layout_version_id`, `vocab_item_id`)，`zone_id` 須是同一版本的區域（複合 FK）。這是 MOST 使用者資料，**可編輯** |
 | `sku_placement_snapshots` | 拿掉 |
 | `wi_row_distance_suggestions` | `snapshot_id` 改名 `layout_version_id`（FK `sku_layout_versions`，SET NULL） |
 | `most_worksheets` | 新增 `layout_version_id`（可 NULL，FK SET NULL）：釘住的版本；服務層驗證與工時表同 SKU |
+| `layout_sessions`（新）（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權） | `session_id`（PK）、`sku_id`（FK skus，CASCADE）、`mode`（`edit`／`view`）、`base_version_id`、`created_by`、`created_at`（DB `NOW()`）。MOST 開 session 時記錄；擷取與關閉必須對得上，也用來限制每人開的數量。記錄保留 24 小時後清 |
 
 **規則**
 
-- **擷取（capture）**：鎖 SKU；內容（區域、作業員、`scene_hash`）與最新版完全相同就不建新版、回 unchanged；否則 `version_no`＝最大值＋1。物件歸區從「擷取前的最新版」依區域編號帶到新版；區域已不存在的歸區不帶，回報掉了幾筆。`base_version_id` 由呼叫端帶入、驗證屬於同 SKU；不是最新版時仍可存並回報 `based_on_latest=false`。擷取時 session `mode≠edit` → 409 `LAYOUT_SESSION_READ_ONLY`。
-- **工時表釘版**：第一次需要時（算距離、看或改物件歸區）釘最新版，只在草稿版本寫入；已凍結版本不寫入。SKU 還沒有任何版本時不釘，距離回 `not_assigned`／`zone_not_synced`。改用新版（`POST /worksheets/{id}/layout-version`，草稿限定）：把舊版有歸區、新版沒有歸區且區域編號仍存在的物件補帶過去，並刪除該工時表已存的距離建議。
-- **人的位置**：釘住版本的 `operator` 有身體中心 → `source=dsx_operator`；沒有才用建模政策人端偏移（`person_offset`）。草稿計算的輸入指紋含 `operator` 與釘住的版本。
-- **DSX 回應**：當不可信輸入，欄位規則與拒絕條件見契約 §4；`embed_url` 主機與連接埠須與 `DDM_DSX_API_BASE_URL` 相同。
+- **擷取（capture）**：鎖 SKU；內容（區域、作業員、`scene_hash`）與最新版完全相同就不建新版、回 unchanged（比對用存版本時算好的 `scene_hash`，以 DSX 回的原物件計算，不經 JSONB 往返）；否則 `version_no`＝最大值＋1。物件歸區從「擷取前的最新版」依區域編號帶到新版；區域已不存在的歸區不帶，回報掉了幾筆；物件自己的座標（D5.5 預留）只在區域中心沒變時帶，搬了就不帶（改用新區域的中心）。擷取以 MOST 記下的 session 底（`layout_sessions.base_version_id`）為準，**API 不收 `base_version_id`**（帶了回 422）；底不是最新版時仍可存並回報 `based_on_latest=false`（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。擷取時 session `mode≠edit` → 409 `LAYOUT_SESSION_READ_ONLY`。
+- **工時表釘版**：第一次需要時（算距離、看或改物件歸區）釘最新版，只在草稿版本寫入；已凍結版本不寫入。SKU 還沒有任何版本時不釘，距離回 `not_assigned`／`zone_not_synced`。讀取端點（`GET /worksheets/{id}/layout`、`/object-zones`、`/objects`）在草稿版本且未釘版時第一次呼叫也會釘版（viewer 也會觸發）；凍結版本不寫入、每次讀最新版。另存新檔（clone）複製 `layout_version_id`，沿用同一版設置（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。改用新版（`POST /worksheets/{id}/layout-version`，草稿限定）：把舊版有歸區、新版沒有歸區且區域編號仍存在的物件補帶過去，並刪除該工時表已存的距離建議。
+- **人的位置**：釘住版本的 `operator` 有身體中心 → `source=dsx_operator`；沒有才用建模政策人端偏移（`person_offset`）。草稿計算的輸入指紋含 `operator` 與釘住的版本 id；改用另一版（即使座標相同）會讓草稿判 `compute_stale`（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
+- **DSX 回應**：當不可信輸入，欄位規則與拒絕條件見契約 §4；`embed_url` 主機與連接埠須與 `DDM_DSX_API_BASE_URL` 相同；`session_id` 須 `fullmatch` `[A-Za-z0-9][A-Za-z0-9._~-]{0,199}`；任何字串含 NUL 整份拒絕（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
+- **session 由 MOST 記錄**（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）：擷取與關閉必須對得上該 SKU 的 `layout_sessions`，對不上回 409 `LAYOUT_SESSION_EXPIRED` 且不呼叫 DSX；唯讀 session 擷取回 409 `LAYOUT_SESSION_READ_ONLY`（以 MOST 記的 `mode` 判斷）；MOST 對已關閉或不認得的 session 的 DELETE 回 409（DSX 端的 DELETE 仍須冪等）。每人 1 小時內最多開 10 個（`MAX_SESSIONS_PER_USER`、`SESSION_TTL`），超過回 429 `RATE_LIMITED` 且不再呼叫 DSX。
+- **鎖順序**（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）：先工時表（`worksheet_context(lock=True)`）、再 SKU（`FOR NO KEY UPDATE`，不擋對該 SKU 的子表新增）；歸區 PUT、改用新版照此順序；擷取只鎖 SKU。
+- **歸區只有草稿版本能改**（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）：凍結版本 PUT 回 409。歸區是版本層級、同版本的工時表共用的資料，讀不受限。
 
 **端點（讀 viewer、改 analyst）**
 
@@ -262,14 +266,14 @@ SKU 的 DSX 工作站設置改成**版本制**，**取代**上節的「同步覆
 | `GET /api/v2/skus/{id}/layouts` | viewer | 版本清單（不含 `scene`） |
 | `GET /api/v2/layouts/{id}` | viewer | 版本明細（區域、作業員，不含 `scene`） |
 | `POST /api/v2/skus/{id}/layout-sessions` | `edit` analyst；`view` viewer | body `{mode, layout_version_id?}`。`edit` 預設以最新版（沒有版本則原始工作站）為底；`view` 必須給 `layout_version_id`。回 `{session_id, embed_url, mode, base_version_id}` |
-| `POST /api/v2/skus/{id}/layouts/capture` | analyst | body `{session_id, base_version_id?}` |
-| `DELETE /api/v2/skus/{id}/layout-sessions/{session_id}` | analyst | 關閉 session |
+| `POST /api/v2/skus/{id}/layouts/capture` | analyst | body 只有 `{session_id}`（帶 `base_version_id` 回 422）；`session_id` 須對得上 MOST 記的 session，底用記下的 `base_version_id` |
+| `DELETE /api/v2/skus/{id}/layout-sessions/{session_id}` | analyst | 關閉 session；已關閉或不認得的回 409 `LAYOUT_SESSION_EXPIRED`（MOST 端不冪等） |
 | `GET /api/v2/worksheets/{id}/layout` | viewer | 釘住的版本明細＋`is_latest`＋`latest_version_id` |
-| `GET／PUT /api/v2/worksheets/{id}/object-zones` | GET viewer；PUT analyst | 取代 `/skus/{id}/object-zones`；PUT 不能把物件歸進不屬於釘住版本的區域 |
+| `GET／PUT /api/v2/worksheets/{id}/object-zones` | GET viewer；PUT analyst | 取代 `/skus/{id}/object-zones`；PUT 不能把物件歸進不屬於釘住版本的區域（422 `ZONE_NOT_IN_LAYOUT`），且只限草稿版本（凍結版本 409）；GET 首次呼叫在草稿且未釘版時會釘版 |
 | `POST /api/v2/worksheets/{id}/layout-version` | analyst | body `{layout_version_id}`，草稿限定 |
 
 - **移除**：`POST /skus/{id}/zones/sync`、`GET /skus/{id}/zones`、`GET／PUT /skus/{id}/object-zones`。
-- **新錯誤碼**：`LAYOUT_SESSION_EXPIRED`（409）、`LAYOUT_SESSION_READ_ONLY`（409）、`LAYOUT_NOT_FOUND`（404）、`ZONE_NOT_IN_LAYOUT`（422，取代 `ZONE_NOT_IN_DSX`）。
+- **新錯誤碼**：`LAYOUT_SESSION_EXPIRED`（409）、`LAYOUT_SESSION_READ_ONLY`（409）、`LAYOUT_NOT_FOUND`（404）、`ZONE_NOT_IN_LAYOUT`（422，取代 `ZONE_NOT_IN_DSX`，歸區 PUT 的區域不在釘住版本）、`NO_LAYOUT`（409，SKU 沒有任何版本而需要版本）、`RATE_LIMITED`（429，每人 session 超過上限；沿用既有碼）（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
 - **假 DSX**（`scripts/dsx_dummy_server.py`）改為實作三支 sessions 端點，並加一個 embed 頁讓人能調整場景（移動、新增、刪除區域），供驗收。
 
 **後果**
@@ -279,6 +283,17 @@ SKU 的 DSX 工作站設置改成**版本制**，**取代**上節的「同步覆
 - DSX 要多做三支 sessions 端點，並保證舊 scene 可還原（待 DSX 確認，見 §5）。
 
 **被否決**：維持「同步覆寫」（F1b）：覆寫後既有工時表的距離依據消失，無法回看當時設置。
+
+### F1c 完成狀態（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）
+
+**落地內容**：migration `v2_0060`（版本表、區域屬版本、歸區按版本、`layout_sessions`、不可變與 INSERT／TRUNCATE trigger）、版本／擷取／釘版服務與端點、`layout_sessions` 記錄與每人上限、假 DSX 的 sessions 端點與 embed 頁、步驟 1 內嵌 DSX 與擷取、步驟 3 歸區按釘住版本。審查後程式比上文原決策更嚴格處（session 由 MOST 記錄、capture 不收 `base_version_id`、鎖順序、歸區限草稿、DSX 輸入驗證補強）已寫進上方規則與 `domains.yaml` `spatial-distance`。驗證：單元與契約測試、乾淨庫整合測試、e2e 皆通過（數字以 CI 為準）。
+
+**已知取捨**
+- (a) 歸區是版本層級的共用資料：同一版本的工時表共用，只有草稿版本能改；同版本其他草稿已存的距離建議不會自動失效，需重算。
+- (b) 改用新版（repin）不退回已確認（`confirmed`）的列，只清距離建議並提示重算。
+- (c) migration `v2_0060` 無條件清除區域、歸區、快照與距離建議，僅限尚無正式資料時使用（D6）；downgrade 有資料時拒絕。
+- (d) DSX 與 MOST 的對外網址不得同源：iframe 的 `allow-same-origin` 只在不同源時安全，部署時要確認。
+- (e) 假 DSX 的 session 只存記憶體、不做逾時。
 
 ### 3.6 物件模型（後端）
 
@@ -359,6 +374,8 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 - §3.5 區域改由 DSX 同步，移到 F1 第二部分，等真 DSX 欄位確認（見 §5）；先用假 DSX 定暫行介面。~~（未做）~~ 已落地，見下節。
 
 ### F1 第二部分完成狀態（2026-12-12，依審查建議，Howard 授權）
+
+> F1c 的完成狀態與已知取捨見 §3.5〈F1c 完成狀態〉。（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）
 
 > ~~本節的「同步覆寫」（`POST /skus/{id}/zones/sync`、`dsx_missing_at`、`ZONE_NOT_IN_DSX`、`sku_placement_snapshots` 快照、`GET /api/v1/placements` 暫行格式）~~ 已被 SKU 設置版本制取代（2026-12-12，SKU 設置版本制，Howard 授權；§3.5〈修訂：SKU 設置版本制〉）。下列內容為 F1b 當時狀態，原文保留；固定五種類別、移除手動區域端點、座標原點與按 SKU 的規則仍有效。
 
