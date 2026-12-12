@@ -10,17 +10,12 @@ import { useWorkspace } from '../../../shared/workspace'
 import { useRowNarr } from '../useRowNarr'
 import { DistanceSettingsPanel } from './DistanceSettingsPanel'
 import {
-  useCategories, useDistanceMutations, useSuggestions, useWorksheetObjects,
-  keys, useZoneMutations, useZones, type Suggestion, type SyncResult,
+  useDistanceMutations, useSuggestions, useWorksheetLayout, useWorksheetObjects,
+  keys, useZoneMutations, type Suggestion,
 } from './api'
 
-export type Msg = { kind: 'ok' | 'warn' | 'err'; text: string } | null
-const MSG_CLS = { ok: 'bg-emerald-50 text-emerald-800', warn: 'bg-amber-50 text-amber-800', err: 'bg-red-50 text-red-700' }
-
-export function MsgLine({ msg, id }: { msg: Msg; id: string }) {
-  if (!msg) return null
-  return <div role="status" data-testid={id} className={`text-sm rounded px-2 py-1 ${MSG_CLS[msg.kind]}`}>{msg.text}</div>
-}
+export { MsgLine, type Msg } from './messages'
+import { MsgLine, type Msg } from './messages'
 
 /** 動態 i18n 鍵：值先過白名單格式、再確認鍵存在，否則退回 other（前端慣例）。 */
 export function dynKey(i18n: { exists: (k: string) => boolean }, prefix: string, value: string | null | undefined): string {
@@ -83,90 +78,13 @@ export function DistancePanel({ worksheetId, editable, admin, checkRequired }: {
   )
 }
 
-// ── 區域與同步 ────────────────────────────────────────────────────────────────
-
-/** 區域由 DSX 同步帶入（ADR-041 §3.5）：這裡只顯示與同步，不能新增或修改。 */
-export function ZonesBlock({ sku, ws, editable }: { sku: string; ws: string; editable: boolean }) {
-  const { t, i18n } = useTranslation()
-  const zones = useZones(sku)
-  const cats = useCategories()
-  const m = useZoneMutations(sku, ws)
-  const [msg, setMsg] = useState<Msg>(null)
-  const catName = (id: string) => {
-    const c = cats.data?.find(x => x.id === id)
-    return c ? (i18n.resolvedLanguage === 'en' ? c.name_en : c.name_zh) : id
-  }
-  const list = useMemo(() => zones.data?.zones ?? [], [zones.data])
-  const snap = zones.data?.last_snapshot
-  const op = snap?.operator
-
-  async function sync() {
-    setMsg(null)
-    try {
-      const r: SyncResult = await m.sync.mutateAsync(undefined)
-      const parts = [t('workbench.distance.zones.synced', { revision: r.snapshot.placement_revision, count: r.zones.length - r.missing_zone_ids.length })]
-      const prev = r.previous_snapshot
-      if (prev && prev.dsx_station_id !== r.snapshot.dsx_station_id) parts.push(t('workbench.distance.zones.stationChanged', { from: prev.dsx_station_id, to: r.snapshot.dsx_station_id }))
-      if (prev && prev.placement_revision !== r.snapshot.placement_revision) parts.push(t('workbench.distance.zones.revisionChanged', { from: prev.placement_revision, to: r.snapshot.placement_revision }))
-      if (r.added_zone_ids.length) parts.push(t('workbench.distance.zones.added', { count: r.added_zone_ids.length }))
-      if (r.removed_count) parts.push(t('workbench.distance.zones.removed', { count: r.removed_count }))
-      if (r.missing_zone_ids.length) parts.push(t('workbench.distance.zones.missing', { count: r.missing_zone_ids.length }))
-      const warn = (prev && prev.dsx_station_id !== r.snapshot.dsx_station_id) || r.missing_zone_ids.length > 0
-      setMsg({ kind: warn ? 'warn' : 'ok', text: parts.join(' ') })
-    } catch (e) {
-      setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) })
-    }
-  }
-
-  return (
-    <div className="space-y-2" data-testid="zones-block">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="font-medium text-sm">{t('workbench.distance.zones.title')}</h3>
-        <span className="text-xs text-slate-500" data-testid="zones-snapshot">
-          {snap ? t('workbench.distance.zones.lastSync', { at: new Date(snap.synced_at).toLocaleString(), by: snap.synced_by }) : t('workbench.distance.zones.neverSynced')}
-        </span>
-        {editable && (
-          <button type="button" className="ml-auto text-xs px-2 py-1 bg-sky-600 text-white rounded disabled:opacity-40"
-            disabled={m.sync.isPending} onClick={sync} data-testid="zones-sync">
-            {m.sync.isPending ? t('workbench.distance.zones.syncing') : t('workbench.distance.zones.sync')}
-          </button>
-        )}
-      </div>
-      <p className="text-xs text-slate-500">{t('workbench.distance.zones.syncHint')}</p>
-      <MsgLine msg={msg} id="zones-msg" />
-      {snap && (
-        <p className="text-xs text-slate-600" data-testid="zones-operator">
-          {op ? t('workbench.distance.zones.operator', { x: op.x, y: op.y, z: op.z, code: op.code }) : t('workbench.distance.zones.noOperator')}
-        </p>
-      )}
-      <table className="text-sm w-full">
-        <thead><tr className="text-left text-xs text-slate-500"><th>{t('workbench.distance.zones.name')}</th><th>{t('workbench.distance.zones.category')}</th><th>{t('workbench.distance.zones.code')}</th><th>{t('workbench.distance.zones.center')}</th></tr></thead>
-        <tbody>
-          {list.map(z => (
-            <tr key={z.id} className="border-t" data-testid="zone-row">
-              <td>
-                {z.name}
-                {z.dsx_missing && <span className="ml-1 text-xs px-1 rounded bg-amber-100 text-amber-800" data-testid="zone-missing">{t('workbench.distance.zones.missingTag')}</span>}
-              </td>
-              <td>{catName(z.category_id)}</td>
-              <td className="font-mono text-xs break-all">{z.dsx_zone_code}</td>
-              <td className="text-xs">{z.center ? `(${z.center.x}, ${z.center.y}, ${z.center.z}) cm` : <span className="text-amber-700">{t('workbench.distance.zones.noCenter')}</span>}</td>
-            </tr>
-          ))}
-          {list.length === 0 && <tr><td colSpan={4} className="text-xs text-slate-400 py-1">{t('workbench.distance.zones.empty')}</td></tr>}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
 // ── 物件歸區 ──────────────────────────────────────────────────────────────────
 
 function ObjectsBlock({ sku, ws, editable }: { sku: string; ws: string; editable: boolean }) {
   const { t, i18n } = useTranslation()
   const objects = useWorksheetObjects(ws)
-  const zones = useZones(sku)
-  const m = useZoneMutations(sku, ws)
+  const layout = useWorksheetLayout(ws)
+  const m = useZoneMutations(ws)
   const [msg, setMsg] = useState<Msg>(null)
   const list = objects.data?.objects ?? []
   const unassigned = list.filter(o => !o.zone_id).length
@@ -191,10 +109,8 @@ function ObjectsBlock({ sku, ws, editable }: { sku: string; ws: string; editable
                 catch (err) { setMsg({ kind: 'err', text: resolveErrorMessage(err, i18n) }) }
               }}>
               <option value="">{t('workbench.distance.objects.noZone')}</option>
-              {/* DSX 已無的區域只在目前就歸在那裡時列出（看得到原值；不能再歸進去，ADR-041 §3.5） */}
-              {zones.data?.zones?.filter(z => !z.dsx_missing || z.id === o.zone_id).map(z => (
-                <option key={z.id} value={z.id}>{`${z.dsx_missing ? t('workbench.distance.zones.missingName', { name: z.name }) : z.name} · ${z.dsx_zone_code}`}</option>
-              ))}
+              {/* 只列這份工時表釘住的設置版本的區域（ADR-041 §3.5 修訂）；選項附 DSX 編號，同名也分得出來 */}
+              {layout.data?.layout?.zones.map(z => <option key={z.id} value={z.id}>{`${z.name} · ${z.dsx_zone_code}`}</option>)}
             </select>
           </li>
         ))}

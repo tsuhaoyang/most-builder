@@ -1,39 +1,28 @@
-"""區域、DSX 同步、物件歸區（ADR-038 D5，W7a；ADR-041 §3.5）：真 DB＋真 app；DSX 是測試內的假 ASGI app。
+"""區域類型、物件歸區、這份 WI 用到的物件（ADR-038 D5；ADR-041 §3.5 修訂）：真 DB＋真 app。
 
-鎖住的事：
-- 類別：固定五種（pick／assembly／tool／trash／fixture），不能新增；DB 也擋別的代碼。
-- 區域只由同步建立：手動新增、修改、刪除區域與 DSX 物件清單端點都已移除。
-- 同步：拉 DSX placements（含區域與作業員）、存快照；依 DSX 編號新增或更新區域（名稱、類型、中心）；
-  DSX 已無的區域沒有物件就刪、有物件就留著標 dsx_missing 並清掉中心；DSX 又回來時恢復。
-  DSX 未開 503 DSX_DISABLED、連不到或格式不符 502 DSX_UNREACHABLE、未就緒 409 DSX_NOT_READY；失敗時什麼都不寫。
-  同步後 DSX 座標再變，已存的中心不變（要再按同步）。
-- 物件歸區：按 SKU 記住、取消歸區、不能指到別的 SKU 的區域、物件不存在 404。
+區域在 DSX 的設置版本裡（版本、session、擷取見 test_layouts.py）；這裡直接在 DB 建版本，測歸區：
+- 類型：固定五種，不能新增；DB 也擋別的代碼。區域沒有手動新增／修改／刪除端點。
+- 歸區按工時表釘住的設置版本記：取消歸區、不能歸進別的版本（或別的 SKU）的區域、物件不存在 404、SKU 還沒有設置 409。
 - 這份 WI 用到的物件：去重、列出角色與列數、附目前歸區。
 - 權限：讀 viewer、寫 analyst。
-- migration v2_0059 的約束與 downgrade 拒絕條件用的計數。
+- migration v2_0060 的約束與 downgrade 拒絕條件用的計數；版本與區域不可變（trigger）。
 """
 from __future__ import annotations
 
 import importlib.util
 import pathlib
 import uuid
-from decimal import Decimal
 
-import httpx
 import pytest
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
-from sqlalchemy import select, text
-
-from ddm_v2.services.v2 import dsx_client
-from ddm_v2.settings import get_settings
+from _layout_builders import assign, make_layout
+from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
 
 
 def _load_migration():
-    p = pathlib.Path(__file__).resolve().parents[2] / "migrations" / "versions_v2" / "v2_0059_dsx_zones.py"
-    spec = importlib.util.spec_from_file_location("_v2_0059", p)
+    p = pathlib.Path(__file__).resolve().parents[2] / "migrations" / "versions_v2" / "v2_0060_sku_layout_versions.py"
+    spec = importlib.util.spec_from_file_location("_v2_0060", p)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -41,58 +30,6 @@ def _load_migration():
 
 
 MIG = _load_migration()
-
-
-class FakeDsx:
-    """可設定回應的假 DSX data-service。"""
-
-    def __init__(self) -> None:
-        self.ready = True
-        self.status = 200
-        # code → (name, type, (x, y, z))
-        self.zones: dict[str, tuple[str, str, tuple]] = {
-            "Z-PICK": ("白料盒區", "pick", (40.0, 10.0, 90.0)),
-            "Z-FIX": ("治具區", "fixture", (0.0, 35.0, 95.0)),
-        }
-        self.operator: tuple[float, float, float] | None = (0.0, 0.0, 95.0)
-        self.placements: dict[str, tuple[float, float, float]] = {
-            "operator": (0.0, 0.0, 0.0), "bin_white": (40.0, 10.0, 90.0), "fixture": (0.0, 35.0, 95.0),
-        }
-        self.revision = 3
-        self.calls: list[str] = []
-        self.app = FastAPI()
-
-        @self.app.get("/api/v1/placements")
-        def placements():
-            self.calls.append("placements")
-            if self.status != 200:
-                return JSONResponse({"detail": "boom"}, status_code=self.status)
-            return {
-                "station_id": "st-1", "placement_revision": self.revision, "ready": self.ready,
-                "placements": [
-                    {"object_id": k, "station_local_cm": {"x": 0, "y": 0, "z": 0},
-                     "anchor_cm": {"x": x, "y": y, "z": z}}
-                    for k, (x, y, z) in self.placements.items()
-                ],
-                "zones": [{"code": c, "name": n, "type": t, "center_cm": dict(zip("xyz", pt, strict=True))}
-                          for c, (n, t, pt) in self.zones.items()],
-                **({"operator": {"code": "OP-1", "body_center_cm": dict(zip("xyz", self.operator, strict=True))}}
-                   if self.operator else {}),
-            }
-
-
-@pytest.fixture
-def dsx(monkeypatch):
-    fake = FakeDsx()
-    monkeypatch.setattr(
-        dsx_client, "_make_client",
-        lambda timeout_s: httpx.AsyncClient(transport=httpx.ASGITransport(app=fake.app), timeout=timeout_s),
-    )
-    monkeypatch.setenv("DDM_DSX_INTEGRATION_ENABLED", "1")
-    monkeypatch.setenv("DDM_DSX_API_BASE_URL", "http://dsx.test")
-    get_settings.cache_clear()
-    yield fake
-    get_settings.cache_clear()
 
 
 async def _sku(db_session):
@@ -127,21 +64,20 @@ async def _user(client, role: str | None) -> dict:
     return {"X-Username": emp}
 
 
-async def _zone(db_session, sku_id, code, *, type_="pick", name=None, center=(1.0, 2.0, 3.0)) -> dict:
-    """直接建一個區域（物件歸區相關測試用；正式路徑只有同步會建區域）。"""
-    from ddm_v2.models.v2.zone import SkuZone, ZoneCategory
-
-    cat = (await db_session.execute(select(ZoneCategory).where(ZoneCategory.code == type_))).scalar_one()
-    x, y, z = (Decimal(str(v)) for v in center) if center else (None, None, None)
-    zone = SkuZone(id=uuid.uuid4(), sku_id=sku_id, category_id=cat.id, name=name or code, dsx_zone_code=code,
-                   center_x=x, center_y=y, center_z=z, created_by="t")
-    db_session.add(zone)
-    await db_session.commit()
-    return {"id": str(zone.id)}
-
-
 def _code(r) -> str:
     return r.json()["error"]["code"]
+
+
+async def _ws(db_session, sku):
+    """一份草稿工時表（掛在這個 SKU 底下）。"""
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
+
+    pv = ProcessVersion(id=uuid.uuid4(), sku_id=sku.id, version_no=f"v{uuid.uuid4().hex[:6]}", status="draft", created_by="IEC141289")
+    ws = MostWorksheet(id=uuid.uuid4(), process_version_id=pv.id, status="draft", revision_no=1)
+    db_session.add_all([pv, ws])
+    await db_session.flush()
+    await db_session.commit()
+    return ws
 
 
 # ═════════ 類別 ═════════
@@ -151,186 +87,69 @@ async def test_categories_are_the_fixed_five_and_manual_endpoints_are_gone(clien
     assert [c["code"] for c in r.json()] == ["pick", "assembly", "tool", "trash", "fixture"]
     assert all(c["builtin"] for c in r.json())
     sku = await _sku(db_session)
-    z = await _zone(db_session, sku.id, "Z1")
     body = {"code": "c_x", "name_zh": "測試區", "name_en": "Test"}
     assert (await client.post("/api/v2/zone-categories", json=body)).status_code == 405
-    assert (await client.post(f"/api/v2/skus/{sku.id}/zones", json={"name": "x"})).status_code == 405
-    for method in ("patch", "delete"):
-        assert (await getattr(client, method)(f"/api/v2/zones/{z['id']}")).status_code in (404, 405)
+    assert (await client.post(f"/api/v2/skus/{sku.id}/zones", json={"name": "x"})).status_code in (404, 405)
+    assert (await client.post(f"/api/v2/skus/{sku.id}/zones/sync")).status_code in (404, 405)
+    assert (await client.get(f"/api/v2/skus/{sku.id}/object-zones")).status_code in (404, 405)
     assert (await client.get("/api/v2/dsx/objects")).status_code == 404
-
-
-# ═════════ 同步 ═════════
-
-async def test_sync_creates_updates_and_retires_zones(client, db_session, dsx):
-    sku = await _sku(db_session)
-    r = await client.post(f"/api/v2/skus/{sku.id}/zones/sync")
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["snapshot"]["placement_revision"] == 3 and body["snapshot"]["placement_count"] == 3
-    assert body["snapshot"]["operator"] == {"code": "OP-1", "x": 0.0, "y": 0.0, "z": 95.0}
-    zones = {z["dsx_zone_code"]: z for z in body["zones"]}
-    assert set(zones) == {"Z-PICK", "Z-FIX"} and len(body["added_zone_ids"]) == 2
-    assert body["missing_zone_ids"] == [] and body["removed_count"] == 0 and body["previous_snapshot"] is None
-    cats = {c["id"]: c["code"] for c in (await client.get("/api/v2/zone-categories")).json()}
-    pick = zones["Z-PICK"]
-    assert (pick["name"], cats[pick["category_id"]], pick["dsx_missing"]) == ("白料盒區", "pick", False)
-    assert pick["center"] == {"x": 40.0, "y": 10.0, "z": 90.0} and pick["center_snapshot_id"] == body["snapshot"]["id"]
-
-    # DSX 裡被拖動，沒按同步 → 已存的中心不變（I6）
-    dsx.zones["Z-PICK"] = ("白料盒區", "pick", (99.0, 99.0, 99.0))
-    listed = (await client.get(f"/api/v2/skus/{sku.id}/zones")).json()
-    assert next(z for z in listed["zones"] if z["id"] == pick["id"])["center"]["x"] == 40.0
-    assert listed["last_snapshot"]["id"] == body["snapshot"]["id"] and listed["last_snapshot"]["operator"]["z"] == 95.0
-
-    # 第二次同步：同一個 DSX 編號更新原區域（id 不變）；改名、改類型跟著 DSX
-    v = await _vocab(db_session)
-    await client.put(f"/api/v2/skus/{sku.id}/object-zones",
-                     json={"items": [{"vocab_item_id": str(v.id), "zone_id": zones["Z-FIX"]["id"]}]})
-    dsx.zones["Z-PICK"] = ("料盒（右）", "assembly", (41.0, 10.0, 90.0))
-    dsx.revision = 4
-    again = (await client.post(f"/api/v2/skus/{sku.id}/zones/sync")).json()
-    z2 = {z["dsx_zone_code"]: z for z in again["zones"]}
-    assert again["previous_snapshot"]["id"] == body["snapshot"]["id"] and again["added_zone_ids"] == []
-    assert z2["Z-PICK"]["id"] == pick["id"] and z2["Z-PICK"]["name"] == "料盒（右）"
-    assert cats[z2["Z-PICK"]["category_id"]] == "assembly" and z2["Z-PICK"]["center"]["x"] == 41.0
-
-    # DSX 少了區域：沒有物件的刪掉；有物件的留著、標 DSX 已無、中心清空
-    del dsx.zones["Z-PICK"], dsx.zones["Z-FIX"]
-    dsx.operator = None
-    gone = (await client.post(f"/api/v2/skus/{sku.id}/zones/sync")).json()
-    assert gone["removed_count"] == 1 and gone["missing_zone_ids"] == [zones["Z-FIX"]["id"]]
-    assert [(z["dsx_zone_code"], z["dsx_missing"], z["center"]) for z in gone["zones"]] == [("Z-FIX", True, None)]
-    assert gone["snapshot"]["operator"] is None
-    # 不能再把別的物件歸進 DSX 已無的區域；已經在那裡的重送現值放行
-    url = f"/api/v2/skus/{sku.id}/object-zones"
-    v2 = await _vocab(db_session)
-    r = await client.put(url, json={"items": [{"vocab_item_id": str(v2.id), "zone_id": zones["Z-FIX"]["id"]}]})
-    assert r.status_code == 422 and _code(r) == "ZONE_NOT_IN_DSX", r.text
-    assert r.json()["error"]["detail"]["vocab_item_ids"] == [str(v2.id)]
-    r = await client.put(url, json={"items": [{"vocab_item_id": str(v.id), "zone_id": zones["Z-FIX"]["id"]}]})
-    assert r.status_code == 200, r.text
-    # DSX 又回來：恢復
-    dsx.zones["Z-FIX"] = ("治具區", "fixture", (0.0, 35.0, 95.0))
-    back = (await client.post(f"/api/v2/skus/{sku.id}/zones/sync")).json()
-    assert [(z["id"], z["dsx_missing"]) for z in back["zones"]] == [(zones["Z-FIX"]["id"], False)]
-
-    from ddm_v2.models.v2.zone import SkuPlacementSnapshot
-
-    stored = await db_session.get(SkuPlacementSnapshot, uuid.UUID(body["snapshot"]["id"]))
-    assert {p["point_source"] for p in stored.placements} == {"anchor"}
-    assert {z["code"] for z in stored.zones} == {"Z-PICK", "Z-FIX"}
-
-
-@pytest.mark.parametrize(("setup", "status", "code"), [
-    ("not_ready", 409, "DSX_NOT_READY"),
-    ("http_409", 409, "DSX_NOT_READY"),
-    ("http_500", 502, "DSX_UNREACHABLE"),
-    ("bad_coord", 502, "DSX_UNREACHABLE"),
-    ("bad_zone_type", 502, "DSX_UNREACHABLE"),
-])
-async def test_sync_failures_are_distinct_and_write_nothing(client, db_session, dsx, setup, status, code):
-    sku = await _sku(db_session)
-    await _zone(db_session, sku.id, "Z-PICK")
-    if setup == "not_ready":
-        dsx.ready = False
-    elif setup == "http_409":
-        dsx.status = 409
-    elif setup == "http_500":
-        dsx.status = 500
-    elif setup == "bad_zone_type":
-        dsx.zones["Z-X"] = ("貨架", "shelf", (0.0, 0.0, 0.0))
-    else:
-        dsx.placements["bin_white"] = ("not-a-number", 0.0, 0.0)  # type: ignore[assignment]
-    r = await client.post(f"/api/v2/skus/{sku.id}/zones/sync")
-    assert r.status_code == status and _code(r) == code, r.text
-    listed = (await client.get(f"/api/v2/skus/{sku.id}/zones")).json()
-    assert listed["last_snapshot"] is None
-    assert [(z["dsx_zone_code"], z["center"]) for z in listed["zones"]] == [("Z-PICK", {"x": 1.0, "y": 2.0, "z": 3.0})]
-
-
-async def test_sync_refuses_more_zones_than_the_cap(client, db_session, dsx, monkeypatch):
-    """上限算同步後的總數：DSX 這次的區域＋DSX 已無但還有物件而留著的。超過就整份拒絕、什麼都不寫。"""
-    from ddm_v2.services.v2 import zone_service
-
-    sku = await _sku(db_session)
-    kept = await _zone(db_session, sku.id, "Z-OLD")
-    v = await _vocab(db_session)
-    await client.put(f"/api/v2/skus/{sku.id}/object-zones",
-                     json={"items": [{"vocab_item_id": str(v.id), "zone_id": kept["id"]}]})
-    monkeypatch.setattr(zone_service, "MAX_ZONES_PER_SKU", 2)  # DSX 回 2 個＋留著的 1 個 = 3
-    r = await client.post(f"/api/v2/skus/{sku.id}/zones/sync")
-    assert r.status_code == 422 and _code(r) == "VALIDATION_ERROR", r.text
-    listed = (await client.get(f"/api/v2/skus/{sku.id}/zones")).json()
-    assert [z["dsx_zone_code"] for z in listed["zones"]] == ["Z-OLD"] and listed["last_snapshot"] is None
-
-
-async def test_old_snapshots_are_pruned(client, db_session, dsx, monkeypatch):
-    from sqlalchemy import func, select
-
-    from ddm_v2.models.v2.zone import SkuPlacementSnapshot
-    from ddm_v2.services.v2 import zone_service
-
-    monkeypatch.setattr(zone_service, "KEEP_SNAPSHOTS_PER_SKU", 2)
-    sku = await _sku(db_session)
-    ids = [(await client.post(f"/api/v2/skus/{sku.id}/zones/sync")).json()["snapshot"]["id"] for _ in range(3)]
-    n = (await db_session.execute(select(func.count()).select_from(SkuPlacementSnapshot)
-                                  .where(SkuPlacementSnapshot.sku_id == sku.id))).scalar_one()
-    assert n == 2
-    listed = (await client.get(f"/api/v2/skus/{sku.id}/zones")).json()
-    assert listed["last_snapshot"]["id"] == ids[-1]
-    assert {x["center_snapshot_id"] for x in listed["zones"]} == {ids[-1]}
-
-
-async def test_sync_when_dsx_is_off(client, db_session, monkeypatch):
-    monkeypatch.setenv("DDM_DSX_INTEGRATION_ENABLED", "0")
-    get_settings.cache_clear()
-    try:
-        sku = await _sku(db_session)
-        r = await client.post(f"/api/v2/skus/{sku.id}/zones/sync")
-        assert r.status_code == 503 and _code(r) == "DSX_DISABLED", r.text
-    finally:
-        get_settings.cache_clear()
 
 
 # ═════════ 物件歸區 ═════════
 
-async def test_object_zone_assignment(client, db_session):
-    sku = await _sku(db_session)
-    other = await _sku(db_session)
-    z1 = await _zone(db_session, sku.id, "Z1")
-    z2 = await _zone(db_session, sku.id, "Z2", type_="assembly")
-    foreign = await _zone(db_session, other.id, "Z1")
-    v1, v2 = await _vocab(db_session), await _vocab(db_session, kind="to")
-    url = f"/api/v2/skus/{sku.id}/object-zones"
-    r = await client.put(url, json={"items": [{"vocab_item_id": str(v1.id), "zone_id": z1["id"]},
-                                              {"vocab_item_id": str(v2.id), "zone_id": z1["id"]},
-                                              {"vocab_item_id": str(v2.id), "zone_id": z2["id"]}]})
-    assert r.status_code == 200, r.text
-    got = {i["vocab_item_id"]: i["zone_id"] for i in r.json()["items"]}
-    assert got == {str(v1.id): z1["id"], str(v2.id): z2["id"]}, "同一請求同一物件以最後一筆為準"
+async def test_object_zone_assignment_is_per_pinned_version(client, db_session):
+    sku, other = await _sku(db_session), await _sku(db_session)
+    ws = await _ws(db_session, sku)
+    v1, zs = await make_layout(db_session, sku.id, [("Z1", "pick", (1, 2, 3)), ("Z2", "assembly", (4, 5, 6))])
+    _v_other, zs_other = await make_layout(db_session, other.id, [("Z1", "pick", (1, 2, 3))])
+    vo1, vo2 = await _vocab(db_session), await _vocab(db_session, kind="to")
+    url = f"/api/v2/worksheets/{ws.id}/object-zones"
+    z1, z2, foreign = str(zs["Z1"].id), str(zs["Z2"].id), str(zs_other["Z1"].id)
 
-    r = await client.put(url, json={"items": [{"vocab_item_id": str(v1.id), "zone_id": foreign["id"]}]})
-    assert r.status_code == 404 and r.json()["error"]["detail"]["resource"] == "zone"
-    r = await client.put(url, json={"items": [{"vocab_item_id": str(uuid.uuid4()), "zone_id": z1["id"]}]})
+    r = await client.put(url, json={"items": [{"vocab_item_id": str(vo1.id), "zone_id": z1},
+                                              {"vocab_item_id": str(vo2.id), "zone_id": z1},
+                                              {"vocab_item_id": str(vo2.id), "zone_id": z2}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["layout_version_id"] == str(v1.id), "第一次用到時釘當時的最新版"
+    got = {i["vocab_item_id"]: i["zone_id"] for i in r.json()["items"]}
+    assert got == {str(vo1.id): z1, str(vo2.id): z2}, "同一請求同一物件以最後一筆為準"
+
+    r = await client.put(url, json={"items": [{"vocab_item_id": str(vo1.id), "zone_id": foreign}]})
+    assert r.status_code == 422 and _code(r) == "ZONE_NOT_IN_LAYOUT", "別的 SKU 的區域不能歸"
+    assert r.json()["error"]["detail"]["zone_ids"] == [foreign]
+    r = await client.put(url, json={"items": [{"vocab_item_id": str(uuid.uuid4()), "zone_id": z1}]})
     assert r.status_code == 404 and r.json()["error"]["detail"]["resource"] == "vocab_item"
     retired = await _vocab(db_session)
     retired.is_active = False
     await db_session.commit()
-    r = await client.put(url, json={"items": [{"vocab_item_id": str(retired.id), "zone_id": z1["id"]}]})
+    r = await client.put(url, json={"items": [{"vocab_item_id": str(retired.id), "zone_id": z1}]})
     assert r.status_code == 404, "停用的物件不能再歸區"
 
-    r = await client.put(url, json={"items": [{"vocab_item_id": str(v1.id), "zone_id": None}]})
-    assert [i["vocab_item_id"] for i in r.json()["items"]] == [str(v2.id)]
-    # 按 SKU 記住：另一個 SKU 看不到
-    assert (await client.get(f"/api/v2/skus/{other.id}/object-zones")).json()["items"] == []
+    r = await client.put(url, json={"items": [{"vocab_item_id": str(vo1.id), "zone_id": None}]})
+    assert [i["vocab_item_id"] for i in r.json()["items"]] == [str(vo2.id)]
+    # 歸區按版本記：另一個 SKU 的工時表看不到
+    ws_other = await _ws(db_session, other)
+    got = (await client.get(f"/api/v2/worksheets/{ws_other.id}/object-zones")).json()
+    assert got["items"] == [] and got["layout_version_id"] is not None
+    assert (await client.get(f"/api/v2/worksheets/{uuid.uuid4()}/object-zones")).status_code == 404
+
+
+async def test_no_layout_yet_cannot_assign_but_can_read(client, db_session):
+    sku = await _sku(db_session)
+    ws = await _ws(db_session, sku)
+    r = await client.get(f"/api/v2/worksheets/{ws.id}/object-zones")
+    assert r.status_code == 200 and r.json() == {"sku_id": str(sku.id), "layout_version_id": None, "items": []}
+    v = await _vocab(db_session)
+    r = await client.put(f"/api/v2/worksheets/{ws.id}/object-zones",
+                         json={"items": [{"vocab_item_id": str(v.id), "zone_id": str(uuid.uuid4())}]})
+    assert r.status_code == 409 and _code(r) == "NO_LAYOUT", r.text
 
 
 async def test_worksheet_objects_are_deduplicated_with_assignment(client, db_session):
     from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
 
     sku = await _sku(db_session)
-    pv = ProcessVersion(id=uuid.uuid4(), sku_id=sku.id, version_no="v1", status="draft", created_by="IEC141289")
+    pv = ProcessVersion(id=uuid.uuid4(), sku_id=sku.id, version_no=f"v{uuid.uuid4().hex[:6]}", status="draft", created_by="IEC141289")
     ws = MostWorksheet(id=uuid.uuid4(), process_version_id=pv.id, status="draft", revision_no=1)
     db_session.add_all([pv, ws])
     await db_session.flush()
@@ -343,51 +162,99 @@ async def test_worksheet_objects_are_deduplicated_with_assignment(client, db_ses
         WiRow(id=uuid.uuid4(), worksheet_id=ws.id, seq_no=3, frequency=1),
     ])
     await db_session.commit()
-    z = await _zone(db_session, sku.id, "Z-FIX", type_="fixture")
-    await client.put(f"/api/v2/skus/{sku.id}/object-zones",
-                     json={"items": [{"vocab_item_id": str(fixture.id), "zone_id": z["id"]}]})
+    v, zs = await make_layout(db_session, sku.id, [("Z-FIX", "fixture", (0, 35, 95))])
+    z = str(zs["Z-FIX"].id)
+    await client.put(f"/api/v2/worksheets/{ws.id}/object-zones",
+                     json={"items": [{"vocab_item_id": str(fixture.id), "zone_id": z}]})
     r = await client.get(f"/api/v2/worksheets/{ws.id}/objects")
     assert r.status_code == 200, r.text
+    assert r.json()["layout_version_id"] == str(v.id)
     objs = {o["name_zh"]: o for o in r.json()["objects"]}
     assert set(objs) == {"白料盒", "治具", "零件"}
     assert objs["治具"]["roles"] == ["from", "to"] and objs["治具"]["row_count"] == 2
-    assert objs["治具"]["zone_id"] == z["id"] and objs["白料盒"]["zone_id"] is None
+    assert objs["治具"]["zone_id"] == z and objs["白料盒"]["zone_id"] is None
     assert r.json()["objects"][-1]["name_zh"] == "治具", "還沒歸區的排前面"
     assert (await client.get(f"/api/v2/worksheets/{uuid.uuid4()}/objects")).status_code == 404
 
 
 # ═════════ 權限 ═════════
 
-async def test_roles(client, db_session, dsx):
+async def test_roles(client, db_session):
     sku = await _sku(db_session)
+    ws = await _ws(db_session, sku)
+    await make_layout(db_session, sku.id, [("Z1", "pick", (1, 2, 3))])
     viewer = await _user(client, None)
-    assert (await client.get(f"/api/v2/skus/{sku.id}/zones", headers=viewer)).status_code == 200
-    assert (await client.get(f"/api/v2/skus/{sku.id}/object-zones", headers=viewer)).status_code == 200
-    for method, url, body in [
-        ("post", f"/api/v2/skus/{sku.id}/zones/sync", None),
-        ("put", f"/api/v2/skus/{sku.id}/object-zones", {"items": [{"vocab_item_id": str(uuid.uuid4()), "zone_id": None}]}),
-    ]:
-        kw = {"headers": viewer} | ({"json": body} if body is not None else {})
-        r = await getattr(client, method)(url, **kw)
-        assert r.status_code == 403, (method, url, r.text)
-    assert dsx.calls == [], "viewer 不會觸發 DSX 呼叫"
+    assert (await client.get(f"/api/v2/worksheets/{ws.id}/object-zones", headers=viewer)).status_code == 200
+    assert (await client.get(f"/api/v2/worksheets/{ws.id}/objects", headers=viewer)).status_code == 200
+    r = await client.put(f"/api/v2/worksheets/{ws.id}/object-zones", headers=viewer,
+                         json={"items": [{"vocab_item_id": str(uuid.uuid4()), "zone_id": None}]})
+    assert r.status_code == 403
 
 
-# ═════════ migration ═════════
+# ═════════ migration、不可變 ═════════
 
-async def test_migration_constraints_and_downgrade_count(client, db_session):
+async def test_constraints_immutability_and_downgrade_count(client, db_session):
     sku = await _sku(db_session)
     sku_id = sku.id
-    z = await _zone(db_session, sku_id, "Z1", center=None)
-    with pytest.raises(Exception, match="ck_sku_zones_center_complete"):
-        await db_session.execute(text("UPDATE sku_zones SET center_x = 1 WHERE id = :i"), {"i": z["id"]})
-    await db_session.rollback()
+    v, zs = await make_layout(db_session, sku_id, [("Z1", "pick", (1, 2, 3))])
+    vid, zid = v.id, zs["Z1"].id
     with pytest.raises(Exception, match="ck_zone_categories_fixed_codes"):
         await db_session.execute(text(
             "INSERT INTO zone_categories (id, code, name_zh, name_en, created_by) "
             "VALUES (gen_random_uuid(), 'shelf', 'x', 'x', 't')"))
     await db_session.rollback()
-    with pytest.raises(Exception, match="uq_sku_zones_sku_code"):
-        await _zone(db_session, sku_id, "Z1")
+    # 同一版本裡區域編號唯一、版本號每個 SKU 唯一
+    with pytest.raises(Exception, match="uq_sku_zones_version_code"):
+        await db_session.execute(text(
+            "INSERT INTO sku_zones (id, layout_version_id, category_id, name, dsx_zone_code, center_x, center_y, center_z) "
+            "SELECT gen_random_uuid(), layout_version_id, category_id, 'dup', dsx_zone_code, 0, 0, 0 FROM sku_zones "
+            "WHERE id = :i"), {"i": zid})
     await db_session.rollback()
-    assert (await db_session.execute(text(MIG.SQL_COUNT_BLOCKERS))).scalar_one() >= 1
+    with pytest.raises(Exception, match="uq_sku_layout_versions_sku_version"):
+        await db_session.execute(text(
+            "INSERT INTO sku_layout_versions (id, sku_id, version_no, scene, scene_hash, scene_bytes, zone_count, "
+            "created_by) VALUES (gen_random_uuid(), :s, 1, '{}', 'h', 2, 0, 't')"), {"s": sku_id})
+    await db_session.rollback()
+    # 歸區的區域必須是同一個版本的
+    _other_v, other_zs = await make_layout(db_session, sku_id, [("Z9", "pick", (1, 1, 1))])
+    other_zone_id = other_zs["Z9"].id
+    vocab = await _vocab(db_session)
+    vocab_id = vocab.id
+    with pytest.raises(Exception, match="fk_sku_object_zones_zone_same_version"):
+        await db_session.execute(text(
+            "INSERT INTO sku_object_zones (layout_version_id, vocab_item_id, zone_id, assigned_by) "
+            "VALUES (:v, :o, :z, 't')"), {"v": vid, "o": vocab_id, "z": other_zone_id})
+    await db_session.rollback()
+    # 不可變：版本與區域不能 UPDATE、不能直接 DELETE
+    for sql in ("UPDATE sku_layout_versions SET created_by = 'x' WHERE id = :v", "DELETE FROM sku_layout_versions WHERE id = :v",
+                "UPDATE sku_zones SET name = 'x' WHERE id = :z", "DELETE FROM sku_zones WHERE id = :z"):
+        with pytest.raises(Exception, match="immutable"):
+            await db_session.execute(text(sql), {"v": vid, "z": zid})
+        await db_session.rollback()
+    # 不能對「先前交易建立」的版本再塞新區域。測試整個跑在同一個交易裡（now() 不變），所以用過去的 created_at 模擬
+    old_vid = uuid.uuid4()
+    await db_session.execute(text(
+        "INSERT INTO sku_layout_versions (id, sku_id, version_no, scene, scene_hash, scene_bytes, zone_count, "
+        "created_by, created_at) VALUES (:v, :s, 99, '{}', 'h', 2, 0, 't', now() - interval '1 hour')"),
+        {"v": old_vid, "s": sku_id})
+    with pytest.raises(Exception, match="immutable"):
+        await db_session.execute(text(
+            "INSERT INTO sku_zones (id, layout_version_id, category_id, name, dsx_zone_code, center_x, center_y, center_z) "
+            "SELECT gen_random_uuid(), :v, category_id, 'late', 'Z-LATE', 0, 0, 0 FROM sku_zones WHERE id = :i"),
+            {"v": old_vid, "i": zid})
+    await db_session.rollback()
+    for t in ("sku_layout_versions", "sku_zones"):
+        with pytest.raises(Exception, match="immutable"):
+            await db_session.execute(text(f"TRUNCATE {t} CASCADE"))
+        await db_session.rollback()
+    assert (await db_session.execute(text(MIG.SQL_COUNT_BLOCKERS))).scalar_one() >= 2
+    # SKU 刪除時版本、區域、歸區一起 CASCADE（不會被不可變 trigger 擋住）
+    assign(db_session, vid, vocab_id, zid)
+    await db_session.commit()
+    await db_session.execute(text("DELETE FROM skus WHERE id = :s"), {"s": sku_id})
+    await db_session.commit()
+    n = (await db_session.execute(text(
+        "SELECT (SELECT count(*) FROM sku_layout_versions WHERE sku_id = :s) "
+        "+ (SELECT count(*) FROM sku_zones WHERE id = :z) + (SELECT count(*) FROM sku_object_zones WHERE zone_id = :z)"),
+        {"s": sku_id, "z": zid})).scalar_one()
+    assert n == 0

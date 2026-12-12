@@ -1,13 +1,18 @@
 // 區域、DSX 同步、物件歸區、距離建議與設定（ADR-038 D5；後端 W7a／W7b）。型別取自 api.d.ts。
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiGet, apiPost, apiPut } from '../../../shared/api/client'
+import { apiDelete, apiGet, apiPost, apiPut } from '../../../shared/api/client'
 import type { components } from '../../../shared/types/api'
 
 type S = components['schemas']
 export type ZoneCategory = S['ZoneCategoryOut']
-export type Zone = S['ZoneOut']
-export type ZoneList = S['ZoneListOut']
-export type SyncResult = S['SyncOut']
+export type LayoutZone = S['LayoutZoneOut']
+export type LayoutVersion = S['LayoutVersionOut']
+export type LayoutVersionList = S['LayoutVersionListOut']
+export type LayoutDetail = S['LayoutDetailOut']
+export type WorksheetLayout = S['WorksheetLayoutOut']
+export type LayoutSession = S['LayoutSessionOut']
+export type CaptureResult = S['CaptureOut']
+export type RepinResult = S['RepinOut']
 export type ObjectZones = S['ObjectZoneListOut']
 export type WorksheetObjects = S['WorksheetObjectsOut']
 export type Suggestions = S['DistanceSuggestionListOut']
@@ -16,8 +21,9 @@ export type DistanceSettings = S['DistanceSettingsOut']
 
 export const keys = {
   categories: ['zone-categories'] as const,
-  zones: (sku: string) => ['sku-zones', sku] as const,
-  objectZones: (sku: string) => ['object-zones', sku] as const,
+  wsLayout: (ws: string) => ['worksheet-layout', ws] as const,
+  layouts: (sku: string) => ['sku-layouts', sku] as const,
+  objectZones: (ws: string) => ['object-zones', ws] as const,
   wsObjects: (ws: string) => ['worksheet-objects', ws] as const,
   suggestions: (ws: string) => ['distance-suggestions', ws] as const,
   settings: ['distance-settings'] as const,
@@ -29,8 +35,12 @@ export const useCategories = () =>
 export const useWorksheetObjects = (ws: string) =>
   useQuery({ queryKey: keys.wsObjects(ws), queryFn: () => apiGet<WorksheetObjects>(`/api/v2/worksheets/${ws}/objects`), enabled: !!ws })
 
-export const useZones = (sku: string | undefined) =>
-  useQuery({ queryKey: keys.zones(sku ?? ''), queryFn: () => apiGet<ZoneList>(`/api/v2/skus/${sku}/zones`), enabled: !!sku })
+/** 這份工時表釘住的 SKU 設置版本（ADR-041 §3.5 修訂）；SKU 還沒有設置時 layout 為 null。 */
+export const useWorksheetLayout = (ws: string) =>
+  useQuery({ queryKey: keys.wsLayout(ws), queryFn: () => apiGet<WorksheetLayout>(`/api/v2/worksheets/${ws}/layout`), enabled: !!ws })
+
+export const useLayouts = (sku: string | undefined) =>
+  useQuery({ queryKey: keys.layouts(sku ?? ''), queryFn: () => apiGet<LayoutVersionList>(`/api/v2/skus/${sku}/layouts`), enabled: !!sku })
 
 export const useSuggestions = (ws: string) =>
   useQuery({ queryKey: keys.suggestions(ws), queryFn: () => apiGet<Suggestions>(`/api/v2/worksheets/${ws}/distance-suggestions`), enabled: !!ws })
@@ -43,19 +53,38 @@ function useInvalidating<TIn, TOut>(fn: (i: TIn) => Promise<TOut>, invalidate: (
   return useMutation({ mutationFn: fn, onSettled: () => invalidate(qc) })
 }
 
-export function useZoneMutations(sku: string, ws: string) {
+export function useZoneMutations(ws: string) {
   const refresh = (qc: ReturnType<typeof useQueryClient>) => {
-    void qc.invalidateQueries({ queryKey: keys.zones(sku) })
-    void qc.invalidateQueries({ queryKey: keys.objectZones(sku) })
+    void qc.invalidateQueries({ queryKey: keys.objectZones(ws) })
     void qc.invalidateQueries({ queryKey: keys.wsObjects(ws) })
-    // ADR-040 V3：步驟 1 的物件歸區清單也跟著區域／歸區變
+    // ADR-040 V3：步驟 1 的物件歸區清單也跟著歸區變
     void qc.invalidateQueries({ queryKey: ['worksheet-draft-objects', ws] })
   }
   return {
-    // ADR-041 §3.5：區域只由 DSX 同步建立（沒有手動新增、修改、刪除）
-    sync: useInvalidating(() => apiPost<SyncResult>(`/api/v2/skus/${sku}/zones/sync`), refresh),
     assign: useInvalidating((items: Array<{ vocab_item_id: string; zone_id: string | null }>) =>
-      apiPut<ObjectZones>(`/api/v2/skus/${sku}/object-zones`, { items }), refresh),
+      apiPut<ObjectZones>(`/api/v2/worksheets/${ws}/object-zones`, { items }), refresh),
+  }
+}
+
+/** SKU 設置的版本、DSX session、擷取、改用新版（ADR-041 §3.5 修訂）。 */
+export function useLayoutMutations(sku: string, ws: string) {
+  const refresh = (qc: ReturnType<typeof useQueryClient>) => {
+    void qc.invalidateQueries({ queryKey: keys.layouts(sku) })
+    void qc.invalidateQueries({ queryKey: keys.wsLayout(ws) })
+    void qc.invalidateQueries({ queryKey: keys.objectZones(ws) })
+    void qc.invalidateQueries({ queryKey: keys.wsObjects(ws) })
+    void qc.invalidateQueries({ queryKey: keys.suggestions(ws) })
+    void qc.invalidateQueries({ queryKey: ['worksheet-draft-objects', ws] })
+  }
+  return {
+    open: useInvalidating((b: { mode: 'edit' | 'view'; layout_version_id?: string | null }) =>
+      apiPost<LayoutSession>(`/api/v2/skus/${sku}/layout-sessions`, b), () => undefined),
+    close: useInvalidating((sessionId: string) =>
+      apiDelete(`/api/v2/skus/${sku}/layout-sessions/${encodeURIComponent(sessionId)}`), () => undefined),
+    capture: useInvalidating((sessionId: string) =>
+      apiPost<CaptureResult>(`/api/v2/skus/${sku}/layouts/capture`, { session_id: sessionId }), refresh),
+    repin: useInvalidating((layoutVersionId: string) =>
+      apiPost<RepinResult>(`/api/v2/worksheets/${ws}/layout-version`, { layout_version_id: layoutVersionId }), refresh),
   }
 }
 

@@ -6,8 +6,9 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
-import { useZoneMutations, useZones } from '../distance/api'
-import { MsgLine, ZonesBlock, dynKey, type Msg } from '../distance/DistancePanel'
+import { useWorksheetLayout, useZoneMutations } from '../distance/api'
+import { LayoutBlock } from '../distance/LayoutBlock'
+import { MsgLine, dynKey, type Msg } from '../distance/DistancePanel'
 import { useRowNarr } from '../useRowNarr'
 import { useEnsureVocab } from '../api'
 import { useComputeDraftDistances, useDraftObjects, useDrafts, type DraftComputeOut, type WiDraft } from './api'
@@ -88,10 +89,9 @@ export function ZoningStep({ worksheetId, editable }: { worksheetId: string; edi
   const { t, i18n } = useTranslation()
   const objects = useDraftObjects(worksheetId)
   const sku = objects.data?.sku_id
-  const zones = useZones(sku)
-  const zoneLabel = (z?: { name: string; dsx_missing: boolean }) =>
-    z ? (z.dsx_missing ? t('workbench.distance.zones.missingName', { name: z.name }) : z.name) : '—'
-  const m = useZoneMutations(sku ?? '', worksheetId)
+  const layout = useWorksheetLayout(worksheetId)
+  const zoneList = layout.data?.layout?.zones ?? []
+  const m = useZoneMutations(worksheetId)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [zone, setZone] = useState('')
   const [msg, setMsg] = useState<Msg>(null)
@@ -110,7 +110,7 @@ export function ZoningStep({ worksheetId, editable }: { worksheetId: string; edi
 
   return (
     <section className="bg-white rounded-xl border p-4 space-y-4" data-testid="substep-zoning-panel">
-      {sku && <ZonesBlock sku={sku} ws={worksheetId} editable={editable} />}
+      {sku && <LayoutBlock sku={sku} ws={worksheetId} editable={editable} />}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="font-semibold">{t('workbench.substep.zoningTitle')}</h2>
@@ -130,8 +130,8 @@ export function ZoningStep({ worksheetId, editable }: { worksheetId: string; edi
             <span>{t('workbench.substep.picked', { count: picked.size })}</span>
             <select className="border rounded px-1 py-0.5" value={zone} onChange={e => setZone(e.target.value)} data-testid="zoning-zone">
               <option value="">{t('workbench.distance.objects.noZone')}</option>
-              {/* DSX 已無的區域不能再歸進去（ADR-041 §3.5） */}
-              {zones.data?.zones?.filter(z => !z.dsx_missing).map(z => <option key={z.id} value={z.id}>{`${z.name} · ${z.dsx_zone_code}`}</option>)}
+              {/* 只列這份工時表釘住的設置版本的區域（ADR-041 §3.5 修訂）；選項附 DSX 編號，同名也分得出來 */}
+              {zoneList.map(z => <option key={z.id} value={z.id}>{`${z.name} · ${z.dsx_zone_code}`}</option>)}
             </select>
             <button type="button" className="px-2 py-1 bg-blue-600 text-white rounded disabled:opacity-40" data-testid="zoning-assign"
               disabled={!picked.size || !zone || m.assign.isPending} onClick={() => void assign(zone, [...picked])}>
@@ -157,7 +157,7 @@ export function ZoningStep({ worksheetId, editable }: { worksheetId: string; edi
                 {t('workbench.substep.usage', { roles: o.roles.map(r => t(`workbench.substep.role.${r}`)).join('/'), count: o.draft_count })}
               </span>
               <span className={`text-xs ${o.zone_id ? 'text-slate-600' : 'text-amber-700'}`} data-testid="zoning-zone-name">
-                {o.zone_id ? zoneLabel(zones.data?.zones?.find(z => z.id === o.zone_id)) : t('workbench.substep.notAssigned')}
+                {o.zone_id ? (zoneList.find(z => z.id === o.zone_id)?.name ?? '—') : t('workbench.substep.notAssigned')}
               </span>
             </li>
           ))}

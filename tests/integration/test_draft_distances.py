@@ -10,10 +10,9 @@
 from __future__ import annotations
 
 import uuid
-from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from _layout_builders import assign, make_layout
 
 from ddm_v2.models.v2.wi_draft import WiDraftRow
 
@@ -25,7 +24,6 @@ class World:
         from ddm_v2.models.v2.org import Product, Site, Sku
         from ddm_v2.models.v2.vocab import WorkVocabItem
         from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
-        from ddm_v2.models.v2.zone import SkuObjectZone, SkuPlacementSnapshot, SkuZone, ZoneCategory
         from ddm_v2.services.v2.policy_service import LEVEL_FACTORY_V1_ID, MODELING_FACTORY_V1_ID
         from ddm_v2.services.v2.rule_set_service import get_active_rule_set
 
@@ -46,21 +44,12 @@ class World:
                            revision_no=1)
         db_session.add_all([pv, ws])
         await db_session.flush()
-        snap = SkuPlacementSnapshot(id=uuid.uuid4(), sku_id=sku.id, dsx_station_id="st", placement_revision=1,
-                                    placement_count=3, placements=[], synced_by="t")
-        db_session.add(snap)
-        await db_session.flush()
-        cat = (await db_session.execute(select(ZoneCategory).where(ZoneCategory.code == "pick"))).scalar_one()
-
-        def zone(name, xyz):
-            return SkuZone(id=uuid.uuid4(), sku_id=sku.id, category_id=cat.id, name=name, dsx_zone_code=name,
-                           center_x=Decimal(str(xyz[0])), center_y=Decimal(str(xyz[1])), center_z=Decimal(str(xyz[2])),
-                           center_snapshot_id=snap.id, created_by="t")
-
         # 預設建模政策 v1：人端偏移 [0,0,140]（舊肩高）、門檻 70；B 門檻用預設 50／150
-        z_low, z_mid, z_high = zone("低", (0, 40, 30)), zone("中", (0, 20, 100)), zone("高", (0, 30, 170))
-        db_session.add_all([z_low, z_mid, z_high])
-        await db_session.flush()
+        layout, zs = await make_layout(
+            db_session, sku.id, [("低", "pick", (0, 40, 30)), ("中", "pick", (0, 20, 100)), ("高", "pick", (0, 30, 170))],
+            commit=False)
+        z_low, z_mid, z_high = zs["低"], zs["中"], zs["高"]
+        self.layout_id = layout.id
 
         def vocab(kind, name):
             return WorkVocabItem(id=uuid.uuid4(), kind=kind, name_zh=f"{name}{uuid.uuid4().hex[:4]}")
@@ -70,7 +59,7 @@ class World:
         db_session.add_all([self.v_low, self.v_mid, self.v_high, self.v_obj, self.v_loose])
         await db_session.flush()
         for v, z in ((self.v_low, z_low), (self.v_mid, z_mid), (self.v_high, z_high), (self.v_obj, z_mid)):
-            db_session.add(SkuObjectZone(sku_id=sku.id, vocab_item_id=v.id, zone_id=z.id, assigned_by="t"))
+            assign(db_session, layout.id, v.id, z.id)
         await db_session.commit()
         self.ws_id, self.sku_id, self.z_mid_id = ws.id, sku.id, z_mid.id
         return self
@@ -249,7 +238,7 @@ async def test_human_set_status_is_kept_and_unassigned_zone_clears_computed_valu
     assert rows[na["id"]]["distance_status"] == "not_applicable"
     assert rows[d["id"]]["distance_status"] == "confirmed"
     # 取消物件的歸區 → 再算：a0（人→目標物）算不出來 → 清回空值、撤回已確認
-    r = await client.put(f"/api/v2/skus/{w.sku_id}/object-zones",
+    r = await client.put(f"/api/v2/worksheets/{w.ws_id}/object-zones",
                          json={"items": [{"vocab_item_id": str(w.v_obj.id), "zone_id": None}]})
     assert r.status_code == 200, r.text
     row = next(x for x in (await _compute(client, w.ws_id)).json()["rows"] if x["draft_id"] == d["id"])

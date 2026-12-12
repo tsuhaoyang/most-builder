@@ -52,7 +52,7 @@ def _out(worksheet_id: uuid.UUID, items: list[WiRowDistanceSuggestion]) -> Dista
         DistanceSuggestionOut(
             wi_row_id=s.wi_row_id, slot=s.slot, status=s.status, field=s.field,  # type: ignore[arg-type]
             distance_cm=float(s.distance_cm) if s.distance_cm is not None else None, reason=s.reason,
-            endpoints=s.endpoints, snapshot_id=s.snapshot_id, threshold_cm=float(s.threshold_cm),
+            endpoints=s.endpoints, layout_version_id=s.layout_version_id, threshold_cm=float(s.threshold_cm),
             person_offset_cm=list(s.person_offset_cm), modeling_policy_version_id=s.modeling_policy_version_id,
             computed_by=s.computed_by, computed_at=s.computed_at, applied_by=s.applied_by, applied_at=s.applied_at,
         )

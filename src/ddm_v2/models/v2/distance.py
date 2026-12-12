@@ -37,8 +37,10 @@ class WiRowDistanceSuggestion(Base):
     reason: Mapped[str | None] = mapped_column(Text)
     # {"from": Endpoint, "to": Endpoint}；Endpoint 見 distance_service.Endpoint.as_json
     endpoints: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    snapshot_id: Mapped[UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey("sku_placement_snapshots.id", ondelete="SET NULL")
+    # 算這筆建議時用的設置版本（ADR-041 §3.5 修訂）
+    layout_version_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("sku_layout_versions.id", ondelete="SET NULL", name="fk_wi_row_dist_sugg_layout_version"),
     )
     threshold_cm: Mapped[Decimal] = mapped_column(Numeric(8, 1), nullable=False)
     # 建模政策的人端偏移（設定值）；實際用的人的位置記在 endpoints（DSX 有作業員身體中心時是 dsx_operator）

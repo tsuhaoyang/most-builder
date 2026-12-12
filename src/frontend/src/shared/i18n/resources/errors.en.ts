@@ -80,7 +80,11 @@ const errorsEn: ErrorCatalog = {
   VOCAB_CANDIDATE_NAME_TAKEN: 'This SKU already has a candidate object with that name',
   VOCAB_CANDIDATE_IN_USE: 'This candidate object is still used by rows and cannot be deleted; merge it instead',
   ROW_ID_TAKEN: 'A new row has an id already used by another worksheet; reload and save again',
-  ZONE_NOT_IN_DSX: 'This zone is no longer in DSX; objects cannot be assigned to it. Pick another zone',
+  ZONE_NOT_IN_LAYOUT: 'This zone is not in the station layout this worksheet uses; reload and pick again',
+  LAYOUT_NOT_FOUND: 'Station layout version not found',
+  NO_LAYOUT: 'This SKU has no station layout yet; open DSX in the Station step, adjust it and press "Capture current layout"',
+  LAYOUT_SESSION_EXPIRED: 'The DSX session has expired or was closed; open it again',
+  LAYOUT_SESSION_READ_ONLY: 'This is a read-only view and cannot be saved as a new version; open "Adjust" to change the layout',
   // ── Workspace drafts (ADR-038 D3) ───────────────────────────────────────
   DRAFT_INCOMPLETE: 'Some drafts were parsed incompletely; fill them in before confirming',
   DRAFT_STALE: 'Some drafts are out of date and were moved back to pending; review and confirm them again',

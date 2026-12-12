@@ -38,6 +38,7 @@ from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone
 from ddm_v2.most_engine import load_rule_set_from_db
 from ddm_v2.schemas.v2.most import CycleIn
 from ddm_v2.schemas.v2.worksheet import LevelFieldsIn, WiRowSaveIn, WorksheetSaveIn
+from ddm_v2.services.v2 import layout_service as ls
 from ddm_v2.services.v2.policy_service import distance_settings
 
 M_MAX_CM = 75.0  # 引擎 ladder 值表上限（超過是錯誤，不是飽和）
@@ -78,7 +79,7 @@ class Endpoint:
     point: tuple[float, float, float] | None = None
     source: str | None = None  # person_offset｜dsx_operator｜zone_center｜object_coordinate
     point_source: str | None = None  # DSX：dsx_zone（區域中心）；舊快照：anchor｜station_local
-    snapshot_id: uuid.UUID | None = None  # zone_center 時：中心座標來自哪一份快照
+    layout_version_id: uuid.UUID | None = None  # zone_center 時：中心座標來自哪一版設置
     reason: str | None = None  # 沒有座標時：endpoint_missing｜not_assigned｜zone_not_synced
 
     def as_json(self) -> dict[str, Any]:
@@ -88,7 +89,7 @@ class Endpoint:
             "zone_id": str(self.zone_id) if self.zone_id else None,
             "point": list(self.point) if self.point else None,
             "source": self.source, "point_source": self.point_source,
-            "snapshot_id": str(self.snapshot_id) if self.snapshot_id else None, "reason": self.reason,
+            "layout_version_id": str(self.layout_version_id) if self.layout_version_id else None, "reason": self.reason,
         }
 
 
@@ -203,8 +204,9 @@ class Locator:
 
     zones: dict[uuid.UUID, SkuZone]
     assignments: dict[uuid.UUID, SkuObjectZone]
-    # 最近一次同步的作業員身體中心（DSX 沒給為 None）
+    # 這一版設置的作業員身體中心（DSX 沒給為 None）
     operator: tuple[float, float, float] | None = None
+    layout_version_id: uuid.UUID | None = None
 
     def person(self, settings: dict[str, Any]) -> Endpoint:
         """人的位置：有 DSX 作業員身體中心就用它，否則用建模政策的人端偏移。"""
@@ -223,21 +225,22 @@ class Locator:
             return Endpoint(role, vocab_id, a.zone_id, (float(a.object_x), float(a.object_y), float(a.object_z)),
                             "object_coordinate")
         z = self.zones.get(a.zone_id)
-        if z is None or z.center_x is None or z.center_y is None or z.center_z is None:
+        if z is None:  # 版本裡的區域不可變、歸區有複合 FK，理論上不會發生；防禦
             return Endpoint(role, vocab_id, a.zone_id, reason="zone_not_synced")
         return Endpoint(role, vocab_id, z.id, (float(z.center_x), float(z.center_y), float(z.center_z)),
-                        "zone_center", "dsx_zone", z.center_snapshot_id)
+                        "zone_center", "dsx_zone", self.layout_version_id)
 
 
-async def locator(session: AsyncSession, sku_id: uuid.UUID) -> Locator:
-    zones = {z.id: z for z in (await session.execute(select(SkuZone).where(SkuZone.sku_id == sku_id))).scalars()}
+async def locator(session: AsyncSession, layout_version_id: uuid.UUID | None) -> Locator:
+    """某一版設置的物件 → 端點。沒有版本（SKU 還沒有任何設置）時什麼都找不到：端點回 not_assigned。"""
+    if layout_version_id is None:
+        return Locator({}, {}, None, None)
+    zones = {z.id: z for z in await ls.zones_of(session, layout_version_id)}
     assignments = {a.vocab_item_id: a for a in (await session.execute(
-        select(SkuObjectZone).where(SkuObjectZone.sku_id == sku_id)
+        select(SkuObjectZone).where(SkuObjectZone.layout_version_id == layout_version_id)
     )).scalars()}
-    from ddm_v2.services.v2.zone_service import latest_snapshot, operator_point
-
-    op = operator_point(await latest_snapshot(session, sku_id))
-    return Locator(zones, assignments, (op["x"], op["y"], op["z"]) if op else None)
+    op = ls.operator_point(await ls.get_version(session, layout_version_id))
+    return Locator(zones, assignments, (op["x"], op["y"], op["z"]) if op else None, layout_version_id)
 
 
 async def ladder_codes(session: AsyncSession, cycles: Sequence[dict[str, Any]], ws: MostWorksheet) -> set[str]:
@@ -258,13 +261,10 @@ async def _compute(
     policy = await session.get(ModelingPolicyVersion, ws.modeling_policy_version_id) if ws.modeling_policy_version_id else None
     settings, _source = distance_settings(policy)
     threshold = float(settings["reach_foot_threshold_cm"])
-    from ddm_v2.services.v2.zone_service import latest_snapshot
-
-    loc = await locator(session, pv.sku_id)
+    # 用這份工時表釘住的設置版本（第一次會釘當時的最新版；SKU 之後出新版不自動變，ADR-041 §3.5 修訂）
+    layout_version_id = await ls.ensure_pinned(session, ws, pv)
+    loc = await locator(session, layout_version_id)
     person = loc.person(settings)
-    # 建議記錄計算當下該 SKU 最新的快照；每個端點另記自己的中心座標來自哪一份（換綁未重新同步時會不同）
-    latest = await latest_snapshot(session, pv.sku_id)
-    snapshot_id = latest.id if latest else None
     rows = (await session.execute(
         select(WiRow, MostCycle).join(MostCycle, MostCycle.wi_row_id == WiRow.id)
         .where(WiRow.worksheet_id == ws.id).order_by(WiRow.seq_no)
@@ -278,7 +278,7 @@ async def _compute(
         n_ladder = sum(1 for c in ((cycle.get("m3") or {}).get("m_components") or []) if c.get("verb_code") in ladder)
         out[wr.id] = suggest_row(cyc.seq_kind or cycle.get("seq") or "GM", person=person, origin=origin,
                                  destination=destination, threshold_cm=threshold, ladder_components=n_ladder)
-    return out, settings, snapshot_id, policy.id if policy else None
+    return out, settings, layout_version_id, policy.id if policy else None
 
 
 def _require_draft(pv: ProcessVersion) -> None:
@@ -290,7 +290,7 @@ async def compute_and_store(session: AsyncSession, worksheet_id: uuid.UUID, *, a
     """重新算整份工時表的距離建議並存起來（取代舊的建議）。只在草稿版本可用。"""
     ws, pv = await _worksheet_context(session, worksheet_id, lock=True)
     _require_draft(pv)
-    by_row, settings, snapshot_id, policy_id = await _compute(session, ws, pv)
+    by_row, settings, layout_version_id, policy_id = await _compute(session, ws, pv)
     await session.execute(delete(WiRowDistanceSuggestion).where(WiRowDistanceSuggestion.worksheet_id == ws.id))
     now = _now()
     for row_id, items in by_row.items():
@@ -298,7 +298,7 @@ async def compute_and_store(session: AsyncSession, worksheet_id: uuid.UUID, *, a
             session.add(WiRowDistanceSuggestion(
                 id=uuid.uuid4(), worksheet_id=ws.id, wi_row_id=row_id, slot=s.slot, status=s.status, field=s.field,
                 distance_cm=Decimal(str(s.distance_cm)) if s.distance_cm is not None else None, reason=s.reason,
-                endpoints={"from": s.start.as_json(), "to": s.end.as_json()}, snapshot_id=snapshot_id,
+                endpoints={"from": s.start.as_json(), "to": s.end.as_json()}, layout_version_id=layout_version_id,
                 threshold_cm=Decimal(str(settings["reach_foot_threshold_cm"])),
                 person_offset_cm=list(settings["person_offset_cm"]), modeling_policy_version_id=policy_id,
                 computed_by=actor, computed_at=now,

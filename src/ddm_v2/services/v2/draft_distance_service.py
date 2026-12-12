@@ -36,6 +36,7 @@ from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
 from ddm_v2.models.v2.zone import SkuObjectZone
 from ddm_v2.services.v2 import distance_service as dist
+from ddm_v2.services.v2 import layout_service as ls
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.policy_service import distance_settings
 from ddm_v2.services.v2.wi_draft_service import cycle_hash, is_unfilled_incomplete, slot_values
@@ -103,9 +104,11 @@ async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[
     items = {v.id: v for v in (await session.execute(
         select(WorkVocabItem).where(WorkVocabItem.id.in_(list(roles)))
     )).scalars()} if roles else {}
+    layout_version_id = await ls.ensure_pinned(session, _ws, pv)
     assigned = {a.vocab_item_id: a.zone_id for a in (await session.execute(
-        select(SkuObjectZone).where(SkuObjectZone.sku_id == pv.sku_id, SkuObjectZone.vocab_item_id.in_(list(roles)))
-    )).scalars()} if roles else {}
+        select(SkuObjectZone).where(SkuObjectZone.layout_version_id == layout_version_id,
+                                    SkuObjectZone.vocab_item_id.in_(list(roles)))
+    )).scalars()} if roles and layout_version_id else {}
     out = []
     for vid, rs in roles.items():
         v = items.get(vid)
@@ -140,8 +143,10 @@ def suggest_b(slot: str, end: dist.Endpoint, current: str | None, *, bend_below:
 
 
 def _fingerprint(content: dict[str, Any], loc: dist.Locator, policy_id: uuid.UUID | None) -> str:
-    """計算的輸入指紋：位置詞彙、它們的歸區與座標、政策版本、格位（ADR-041 §3.4 compute_stale 用）。"""
+    """計算的輸入指紋：釘住的設置版本與作業員、位置詞彙與它們的歸區座標、政策版本、格位（ADR-041 §3.4 compute_stale 用）。"""
+    # 釘住的設置版本與作業員都納入：改用另一版（即使座標剛好相同）也要重算（ADR-041 §3.4／§3.5 修訂）
     parts: dict[str, Any] = {"policy": str(policy_id) if policy_id else None,
+                             "layout_version": str(loc.layout_version_id) if loc.layout_version_id else None,
                              "operator": list(loc.operator) if loc.operator else None}
     for f in ("object_vocab_id", "from_vocab_id", "to_vocab_id"):
         vid = _uuid(content.get(f))
@@ -172,7 +177,7 @@ async def compute_draft_distances(
     settings, _src = distance_settings(policy)
     threshold = float(settings["reach_foot_threshold_cm"])
     bend, overhead = float(settings["bend_below_cm"]), float(settings["overhead_above_cm"])
-    loc = await dist.locator(session, pv.sku_id)
+    loc = await dist.locator(session, await ls.ensure_pinned(session, ws, pv))
     person = loc.person(settings)
     drafts = await _open_drafts(session, worksheet_id, lock=True)
     wanted = set(draft_ids) if draft_ids else None

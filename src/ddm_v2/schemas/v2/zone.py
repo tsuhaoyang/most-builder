@@ -1,4 +1,4 @@
-"""區域、DSX 同步、物件歸區（ADR-038 D5，W7a；ADR-041 §3.5：區域只由 DSX 同步建立）。"""
+"""區域類型、物件歸區（ADR-038 D5，W7a；ADR-041 §3.5 修訂：區域在設置版本裡，歸區按版本記）。"""
 from __future__ import annotations
 
 import uuid
@@ -7,7 +7,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-MAX_ZONES_PER_SKU = 200
 MAX_ASSIGNMENTS_PER_REQUEST = 500
 
 
@@ -24,60 +23,6 @@ class Point3(BaseModel):
     x: float
     y: float
     z: float
-
-
-class ZoneOut(BaseModel):
-    id: uuid.UUID
-    sku_id: uuid.UUID
-    category_id: uuid.UUID
-    # DSX 顯示名稱
-    name: str
-    dsx_zone_code: str
-    # 最近一次同步 DSX 已無這個區域（還有物件歸在底下所以留著；要重新歸區）
-    dsx_missing: bool
-    # 站內局部座標（公分，原點＝作業員站位）；DSX 已無時為 null
-    center: Point3 | None
-    center_snapshot_id: uuid.UUID | None
-    updated_at: datetime
-
-
-class ZoneListOut(BaseModel):
-    sku_id: uuid.UUID
-    zones: list[ZoneOut]
-    # 最近一次同步（沒同步過為 null）
-    last_snapshot: SnapshotOut | None = None
-
-
-class SnapshotOut(BaseModel):
-    id: uuid.UUID
-    sku_id: uuid.UUID
-    dsx_station_id: str
-    placement_revision: int
-    synced_by: str
-    synced_at: datetime
-    placement_count: int
-    # 作業員身體中心（DSX 編號與座標）；DSX 沒給為 null，算距離時改用建模政策的人端偏移
-    operator: OperatorOut | None = None
-
-
-class OperatorOut(BaseModel):
-    code: str
-    x: float
-    y: float
-    z: float
-
-
-class SyncOut(BaseModel):
-    snapshot: SnapshotOut
-    # 前一份快照（第一次同步為 null）：DSX 站別或版本和上次不同時，畫面要提示（D5.4：同步進哪個 SKU 靠使用者）
-    previous_snapshot: SnapshotOut | None = None
-    zones: list[ZoneOut]
-    # 這次同步新建的區域
-    added_zone_ids: list[uuid.UUID]
-    # DSX 已無、但還有物件歸在底下而留著的區域（中心座標已清空）
-    missing_zone_ids: list[uuid.UUID]
-    # DSX 已無、沒有物件而刪掉的區域數
-    removed_count: int
 
 
 class ObjectZoneOut(BaseModel):
@@ -103,6 +48,8 @@ class ObjectZonesIn(BaseModel):
 
 class ObjectZoneListOut(BaseModel):
     sku_id: uuid.UUID
+    # 這份工時表釘住的設置版本（SKU 還沒有設置為 null；這時不能歸區）
+    layout_version_id: uuid.UUID | None
     items: list[ObjectZoneOut]
 
 
@@ -122,8 +69,6 @@ class WorksheetObjectOut(BaseModel):
 class WorksheetObjectsOut(BaseModel):
     worksheet_id: uuid.UUID
     sku_id: uuid.UUID
+    layout_version_id: uuid.UUID | None
     objects: list[WorksheetObjectOut]
 
-
-ZoneListOut.model_rebuild()
-SnapshotOut.model_rebuild()

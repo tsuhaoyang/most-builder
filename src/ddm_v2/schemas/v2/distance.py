@@ -23,9 +23,9 @@ class DistanceSuggestionOut(BaseModel):
     # unavailable：endpoint_missing｜not_assigned｜zone_not_synced
     reason: str | None
     # {"from": {...}, "to": {...}}：role、vocab_item_id、zone_id、point、source（person_offset｜dsx_operator｜
-    # zone_center｜object_coordinate）、point_source（dsx_zone；ADR-041 前的舊建議：anchor｜station_local）、snapshot_id、reason
+    # zone_center｜object_coordinate）、point_source（dsx_zone）、layout_version_id、reason
     endpoints: dict[str, Any]
-    snapshot_id: uuid.UUID | None
+    layout_version_id: uuid.UUID | None
     threshold_cm: float
     # 建模政策的人端偏移（設定值）。實際用的人的位置看 endpoints 裡 role=person 的 point／source：
     # 有 DSX 作業員身體中心時是 dsx_operator（ADR-041 §3.5），不是這個偏移

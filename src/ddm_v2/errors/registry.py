@@ -87,7 +87,11 @@ class ErrorCode(str, Enum):
 
     # --- 每列的處理紀錄（ADR-041 §3）---
     ROW_ID_TAKEN = "ROW_ID_TAKEN"  # 409：存檔的新列 id 已屬於別張工時表
-    ZONE_NOT_IN_DSX = "ZONE_NOT_IN_DSX"  # 422：要把物件歸進 DSX 已無的區域（ADR-041 §3.5）
+    ZONE_NOT_IN_LAYOUT = "ZONE_NOT_IN_LAYOUT"  # 422：區域不屬於這份工時表釘住的設置版本（ADR-041 §3.5 修訂）
+    LAYOUT_NOT_FOUND = "LAYOUT_NOT_FOUND"  # 404：設置版本不存在（或屬於別的 SKU）
+    NO_LAYOUT = "NO_LAYOUT"  # 409：這個 SKU 還沒有任何工作站設置（先在步驟 1 開 DSX 調整並擷取）
+    LAYOUT_SESSION_EXPIRED = "LAYOUT_SESSION_EXPIRED"  # 409：DSX 說這個 session 不存在或已逾時，請重新開啟
+    LAYOUT_SESSION_READ_ONLY = "LAYOUT_SESSION_READ_ONLY"  # 409：唯讀（檢視歷史）的 session 不能存成新版本
 
     # --- 編輯區草稿（ADR-038 D3，W3）---
     DRAFT_INCOMPLETE = "DRAFT_INCOMPLETE"  # 409：解析出的草稿不完整且沒有人補過，不能確認或寫入
