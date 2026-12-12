@@ -320,11 +320,15 @@ async def test_constraints_and_downgrade_blockers(db_session):
 
 # ═════════ 審查修正（2026-12-11）═════════
 
-async def _zone(client, sku_id, name):
-    cats = (await client.get("/api/v2/zone-categories")).json()
-    r = await client.post(f"/api/v2/skus/{sku_id}/zones", json={"category_id": cats[0]["id"], "name": name})
-    assert r.status_code == 201, r.text
-    return r.json()["id"]
+async def _zone(db_session, sku_id, name):
+    """區域只由 DSX 同步建立（ADR-041 §3.5）；測試直接寫一筆。"""
+    from ddm_v2.models.v2.zone import SkuZone, ZoneCategory
+
+    cat = (await db_session.execute(select(ZoneCategory).where(ZoneCategory.code == "pick"))).scalar_one()
+    z = SkuZone(id=uuid.uuid4(), sku_id=sku_id, category_id=cat.id, name=name, dsx_zone_code=name, created_by="t")
+    db_session.add(z)
+    await db_session.commit()
+    return str(z.id)
 
 
 async def _candidate(client, sku_id, name, kind="object"):
@@ -335,7 +339,7 @@ async def _candidate(client, sku_id, name, kind="object"):
 
 async def test_merge_moves_object_zone_and_keeps_target_zone(client, db_session):
     ws, rs, sku = await _seed_ws(db_session)
-    z1, z2 = await _zone(client, sku.id, _uniq("Z1")), await _zone(client, sku.id, _uniq("Z2"))
+    z1, z2 = await _zone(db_session, sku.id, _uniq("Z1")), await _zone(db_session, sku.id, _uniq("Z2"))
     t_free = await _active(db_session, "object", _uniq("無區"))
     t_zoned = await _active(db_session, "object", _uniq("有區"))
     a, b = await _candidate(client, sku.id, _uniq("A")), await _candidate(client, sku.id, _uniq("B"))
@@ -357,7 +361,7 @@ async def test_merge_moves_object_zone_and_keeps_target_zone(client, db_session)
 async def test_zone_rejects_candidate_of_other_sku(client, db_session):
     _ws, _rs, sku = await _seed_ws(db_session)
     _ws2, _rs2, sku2 = await _seed_ws(db_session)
-    z = await _zone(client, sku.id, _uniq("Z"))
+    z = await _zone(db_session, sku.id, _uniq("Z"))
     other = await _candidate(client, sku2.id, _uniq("別人"))
     r = await client.put(f"/api/v2/skus/{sku.id}/object-zones", json={"items": [{"vocab_item_id": other["id"], "zone_id": z}]})
     assert r.status_code == 404, r.text

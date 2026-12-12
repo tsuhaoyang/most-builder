@@ -141,7 +141,8 @@ def suggest_b(slot: str, end: dist.Endpoint, current: str | None, *, bend_below:
 
 def _fingerprint(content: dict[str, Any], loc: dist.Locator, policy_id: uuid.UUID | None) -> str:
     """計算的輸入指紋：位置詞彙、它們的歸區與座標、政策版本、格位（ADR-041 §3.4 compute_stale 用）。"""
-    parts: dict[str, Any] = {"policy": str(policy_id) if policy_id else None}
+    parts: dict[str, Any] = {"policy": str(policy_id) if policy_id else None,
+                             "operator": list(loc.operator) if loc.operator else None}
     for f in ("object_vocab_id", "from_vocab_id", "to_vocab_id"):
         vid = _uuid(content.get(f))
         e = loc.endpoint(f, vid) if vid else None
@@ -171,9 +172,8 @@ async def compute_draft_distances(
     settings, _src = distance_settings(policy)
     threshold = float(settings["reach_foot_threshold_cm"])
     bend, overhead = float(settings["bend_below_cm"]), float(settings["overhead_above_cm"])
-    ox, oy, oz = (float(v) for v in settings["person_offset_cm"])
-    person = dist.Endpoint("person", point=(ox, oy, oz), source="person_offset")
     loc = await dist.locator(session, pv.sku_id)
+    person = loc.person(settings)
     drafts = await _open_drafts(session, worksheet_id, lock=True)
     wanted = set(draft_ids) if draft_ids else None
     ladder = await dist.ladder_codes(session, [(d.content or {}).get("cycle") or {} for d in drafts], ws)
@@ -270,7 +270,8 @@ async def compute_draft_distances(
         snap = dict(d.parse_snapshot or {})
         snap["distance"] = {
             "computed_at": now.isoformat(), "computed_by": actor, "threshold_cm": threshold,
-            "person_offset_cm": [ox, oy, oz], "bend_below_cm": bend, "overhead_above_cm": overhead,
+            "person_offset_cm": [float(v) for v in settings["person_offset_cm"]],
+            "person_cm": list(person.point or ()), "person_source": person.source, "bend_below_cm": bend, "overhead_above_cm": overhead,
             "modeling_policy_version_id": str(policy.id) if policy else None,
             "slots": slots_json, "b": b_sugs, "applied": applied, "set_status": set_status,
         }

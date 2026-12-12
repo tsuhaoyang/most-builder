@@ -28,12 +28,25 @@ def base_url():
     srv.server_close()
 
 
-async def test_objects_and_placements_parse(base_url: str):
-    objs = await dsx_client.list_objects(base_url=base_url, timeout_s=5)
-    assert {o.id for o in objs} == {o["id"] for o in dummy.OBJECTS}
+async def test_placements_parse(base_url: str):
     data = await dsx_client.get_placements(base_url=base_url, timeout_s=5)
     assert (data.station_id, data.placement_revision, len(data.placements)) == ("ST-T", 3, len(dummy.OBJECTS))
     assert all(p.point_source == "station_local" for p in data.placements)
+    # ADR-041 §3.5：區域與作業員（暫行格式）
+    assert {z.code for z in data.zones} == {z["code"] for z in dummy.ZONES}
+    assert {z.type for z in data.zones} <= {"pick", "assembly", "tool", "trash", "fixture"}
+    assert data.operator is not None and (data.operator.code, data.operator.z) == ("OP-1", 95.0)
+
+
+async def test_drop_zone_option():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), dummy.make_handler("ST-T", 1, frozenset({"Z-TOOL-1"})))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        data = await dsx_client.get_placements(base_url=f"http://127.0.0.1:{srv.server_address[1]}", timeout_s=5)
+        assert "Z-TOOL-1" not in {z.code for z in data.zones}
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 async def test_distance_and_unknown_object(base_url: str):

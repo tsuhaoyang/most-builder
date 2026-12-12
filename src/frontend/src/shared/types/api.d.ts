@@ -2124,8 +2124,7 @@ export interface paths {
         /** List Categories */
         get: operations["list_categories_api_v2_zone_categories_get"];
         put?: never;
-        /** Add Category */
-        post: operations["add_category_api_v2_zone_categories_post"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2142,30 +2141,11 @@ export interface paths {
         /** List Zones */
         get: operations["list_zones_api_v2_skus__sku_id__zones_get"];
         put?: never;
-        /** Create Zone */
-        post: operations["create_zone_api_v2_skus__sku_id__zones_post"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
-        trace?: never;
-    };
-    "/api/v2/zones/{zone_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Delete Zone */
-        delete: operations["delete_zone_api_v2_zones__zone_id__delete"];
-        options?: never;
-        head?: never;
-        /** Patch Zone */
-        patch: operations["patch_zone_api_v2_zones__zone_id__patch"];
         trace?: never;
     };
     "/api/v2/skus/{sku_id}/zones/sync": {
@@ -2179,23 +2159,6 @@ export interface paths {
         put?: never;
         /** Sync Zones */
         post: operations["sync_zones_api_v2_skus__sku_id__zones_sync_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/dsx/objects": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Dsx Objects */
-        get: operations["dsx_objects_api_v2_dsx_objects_get"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2990,29 +2953,6 @@ export interface components {
             reason: string | null;
             start: components["schemas"]["DraftEndpointOut"];
             end: components["schemas"]["DraftEndpointOut"];
-        };
-        /**
-         * DsxObjectListOut
-         * @description DSX 連不到時 `available=false` 並帶原因，不會回空清單假裝沒有物件（D5.3）。
-         */
-        DsxObjectListOut: {
-            /** Available */
-            available: boolean;
-            /** Reason */
-            reason?: ("integration_disabled" | "dsx_unreachable") | null;
-            /** Objects */
-            objects?: components["schemas"]["DsxObjectOut"][];
-        };
-        /** DsxObjectOut */
-        DsxObjectOut: {
-            /** Id */
-            id: string;
-            /** Label Zh */
-            label_zh: string;
-            /** Vocab Code */
-            vocab_code: string | null;
-            /** Visible */
-            visible: boolean;
         };
         /**
          * DsxUiUrlOut
@@ -3858,6 +3798,17 @@ export interface components {
             /** Items */
             items: components["schemas"]["ObjectZoneItemIn"][];
         };
+        /** OperatorOut */
+        OperatorOut: {
+            /** Code */
+            code: string;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+            /** Z */
+            z: number;
+        };
         /**
          * OptionEnTextIn
          * @description `PATCH /rule-sets/{code}/params/{param}/options/{code}/en` 的 body。
@@ -4207,6 +4158,7 @@ export interface components {
             synced_at: string;
             /** Placement Count */
             placement_count: number;
+            operator?: components["schemas"]["OperatorOut"] | null;
         };
         /** SubmitIn */
         SubmitIn: {
@@ -4245,10 +4197,12 @@ export interface components {
             previous_snapshot?: components["schemas"]["SnapshotOut"] | null;
             /** Zones */
             zones: components["schemas"]["ZoneOut"][];
+            /** Added Zone Ids */
+            added_zone_ids: string[];
             /** Missing Zone Ids */
             missing_zone_ids: string[];
-            /** Unbound Zone Ids */
-            unbound_zone_ids: string[];
+            /** Removed Count */
+            removed_count: number;
         };
         /** SynonymIn */
         SynonymIn: {
@@ -5059,23 +5013,6 @@ export interface components {
             repeat_count?: number | null;
             manual_override?: components["schemas"]["ManualOverride"] | null;
         };
-        /**
-         * ZoneCategoryIn
-         * @description admin 新增類別（D5.3：固定清單可新增）。內建類別不能改。
-         */
-        ZoneCategoryIn: {
-            /** Code */
-            code: string;
-            /** Name Zh */
-            name_zh: string;
-            /** Name En */
-            name_en: string;
-            /**
-             * Sort Order
-             * @default 100
-             */
-            sort_order: number;
-        };
         /** ZoneCategoryOut */
         ZoneCategoryOut: {
             /**
@@ -5093,18 +5030,6 @@ export interface components {
             sort_order: number;
             /** Builtin */
             builtin: boolean;
-        };
-        /** ZoneIn */
-        ZoneIn: {
-            /**
-             * Category Id
-             * Format: uuid
-             */
-            category_id: string;
-            /** Name */
-            name: string;
-            /** Dsx Object Id */
-            dsx_object_id?: string | null;
         };
         /** ZoneListOut */
         ZoneListOut: {
@@ -5136,8 +5061,10 @@ export interface components {
             category_id: string;
             /** Name */
             name: string;
-            /** Dsx Object Id */
-            dsx_object_id: string | null;
+            /** Dsx Zone Code */
+            dsx_zone_code: string;
+            /** Dsx Missing */
+            dsx_missing: boolean;
             center: components["schemas"]["Point3"] | null;
             /** Center Snapshot Id */
             center_snapshot_id: string | null;
@@ -5146,18 +5073,6 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
-        };
-        /**
-         * ZonePatchIn
-         * @description 改了 `dsx_object_id` 會清掉中心座標，要重新同步。
-         */
-        ZonePatchIn: {
-            /** Category Id */
-            category_id?: string | null;
-            /** Name */
-            name?: string | null;
-            /** Dsx Object Id */
-            dsx_object_id?: string | null;
         };
         /**
          * ReorderRequest
@@ -9687,39 +9602,6 @@ export interface operations {
             };
         };
     };
-    add_category_api_v2_zone_categories_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ZoneCategoryIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ZoneCategoryOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     list_zones_api_v2_skus__sku_id__zones_get: {
         parameters: {
             query?: never;
@@ -9738,105 +9620,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ZoneListOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_zone_api_v2_skus__sku_id__zones_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                sku_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ZoneIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ZoneOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_zone_api_v2_zones__zone_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                zone_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    patch_zone_api_v2_zones__zone_id__patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                zone_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ZonePatchIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ZoneOut"];
                 };
             };
             /** @description Validation Error */
@@ -9877,26 +9660,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    dsx_objects_api_v2_dsx_objects_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DsxObjectListOut"];
                 };
             };
         };

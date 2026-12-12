@@ -87,6 +87,7 @@ class ErrorCode(str, Enum):
 
     # --- 每列的處理紀錄（ADR-041 §3）---
     ROW_ID_TAKEN = "ROW_ID_TAKEN"  # 409：存檔的新列 id 已屬於別張工時表
+    ZONE_NOT_IN_DSX = "ZONE_NOT_IN_DSX"  # 422：要把物件歸進 DSX 已無的區域（ADR-041 §3.5）
 
     # --- 編輯區草稿（ADR-038 D3，W3）---
     DRAFT_INCOMPLETE = "DRAFT_INCOMPLETE"  # 409：解析出的草稿不完整且沒有人補過，不能確認或寫入

@@ -74,17 +74,18 @@ class Station:
         )
         db_session.add(self.snap)
         await db_session.flush()
-        cat = (await db_session.execute(select(ZoneCategory).where(ZoneCategory.code == "incoming"))).scalar_one()
+        cat = (await db_session.execute(select(ZoneCategory).where(ZoneCategory.code == "pick"))).scalar_one()
 
         def zone(name, obj, xyz):
-            return SkuZone(id=uuid.uuid4(), sku_id=self.sku.id, category_id=cat.id, name=name, dsx_object_id=obj,
+            return SkuZone(id=uuid.uuid4(), sku_id=self.sku.id, category_id=cat.id, name=name, dsx_zone_code=obj,
                            center_x=Decimal(str(xyz[0])), center_y=Decimal(str(xyz[1])), center_z=Decimal(str(xyz[2])),
                            center_snapshot_id=self.snap.id, created_by="t")
 
         self.z_bin = zone("料盒", "bin", (0, 40, 110))
         self.z_fixture = zone("治具", "fixture", (0, 20, 100))
         self.z_cart = zone("料車", "cart", (0, 150, 100))
-        self.z_unsynced = SkuZone(id=uuid.uuid4(), sku_id=self.sku.id, category_id=cat.id, name="沒同步", created_by="t")
+        self.z_unsynced = SkuZone(id=uuid.uuid4(), sku_id=self.sku.id, category_id=cat.id, name="沒同步", dsx_zone_code="gone",
+                                  created_by="t")
         db_session.add_all([self.z_bin, self.z_fixture, self.z_cart, self.z_unsynced])
         await db_session.flush()
 
@@ -157,6 +158,18 @@ async def _user(client, role: str | None) -> dict:
 
 # ═════════ 計算 ═════════
 
+async def test_person_is_the_dsx_operator_when_the_latest_sync_has_one(client, db_session):
+    """ADR-041 §3.5：最近一次同步有作業員身體中心 → 「人」用它（不用建模政策的人端偏移）。"""
+    st = await Station().build(db_session)
+    st.snap.operator = {"code": "OP-1", "x": 0.0, "y": 0.0, "z": 110.0}
+    await db_session.commit()
+    near = st.gm(1, frm=st.v_bin, to=st.v_fixture)
+    await _save(client, st.ws.id, [near], 1)
+    a0 = (await _compute(client, st.ws.id))[(near["id"], "a0")]
+    assert a0["endpoints"]["from"]["source"] == "dsx_operator"
+    assert a0["endpoints"]["from"]["point"] == [0.0, 0.0, 110.0] and a0["distance_cm"] == 40.0  # (0,0,110)→(0,40,110)
+
+
 async def test_compute_endpoints_fields_and_provenance(client, db_session):
     st = await Station().build(db_session)
     near = st.gm(1, frm=st.v_bin, to=st.v_fixture)        # 人→料盒 50；料盒→治具 22.4；治具→人 44.7
@@ -171,7 +184,7 @@ async def test_compute_endpoints_fields_and_provenance(client, db_session):
     a0 = s[(near["id"], "a0")]
     assert (a0["status"], a0["field"], a0["distance_cm"]) == ("suggested", "reach_cm", 50.0)
     assert a0["endpoints"]["from"]["source"] == "person_offset"
-    assert a0["endpoints"]["to"]["source"] == "zone_center" and a0["endpoints"]["to"]["point_source"] == "anchor"
+    assert a0["endpoints"]["to"]["source"] == "zone_center" and a0["endpoints"]["to"]["point_source"] == "dsx_zone"
     assert a0["endpoints"]["to"]["zone_id"] == str(st.z_bin.id)
     assert a0["snapshot_id"] == str(st.snap.id) and a0["threshold_cm"] == 70.0
     assert a0["person_offset_cm"] == [0.0, 0.0, 140.0]

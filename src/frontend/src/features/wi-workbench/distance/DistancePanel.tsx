@@ -10,7 +10,7 @@ import { useWorkspace } from '../../../shared/workspace'
 import { useRowNarr } from '../useRowNarr'
 import { DistanceSettingsPanel } from './DistanceSettingsPanel'
 import {
-  useCategories, useDistanceMutations, useDsxObjects, useSuggestions, useWorksheetObjects,
+  useCategories, useDistanceMutations, useSuggestions, useWorksheetObjects,
   keys, useZoneMutations, useZones, type Suggestion, type SyncResult,
 } from './api'
 
@@ -85,16 +85,12 @@ export function DistancePanel({ worksheetId, editable, admin, checkRequired }: {
 
 // ── 區域與同步 ────────────────────────────────────────────────────────────────
 
+/** 區域由 DSX 同步帶入（ADR-041 §3.5）：這裡只顯示與同步，不能新增或修改。 */
 export function ZonesBlock({ sku, ws, editable }: { sku: string; ws: string; editable: boolean }) {
   const { t, i18n } = useTranslation()
   const zones = useZones(sku)
   const cats = useCategories()
-  const [open, setOpen] = useState(false)
-  const dsx = useDsxObjects(open && editable)
   const m = useZoneMutations(sku, ws)
-  const [name, setName] = useState('')
-  const [cat, setCat] = useState('')
-  const [obj, setObj] = useState('')
   const [msg, setMsg] = useState<Msg>(null)
   const catName = (id: string) => {
     const c = cats.data?.find(x => x.id === id)
@@ -102,28 +98,19 @@ export function ZonesBlock({ sku, ws, editable }: { sku: string; ws: string; edi
   }
   const list = useMemo(() => zones.data?.zones ?? [], [zones.data])
   const snap = zones.data?.last_snapshot
-  // 同一個 DSX 物件被多個區域綁定：提示（不擋）
-  const dupObjects = useMemo(() => {
-    const seen = new Map<string, number>()
-    for (const z of list) if (z.dsx_object_id) seen.set(z.dsx_object_id, (seen.get(z.dsx_object_id) ?? 0) + 1)
-    return [...seen.entries()].filter(([, n]) => n > 1)
-      .map(([id]) => `${id}（${list.filter(z => z.dsx_object_id === id).map(z => z.name).join('、')}）`)
-  }, [list])
+  const op = snap?.operator
 
-  async function run(fn: () => Promise<unknown>, ok?: string) {
-    setMsg(null)
-    try { await fn(); if (ok) setMsg({ kind: 'ok', text: ok }) } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }) }
-  }
   async function sync() {
     setMsg(null)
     try {
       const r: SyncResult = await m.sync.mutateAsync(undefined)
-      const parts = [t('workbench.distance.zones.synced', { revision: r.snapshot.placement_revision, count: r.snapshot.placement_count })]
+      const parts = [t('workbench.distance.zones.synced', { revision: r.snapshot.placement_revision, count: r.zones.length - r.missing_zone_ids.length })]
       const prev = r.previous_snapshot
       if (prev && prev.dsx_station_id !== r.snapshot.dsx_station_id) parts.push(t('workbench.distance.zones.stationChanged', { from: prev.dsx_station_id, to: r.snapshot.dsx_station_id }))
       if (prev && prev.placement_revision !== r.snapshot.placement_revision) parts.push(t('workbench.distance.zones.revisionChanged', { from: prev.placement_revision, to: r.snapshot.placement_revision }))
+      if (r.added_zone_ids.length) parts.push(t('workbench.distance.zones.added', { count: r.added_zone_ids.length }))
+      if (r.removed_count) parts.push(t('workbench.distance.zones.removed', { count: r.removed_count }))
       if (r.missing_zone_ids.length) parts.push(t('workbench.distance.zones.missing', { count: r.missing_zone_ids.length }))
-      if (r.unbound_zone_ids.length) parts.push(t('workbench.distance.zones.unbound', { count: r.unbound_zone_ids.length }))
       const warn = (prev && prev.dsx_station_id !== r.snapshot.dsx_station_id) || r.missing_zone_ids.length > 0
       setMsg({ kind: warn ? 'warn' : 'ok', text: parts.join(' ') })
     } catch (e) {
@@ -139,69 +126,36 @@ export function ZonesBlock({ sku, ws, editable }: { sku: string; ws: string; edi
           {snap ? t('workbench.distance.zones.lastSync', { at: new Date(snap.synced_at).toLocaleString(), by: snap.synced_by }) : t('workbench.distance.zones.neverSynced')}
         </span>
         {editable && (
-          <>
-            <button type="button" className="ml-auto text-xs px-2 py-1 border rounded" onClick={() => setOpen(o => !o)} data-testid="zones-edit-toggle">
-              {open ? t('workbench.distance.zones.closeEdit') : t('workbench.distance.zones.edit')}
-            </button>
-            <button type="button" className="text-xs px-2 py-1 bg-sky-600 text-white rounded disabled:opacity-40"
-              disabled={m.sync.isPending || list.length === 0} onClick={sync} data-testid="zones-sync">
-              {m.sync.isPending ? t('workbench.distance.zones.syncing') : t('workbench.distance.zones.sync')}
-            </button>
-          </>
+          <button type="button" className="ml-auto text-xs px-2 py-1 bg-sky-600 text-white rounded disabled:opacity-40"
+            disabled={m.sync.isPending} onClick={sync} data-testid="zones-sync">
+            {m.sync.isPending ? t('workbench.distance.zones.syncing') : t('workbench.distance.zones.sync')}
+          </button>
         )}
       </div>
       <p className="text-xs text-slate-500">{t('workbench.distance.zones.syncHint')}</p>
       <MsgLine msg={msg} id="zones-msg" />
-      {dupObjects.length > 0 && <p className="text-xs text-amber-700 break-all" data-testid="zones-dup">{t('workbench.distance.zones.duplicate', { list: dupObjects.join(', ') })}</p>}
+      {snap && (
+        <p className="text-xs text-slate-600" data-testid="zones-operator">
+          {op ? t('workbench.distance.zones.operator', { x: op.x, y: op.y, z: op.z, code: op.code }) : t('workbench.distance.zones.noOperator')}
+        </p>
+      )}
       <table className="text-sm w-full">
-        <thead><tr className="text-left text-xs text-slate-500"><th>{t('workbench.distance.zones.name')}</th><th>{t('workbench.distance.zones.category')}</th><th>{t('workbench.distance.zones.dsxObject')}</th><th>{t('workbench.distance.zones.center')}</th><th /></tr></thead>
+        <thead><tr className="text-left text-xs text-slate-500"><th>{t('workbench.distance.zones.name')}</th><th>{t('workbench.distance.zones.category')}</th><th>{t('workbench.distance.zones.code')}</th><th>{t('workbench.distance.zones.center')}</th></tr></thead>
         <tbody>
           {list.map(z => (
             <tr key={z.id} className="border-t" data-testid="zone-row">
-              <td>{z.name}</td>
-              <td>{catName(z.category_id)}</td>
-              <td className="font-mono text-xs break-all">{z.dsx_object_id ?? '—'}</td>
-              <td className="text-xs">{z.center ? `(${z.center.x}, ${z.center.y}, ${z.center.z}) cm` : <span className="text-amber-700">{t('workbench.distance.zones.noCenter')}</span>}</td>
-              <td className="text-right">
-                {editable && open && (
-                  <button type="button" className="text-xs text-red-600 underline"
-                    onClick={() => { if (window.confirm(t('workbench.distance.zones.deleteConfirm'))) void run(() => m.remove.mutateAsync(z.id)) }}>
-                    {t('workbench.distance.zones.delete')}
-                  </button>
-                )}
+              <td>
+                {z.name}
+                {z.dsx_missing && <span className="ml-1 text-xs px-1 rounded bg-amber-100 text-amber-800" data-testid="zone-missing">{t('workbench.distance.zones.missingTag')}</span>}
               </td>
+              <td>{catName(z.category_id)}</td>
+              <td className="font-mono text-xs break-all">{z.dsx_zone_code}</td>
+              <td className="text-xs">{z.center ? `(${z.center.x}, ${z.center.y}, ${z.center.z}) cm` : <span className="text-amber-700">{t('workbench.distance.zones.noCenter')}</span>}</td>
             </tr>
           ))}
-          {list.length === 0 && <tr><td colSpan={5} className="text-xs text-slate-400 py-1">{t('workbench.distance.zones.empty')}</td></tr>}
+          {list.length === 0 && <tr><td colSpan={4} className="text-xs text-slate-400 py-1">{t('workbench.distance.zones.empty')}</td></tr>}
         </tbody>
       </table>
-      {editable && open && (
-        <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="zone-add">
-          <select className="border rounded px-1 py-1" value={cat} onChange={e => setCat(e.target.value)} data-testid="zone-add-category">
-            <option value="">{t('workbench.distance.zones.pickCategory')}</option>
-            {cats.data?.map(c => <option key={c.id} value={c.id}>{i18n.resolvedLanguage === 'en' ? c.name_en : c.name_zh}</option>)}
-          </select>
-          <input className="border rounded px-2 py-1" maxLength={100} placeholder={t('workbench.distance.zones.namePlaceholder')}
-            value={name} onChange={e => setName(e.target.value)} data-testid="zone-add-name" />
-          {dsx.data && !dsx.data.available ? (
-            <span className="text-xs text-amber-700" data-testid="dsx-unavailable">{t(dynKey(i18n, 'workbench.distance.zones.dsx', dsx.data.reason))}</span>
-          ) : (
-            <select className="border rounded px-1 py-1" value={obj} onChange={e => setObj(e.target.value)} data-testid="zone-add-object">
-              <option value="">{t('workbench.distance.zones.pickObject')}</option>
-              {/* DSX 只給中文標籤（DsxObjectOut 沒有 label_en），兩種語系都顯示原文 */}
-              {dsx.data?.objects?.map(o => <option key={o.id} value={o.id}>{o.label_zh} ({o.id})</option>)}
-            </select>
-          )}
-          <button type="button" className="px-2 py-1 bg-blue-600 text-white rounded disabled:opacity-40" data-testid="zone-add-submit"
-            disabled={!name.trim() || !cat || m.create.isPending}
-            onClick={() => void run(async () => {
-              await m.create.mutateAsync({ category_id: cat, name: name.trim(), dsx_object_id: obj || null })
-              setName(''); setObj('')
-            })}>
-            {t('workbench.distance.zones.add')}
-          </button>
-        </div>
-      )}
     </div>
   )
 }
@@ -237,7 +191,10 @@ function ObjectsBlock({ sku, ws, editable }: { sku: string; ws: string; editable
                 catch (err) { setMsg({ kind: 'err', text: resolveErrorMessage(err, i18n) }) }
               }}>
               <option value="">{t('workbench.distance.objects.noZone')}</option>
-              {zones.data?.zones?.map(z => <option key={z.id} value={z.id}>{z.name}</option>)}
+              {/* DSX 已無的區域只在目前就歸在那裡時列出（看得到原值；不能再歸進去，ADR-041 §3.5） */}
+              {zones.data?.zones?.filter(z => !z.dsx_missing || z.id === o.zone_id).map(z => (
+                <option key={z.id} value={z.id}>{`${z.dsx_missing ? t('workbench.distance.zones.missingName', { name: z.name }) : z.name} · ${z.dsx_zone_code}`}</option>
+              ))}
             </select>
           </li>
         ))}

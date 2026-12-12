@@ -26,6 +26,8 @@ from typing import Any
 
 import httpx
 
+from ddm_v2.models.v2.zone import ZONE_TYPES
+
 logger = logging.getLogger(__name__)
 
 
@@ -137,7 +139,7 @@ def _safe_component_float(value: Any, *, field: str) -> float | None:
         return None
 
 
-# ════════ ADR-038 D5.3／D5.4（W7）：物件清單與座標快照 ════════
+# ════════ ADR-038 D5.4（W7）／ADR-041 §3.5：座標、區域與作業員快照 ════════
 
 class DsxNotReady(Exception):
     """DSX 場景座標尚未就緒（3D Kit 還沒回報 placements）。與「連不到」分開回報（ADR-038 D5.4）。"""
@@ -156,14 +158,6 @@ _PARSE_ERRORS = (AttributeError, KeyError, TypeError, ValueError, OverflowError,
 
 
 @dataclass(frozen=True)
-class DsxObject:
-    id: str
-    label_zh: str
-    vocab_code: str | None
-    visible: bool
-
-
-@dataclass(frozen=True)
 class DsxPlacement:
     """一個物件在站內局部座標的量測點（公分，原點＝作業員站位）。
 
@@ -179,10 +173,34 @@ class DsxPlacement:
 
 
 @dataclass(frozen=True)
+class DsxZone:
+    """DSX 的一個區域（ADR-041 §3.5；暫行格式，待真 DSX 確認）。座標同 `DsxPlacement`。"""
+
+    code: str
+    name: str
+    type: str  # pick｜assembly｜tool｜trash｜fixture
+    x: float
+    y: float
+    z: float
+
+
+@dataclass(frozen=True)
+class DsxOperator:
+    """作業員：DSX 編號與身體中心座標（ADR-041 §3.5；暫行格式）。"""
+
+    code: str
+    x: float
+    y: float
+    z: float
+
+
+@dataclass(frozen=True)
 class DsxPlacements:
     station_id: str
     placement_revision: int
     placements: list[DsxPlacement]
+    zones: list[DsxZone] = field(default_factory=list)
+    operator: DsxOperator | None = None
 
 
 async def _get_body(base_url: str, path: str, timeout_s: float) -> tuple[int, bytes]:
@@ -241,26 +259,15 @@ def _unique(ids: list[str]) -> None:
         raise ValueError("duplicate object id")
 
 
-async def list_objects(*, base_url: str, timeout_s: float) -> list[DsxObject]:
-    """`GET /api/v1/objects`：給區域綁定的下拉用。看不懂或超過上限的回應視同連不到（`DsxUnreachable`）。"""
-    status, body = await _get_body(base_url, "/api/v1/objects", timeout_s)
-    if status != 200:
-        raise DsxUnreachable(f"DSX data-service 回報非預期錯誤（HTTP {status}）")
-    try:
-        raw = _bounded_list(json.loads(body).get("objects") or [])
-        out = [
-            DsxObject(
-                id=_req_text(o.get("id")),
-                label_zh=_text(o.get("label_zh")) or _req_text(o.get("id")),
-                vocab_code=_text(o.get("vocab_code")),
-                visible=bool(o.get("visible", True)),
-            )
-            for o in raw
-        ]
-        _unique([o.id for o in out])
-    except _PARSE_ERRORS as exc:
-        raise DsxUnreachable(f"DSX 物件清單格式不符：{type(exc).__name__}") from exc
-    return out
+def _zone(z: Any) -> DsxZone:
+    """類型不在固定五種裡就整份拒絕（不默默略過：略過的區域會被當成「DSX 已無」）。"""
+    t = _req_text(z.get("type"))
+    if t not in ZONE_TYPES:
+        raise ValueError("unknown zone type")
+    c = z["center_cm"]
+    code = _req_text(z.get("code"))
+    return DsxZone(code=code, name=_text(z.get("name")) or code, type=t, x=_coord(c["x"]), y=_coord(c["y"]),
+                   z=_coord(c["z"]))
 
 
 async def get_placements(*, base_url: str, timeout_s: float) -> DsxPlacements:
@@ -281,10 +288,19 @@ async def get_placements(*, base_url: str, timeout_s: float) -> DsxPlacements:
             out.append(DsxPlacement(object_id=_req_text(p.get("object_id")), x=_coord(pt["x"]), y=_coord(pt["y"]),
                                     z=_coord(pt["z"]), point_source=source))
         _unique([p.object_id for p in out])
+        # 必填：缺 `zones` 不能當成「DSX 沒有區域」（同步會把現有區域當成 DSX 已無而刪掉）；真的沒有要明確回 []
+        zones = [_zone(z) for z in _bounded_list(data["zones"])]
+        _unique([z.code for z in zones])
+        op = data.get("operator")
+        operator = None
+        if op is not None:
+            c = op["body_center_cm"]
+            operator = DsxOperator(code=_req_text(op.get("code")), x=_coord(c["x"]), y=_coord(c["y"]), z=_coord(c["z"]))
         revision = int(data["placement_revision"])
         if not 0 <= revision <= MAX_REVISION:
             raise ValueError("placement_revision out of range")
-        return DsxPlacements(station_id=_req_text(data.get("station_id")), placement_revision=revision, placements=out)
+        return DsxPlacements(station_id=_req_text(data.get("station_id")), placement_revision=revision, placements=out,
+                             zones=zones, operator=operator)
     except DsxNotReady:
         raise
     except _PARSE_ERRORS as exc:

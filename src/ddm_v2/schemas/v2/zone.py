@@ -1,18 +1,14 @@
-"""區域、DSX 物件清單、座標同步、物件歸區（ADR-038 D5，W7a）。"""
+"""區域、DSX 同步、物件歸區（ADR-038 D5，W7a；ADR-041 §3.5：區域只由 DSX 同步建立）。"""
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 MAX_ZONES_PER_SKU = 200
 MAX_ASSIGNMENTS_PER_REQUEST = 500
-
-
-def _strip(v: object) -> object:
-    return v.strip() if isinstance(v, str) else v
 
 
 class ZoneCategoryOut(BaseModel):
@@ -22,19 +18,6 @@ class ZoneCategoryOut(BaseModel):
     name_en: str
     sort_order: int
     builtin: bool
-
-
-class ZoneCategoryIn(BaseModel):
-    """admin 新增類別（D5.3：固定清單可新增）。內建類別不能改。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    code: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
-    name_zh: str = Field(min_length=1, max_length=50)
-    name_en: str = Field(min_length=1, max_length=80)
-    sort_order: int = Field(default=100, ge=0, le=10_000)
-
-    _s = field_validator("name_zh", "name_en", mode="before")(_strip)
 
 
 class Point3(BaseModel):
@@ -47,34 +30,15 @@ class ZoneOut(BaseModel):
     id: uuid.UUID
     sku_id: uuid.UUID
     category_id: uuid.UUID
+    # DSX 顯示名稱
     name: str
-    dsx_object_id: str | None
-    # 站內局部座標（公分，原點＝作業員站位）；沒同步過或 DSX 沒有這個物件時為 null
+    dsx_zone_code: str
+    # 最近一次同步 DSX 已無這個區域（還有物件歸在底下所以留著；要重新歸區）
+    dsx_missing: bool
+    # 站內局部座標（公分，原點＝作業員站位）；DSX 已無時為 null
     center: Point3 | None
     center_snapshot_id: uuid.UUID | None
     updated_at: datetime
-
-
-class ZoneIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    category_id: uuid.UUID
-    name: str = Field(min_length=1, max_length=100)
-    dsx_object_id: str | None = Field(default=None, min_length=1, max_length=200)
-
-    _s = field_validator("name", "dsx_object_id", mode="before")(_strip)
-
-
-class ZonePatchIn(BaseModel):
-    """改了 `dsx_object_id` 會清掉中心座標，要重新同步。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    category_id: uuid.UUID | None = None
-    name: str | None = Field(default=None, min_length=1, max_length=100)
-    dsx_object_id: str | None = Field(default=None, min_length=1, max_length=200)
-
-    _s = field_validator("name", "dsx_object_id", mode="before")(_strip)
 
 
 class ZoneListOut(BaseModel):
@@ -82,24 +46,6 @@ class ZoneListOut(BaseModel):
     zones: list[ZoneOut]
     # 最近一次同步（沒同步過為 null）
     last_snapshot: SnapshotOut | None = None
-
-
-class DsxObjectOut(BaseModel):
-    id: str
-    label_zh: str
-    vocab_code: str | None
-    visible: bool
-
-
-DsxUnavailable = Literal["integration_disabled", "dsx_unreachable"]
-
-
-class DsxObjectListOut(BaseModel):
-    """DSX 連不到時 `available=false` 並帶原因，不會回空清單假裝沒有物件（D5.3）。"""
-
-    available: bool
-    reason: DsxUnavailable | None = None
-    objects: list[DsxObjectOut] = Field(default_factory=list)
 
 
 class SnapshotOut(BaseModel):
@@ -110,6 +56,15 @@ class SnapshotOut(BaseModel):
     synced_by: str
     synced_at: datetime
     placement_count: int
+    # 作業員身體中心（DSX 編號與座標）；DSX 沒給為 null，算距離時改用建模政策的人端偏移
+    operator: OperatorOut | None = None
+
+
+class OperatorOut(BaseModel):
+    code: str
+    x: float
+    y: float
+    z: float
 
 
 class SyncOut(BaseModel):
@@ -117,10 +72,12 @@ class SyncOut(BaseModel):
     # 前一份快照（第一次同步為 null）：DSX 站別或版本和上次不同時，畫面要提示（D5.4：同步進哪個 SKU 靠使用者）
     previous_snapshot: SnapshotOut | None = None
     zones: list[ZoneOut]
-    # 綁了 DSX 物件、但快照裡沒有那個物件的區域（中心座標已清空）
+    # 這次同步新建的區域
+    added_zone_ids: list[uuid.UUID]
+    # DSX 已無、但還有物件歸在底下而留著的區域（中心座標已清空）
     missing_zone_ids: list[uuid.UUID]
-    # 沒綁 DSX 物件的區域
-    unbound_zone_ids: list[uuid.UUID]
+    # DSX 已無、沒有物件而刪掉的區域數
+    removed_count: int
 
 
 class ObjectZoneOut(BaseModel):
@@ -169,3 +126,4 @@ class WorksheetObjectsOut(BaseModel):
 
 
 ZoneListOut.model_rebuild()
+SnapshotOut.model_rebuild()

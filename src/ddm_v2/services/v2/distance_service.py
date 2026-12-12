@@ -4,8 +4,9 @@
 - `a0`＝人 → 「從哪裡」（沒有 from 時用 object）
 - `a3`（GM）／`m3`（CM）＝從哪裡 → 到哪裡
 - `a6`＝到哪裡 → 人
-人的位置＝作業員站位（站內座標原點）＋人端偏移（建模政策；ADR-040 起新版本預設身體中心 95 cm，舊版本沒有設定時肩高 140 cm）。物件的位置：歸區時有物件座標就用它
-（`object_coordinate`），否則用所屬區域的中心（`zone_center`，ADR-038 D5.5）。距離一律直線 3D（ADR-031 D5）。
+人的位置：最近一次 DSX 同步有作業員身體中心就用它（`dsx_operator`，ADR-041 §3.5）；沒有才用作業員站位（站內座標原點）
+＋人端偏移（`person_offset`，建模政策；ADR-040 起新版本預設身體中心 95 cm，舊版本沒有設定時肩高 140 cm）。物件的位置：
+歸區時有物件座標就用它（`object_coordinate`），否則用所屬區域的中心（`zone_center`，ADR-038 D5.5；中心由 DSX 區域同步而來）。距離一律直線 3D（ADR-031 D5）。
 
 填哪個欄位（D5.6 (b)(c)）：
 - a0／a3：≤ 門檻填 `reach_cm`，> 門檻填 `foot_cm`。
@@ -33,7 +34,7 @@ from ddm_v2.models.v2.distance import WiRowDistanceSuggestion
 from ddm_v2.models.v2.policy import ModelingPolicyVersion
 from ddm_v2.models.v2.rule_set import RuleSet
 from ddm_v2.models.v2.worksheet import LevelEntry, MostCycle, MostWorksheet, ProcessVersion, WiRow
-from ddm_v2.models.v2.zone import SkuObjectZone, SkuPlacementSnapshot, SkuZone
+from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone
 from ddm_v2.most_engine import load_rule_set_from_db
 from ddm_v2.schemas.v2.most import CycleIn
 from ddm_v2.schemas.v2.worksheet import LevelFieldsIn, WiRowSaveIn, WorksheetSaveIn
@@ -75,8 +76,8 @@ class Endpoint:
     vocab_item_id: uuid.UUID | None = None
     zone_id: uuid.UUID | None = None
     point: tuple[float, float, float] | None = None
-    source: str | None = None  # person_offset｜zone_center｜object_coordinate
-    point_source: str | None = None  # DSX：anchor｜station_local
+    source: str | None = None  # person_offset｜dsx_operator｜zone_center｜object_coordinate
+    point_source: str | None = None  # DSX：dsx_zone（區域中心）；舊快照：anchor｜station_local
     snapshot_id: uuid.UUID | None = None  # zone_center 時：中心座標來自哪一份快照
     reason: str | None = None  # 沒有座標時：endpoint_missing｜not_assigned｜zone_not_synced
 
@@ -202,7 +203,15 @@ class Locator:
 
     zones: dict[uuid.UUID, SkuZone]
     assignments: dict[uuid.UUID, SkuObjectZone]
-    point_sources: dict[tuple[uuid.UUID, str], str]
+    # 最近一次同步的作業員身體中心（DSX 沒給為 None）
+    operator: tuple[float, float, float] | None = None
+
+    def person(self, settings: dict[str, Any]) -> Endpoint:
+        """人的位置：有 DSX 作業員身體中心就用它，否則用建模政策的人端偏移。"""
+        if self.operator is not None:
+            return Endpoint("person", point=self.operator, source="dsx_operator")
+        ox, oy, oz = (float(v) for v in settings["person_offset_cm"])
+        return Endpoint("person", point=(ox, oy, oz), source="person_offset")
 
     def endpoint(self, role: str, vocab_id: uuid.UUID | None) -> Endpoint:
         if vocab_id is None:
@@ -216,9 +225,8 @@ class Locator:
         z = self.zones.get(a.zone_id)
         if z is None or z.center_x is None or z.center_y is None or z.center_z is None:
             return Endpoint(role, vocab_id, a.zone_id, reason="zone_not_synced")
-        ps = self.point_sources.get((z.center_snapshot_id, z.dsx_object_id or "")) if z.center_snapshot_id else None
         return Endpoint(role, vocab_id, z.id, (float(z.center_x), float(z.center_y), float(z.center_z)),
-                        "zone_center", ps, z.center_snapshot_id)
+                        "zone_center", "dsx_zone", z.center_snapshot_id)
 
 
 async def locator(session: AsyncSession, sku_id: uuid.UUID) -> Locator:
@@ -226,15 +234,10 @@ async def locator(session: AsyncSession, sku_id: uuid.UUID) -> Locator:
     assignments = {a.vocab_item_id: a for a in (await session.execute(
         select(SkuObjectZone).where(SkuObjectZone.sku_id == sku_id)
     )).scalars()}
-    snap_ids = {z.center_snapshot_id for z in zones.values() if z.center_snapshot_id}
-    point_sources: dict[tuple[uuid.UUID, str], str] = {}
-    for snap in (await session.execute(
-        select(SkuPlacementSnapshot).where(SkuPlacementSnapshot.id.in_(list(snap_ids)))
-    )).scalars() if snap_ids else []:
-        for p in snap.placements or []:
-            # 沒記就是不知道，不補猜測值（出處不能編造）
-            point_sources[(snap.id, p.get("object_id") or "")] = p.get("point_source")
-    return Locator(zones, assignments, point_sources)
+    from ddm_v2.services.v2.zone_service import latest_snapshot, operator_point
+
+    op = operator_point(await latest_snapshot(session, sku_id))
+    return Locator(zones, assignments, (op["x"], op["y"], op["z"]) if op else None)
 
 
 async def ladder_codes(session: AsyncSession, cycles: Sequence[dict[str, Any]], ws: MostWorksheet) -> set[str]:
@@ -255,11 +258,10 @@ async def _compute(
     policy = await session.get(ModelingPolicyVersion, ws.modeling_policy_version_id) if ws.modeling_policy_version_id else None
     settings, _source = distance_settings(policy)
     threshold = float(settings["reach_foot_threshold_cm"])
-    ox, oy, oz = (float(v) for v in settings["person_offset_cm"])
-    person = Endpoint("person", point=(ox, oy, oz), source="person_offset")
     from ddm_v2.services.v2.zone_service import latest_snapshot
 
     loc = await locator(session, pv.sku_id)
+    person = loc.person(settings)
     # 建議記錄計算當下該 SKU 最新的快照；每個端點另記自己的中心座標來自哪一份（換綁未重新同步時會不同）
     latest = await latest_snapshot(session, pv.sku_id)
     snapshot_id = latest.id if latest else None
