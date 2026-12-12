@@ -312,6 +312,7 @@ domains:
       - docs/decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md
       - docs/decisions/ADR-031-spatial-layout-and-distance-acquisition.md
       - docs/decisions/ADR-025-import-template-matching-p2.md
+      - docs/decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md
     keywords: [compiler, 編譯, nl, 自然語言, llm, planner, 草稿, draft, quantity policy, rule_based, lexicon]
     invariants:
       - NL 數量／頻率經 QuantityPolicyV2（resolve_multiplier）解析，對 TMU 中性（ADR-033）
@@ -326,7 +327,8 @@ domains:
       - ai_service 候選的預覽 draft（`chosen` 恆為 None，`preview_drafts`）其 complete／引擎結果不得作為「可接受 motion」的依據（ADR-037 D3 澄清，2026-11-22）。編輯區草稿以預覽值預填但狀態為 pending，須經人確認、寫入時重算才算數（ADR-038 D3，2026-11-24 W3）；整份上傳的 parse job 以路徑 A 走外部 AI（`lane=batch`，只送 description）：建立者執行時被降權則以 rule_based 完成，額度用完的列降級、不自動重試（ADR-037 D7／D8、ADR-038 W3b，2026-11-24）
       - 凍結列舉不得收窄，舊 ai_parse_runs 列須讀得回（ADR-037 D1）
       - 候選物件只屬於該 SKU；核准工時表時才升格為主數據，升格前先比對既有詞彙與同義詞（ADR-040 D2，2026-12-10，ADR-040，Howard 核可）；AI 推定的 from／to（`from_inferred`／`to_inferred`）在編輯區與歸區清單標「AI 推定」、仍是候選要人確認，只由推定產生的候選升格規則同其他候選但保留「來源：推定」，推定的是位置名稱、距離仍由 MOST 依區域座標算（ADR-040 D1 追記，2026-12-11，Howard 2026-12-10 決定）
-      - 【規劃中，ADR-037 實作後生效】外送只含 WI 語句與白名單 context（ADR-037 D6／D7）
+      - 【規劃中，ADR-037 實作後生效】外送只含 WI 語句與白名單 context（ADR-037 D6／D7）。翻譯路徑例外，見下一條（2026-12-12，依審查建議，Howard 授權）
+      - '翻譯能力（ADR-040 D4 V5 第一刀，`ai_integration/translate.py` 的 `TranslateClient`，bundle `most-text-translate-poc001`；對接契約 ai_service 的 `docs/specs/consumer-contract-most.md` §10，該文件在 ai_service repo）：(1) 譯文一律是機器翻譯待覆核，結果型別固定 `semantics=machine_unreviewed`；譯文不進 TMU，zh-TW 是權威語言。(2) ai_service 的輸出當不可信輸入：批次逐筆須對得上送出的 items（同序、同 id、同方向），`translation_semantics` 必為 `machine_unreviewed`，計數一致，ok 筆的七個規則回報欄位都要有；譯文與回報剝除 C0／C1／bidi／零寬字元；`run_id`／`job_id`／`request_id` 須英數開頭。(3) 輸入在 MOST 端先驗，上限與 ai_service 相同（200 筆、text 2000 字、術語表 100 條、每詞 48 字、同義詞 5 個），一批原文總字數 ≤ 100,000；item_id 或術語含控制字元整筆拒絕。(4) 外送範圍例外：翻譯外送任意短文字（≤ 2000 字）與 MOST 術語表（物件譯名、同義詞），不限於 WI 語句；譯文與術語表會進 ai_service 的 provenance 與 job 列，保留期機制尚未提供（契約 §10.13）（ADR-037 D7 追記）。(5) 批次同時只送一個（client 實例內的鎖，一個程序只放一個實例，排隊上限 120 秒）；`idempotency_key` 由命名空間加內容雜湊產生，呼叫端不得自選。(6) `validate_config(kind=)` 擋翻譯 bundle 設成解析 bundle。(7) 目前只有 client 層，沒有消費者、端點、資料庫欄位與前端；接線時超長詞彙（MOST 200 字、ai_service 術語 48 字）的處理待決（ADR-040 V5 第一刀完成狀態，2026-12-12，依審查建議，Howard 授權）'
       - poc006 的 from／to／component 只是語意文字，只進 provenance `motion_labels` 與候選物件，不進 TMU；`*_inferred` 由模型自報、不可靠，只用於標示「AI 推定」與候選來源 `ai_inferred`，不得當自動採用依據；文字取自規則解析時不採用推定旗標；只適用路徑 A（單句），整份上傳不用（ADR-040 D1／V6，2026-12-11，接 poc006，依審查建議，Howard 授權）
 
   - id: lb-projection

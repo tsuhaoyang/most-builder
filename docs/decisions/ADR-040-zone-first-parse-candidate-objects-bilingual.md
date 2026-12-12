@@ -134,7 +134,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 | V2 ✅ | 候選物件（資料、比對同義詞、核准時升格）；解析結果寫入物件文字（2026-12-11 完成，見下方「V2 完成狀態」） |
 | V3 ✅ | 步驟 1 子步驟：解析 → 物件歸區（複選）→ 計算（A、B 填入草稿）→ 審核；步驟 2 移除區域設定（2026-12-11 完成，見下方「V3 完成狀態」） |
 | V4 | 手填改回交錯句型列 |
-| V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力） |
+| V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力）。第一刀 client 層已完成（2026-12-12，見下方「V5 第一刀完成狀態」），其餘未做 |
 | V6 ✅ | 接 ai_service 新 bundle（from／to 欄位）（2026-12-11 完成，接 poc006，見下方「V6 完成狀態」） |
 
 **V1 完成狀態**（2026-12-10，ADR-040 V1，依審查建議，Howard 授權）：
@@ -190,6 +190,15 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
   - B 的「需 IE 裁決」只留在計算結果，不擋距離狀態。
 - **解析不完整且沒人補過的草稿**：計算填距離時同步更新 `parse_snapshot.cycle_hash`，`DRAFT_INCOMPLETE` 把關不變。
 - **留痕**：`parse_snapshot.distance` 記計算時間與人、門檻、人端偏移、政策版本、每格建議與端點來源（含推定）、`applied`、`set_status`。
+
+**V5 第一刀完成狀態**（2026-12-12，ai_service 翻譯 client，依審查建議，Howard 授權）：
+- **已做（只有 client 層）**：新增 `ai_integration/translate.py`，`TranslateClient`（單筆 `translate`、批次 `translate_batch`），bundle `most-text-translate-poc001`（shadow，`qwen2.5:7b`）。schema 複本 `schemas/text-translate.constrained.schema.json`，sha256 `a5efa6f1dab1e964f0e5003fd9df6cfd59ed8e1f9c007ad7597d2b0a5654e3ed`，來源 ai_service main `064e88c`。`VendoredSchema.kind` 區分解析與翻譯，`validate_config(kind=)` 擋「翻譯 bundle 設成解析 bundle」。
+- **輸入在 MOST 端先驗**（與 ai_service 同一套上限）：200 筆、text 2000 字、術語表 100 條、每詞 48 字、同義詞 5 個、衝突檢查。text 的控制字元剝除；item_id 或術語含控制字元整筆拒絕。一批原文總字數上限 100,000（回應大小）。
+- **輸出當不可信輸入**：批次逐筆須對得上送出的 items（同序、同 id、同方向）；`translation_semantics` 必為 `machine_unreviewed`；計數一致；ok 筆的七個規則回報欄位都要有。譯文與回報剝除 C0／C1／bidi／零寬字元，回報過長只截斷該筆。`run_id`／`job_id`／`request_id` 須英數開頭（擋 `.`、`..` 路徑正規化）。結果型別帶固定欄位 `semantics=machine_unreviewed`。譯文不進 TMU，zh-TW 是權威語言。
+- **批次**：同時只送一個（client 實例內的鎖，一個程序只放一個實例，排隊上限 120 秒）。`idempotency_key` 是命名空間加內容雜湊，不讓呼叫端自選，避免舊 run 的譯文配到新原文。輪詢參數有範圍；呼叫端被取消時盡力取消遠端 job；job 失敗與等太久分別分類為 UPSTREAM、TIMEOUT。單筆沒有規則回報欄位。
+- **外送範圍變更**：翻譯外送任意短文字（≤ 2000 字）與 MOST 術語表（物件譯名、同義詞），不只是 WI 語句。譯文與術語表會進 ai_service 的 provenance 與 job 列，保留期機制尚未提供（ai_service `consumer-contract-most.md` §10.13）。ADR-037 D7 已追記此例外。
+- **實跑**（2026-12-12，常駐 ai_service `172.17.0.1:8610`，`qwen2.5:7b`，`scripts/smoke_translate.py`）：單筆 3 句都成功。批次 8 筆（中→英 5、英→中 3）ok=8、failed=0，輪詢 7 次，約 6.2 秒。批次有 1 筆回報 `simplified_chars`（英→中譯出「传输」），同一句在單筆看不到，因為單筆沒有規則回報。已建議 ai_service 單筆也提供規則回報（ADR-013 N3）。
+- **未做**：沒有消費者、端點、資料庫欄位與前端。後續項目：runtime 單例、翻譯服務、「待翻譯／機器翻譯待覆核／已覆核」狀態欄位（與 ADR-032 英文覆核分頁對齊）、術語表組裝、前端。術語表長度限制：MOST 詞彙名稱上限 200 字、ai_service 術語上限 48 字，超長詞彙不送，處理方式於接線時決定。
 
 **V6 完成狀態**（2026-12-11，接 poc006，依審查建議，Howard 授權）：
 - **上線**：ai_service 2026-12-11 通知 `most-wi-motion-parse-poc006` 上線（`qwen2.5:7b`，shadow）。ai_service 只載 `qwen2.5:7b`，`poc005` 不再使用。
