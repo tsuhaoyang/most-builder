@@ -106,20 +106,41 @@ JIT：第一次出現的員工編號 → 自動建一筆 **viewer**（無 MOST �
 
 ---
 
-**區域、DSX 座標同步與物件歸區（ADR-038 D5，W7a 已實作；2026-12-12 起區域改由 DSX 同步，見 ADR-041 §3.5）**（2026-11-24，W7a，依審查建議，Howard 授權）：
+**SKU 設置版本、區域與物件歸區（ADR-041 §3.5〈修訂：SKU 設置版本制〉；2026-12-12，SKU 設置版本制，Howard 授權）**：
 
 | 端點 | 最低角色 |
 |------|----------|
 | `GET /zone-categories` | viewer（`current_user`） |
-| `GET /skus/{sku_id}/zones`（區域與最近一次同步） | viewer |
-| `POST /skus/{sku_id}/zones/sync`（從 DSX 同步，存快照） | analyst |
-| `GET /skus/{sku_id}/object-zones` | viewer |
-| `PUT /skus/{sku_id}/object-zones` | analyst |
+| `GET /skus/{id}/layouts`（版本清單，不含 scene） | viewer |
+| `GET /layouts/{id}`（版本明細：區域、作業員） | viewer |
+| `GET /worksheets/{id}/layout`（釘住的版本、`is_latest`） | viewer |
+| `GET /worksheets/{id}/object-zones` | viewer |
+| `GET /worksheets/{id}/objects`（這份 WI 用到的物件與歸區） | viewer |
+| `POST /skus/{id}/layout-sessions`，`mode=view` | viewer（必須給 `layout_version_id`） |
+| `POST /skus/{id}/layout-sessions`，`mode=edit` | analyst |
+| `POST /skus/{id}/layouts/capture` | analyst |
+| `DELETE /skus/{id}/layout-sessions/{session_id}` | analyst |
+| `PUT /worksheets/{id}/object-zones` | analyst |
+| `POST /worksheets/{id}/layout-version`（改用新版，草稿限定） | analyst |
+
+- 讀取沿用 ADR-019 的「讀取全開 viewer+」；寫入 analyst；沒有 admin 才能呼叫的區域端點。
+- 新錯誤碼：`LAYOUT_SESSION_EXPIRED` 409、`LAYOUT_SESSION_READ_ONLY` 409、`LAYOUT_NOT_FOUND` 404、`ZONE_NOT_IN_LAYOUT` 422（取代 `ZONE_NOT_IN_DSX`）。DSX 失敗仍為 `DSX_DISABLED` 503、`DSX_UNREACHABLE` 502、`DSX_NOT_READY` 409。
+- ~~`POST /skus/{sku_id}/zones/sync`、`GET /skus/{sku_id}/zones`、`GET`／`PUT /skus/{sku_id}/object-zones`~~ 已移除（2026-12-12，SKU 設置版本制，Howard 授權）。
+
+**（歷史）區域、DSX 座標同步與物件歸區（ADR-038 D5，W7a；2026-12-12 起已被上方版本制取代，下表保留原文）**（2026-11-24，W7a，依審查建議，Howard 授權）：
+
+| 端點 | 最低角色 |
+|------|----------|
+| `GET /zone-categories` | viewer（`current_user`） |
+| ~~`GET /skus/{sku_id}/zones`（區域與最近一次同步）~~ | ~~viewer~~ |
+| ~~`POST /skus/{sku_id}/zones/sync`（從 DSX 同步，存快照）~~ | ~~analyst~~ |
+| ~~`GET /skus/{sku_id}/object-zones`~~ | ~~viewer~~ |
+| ~~`PUT /skus/{sku_id}/object-zones`~~ | ~~analyst~~ |
 | `GET /worksheets/{worksheet_id}/objects`（這份 WI 用到的物件與歸區） | viewer |
 
 - 共 6 個端點（2026-12-12 起）。讀取沿用 ADR-019 的「讀取全開 viewer+」；寫入 analyst；已沒有 admin 才能呼叫的區域端點。
 - ~~`POST /zone-categories`（admin）、`POST /skus/{id}/zones`、`PATCH`／`DELETE /zones/{id}`、`GET /dsx/objects`（analyst）~~ 已移除（2026-12-12，依審查建議，Howard 授權；ADR-041 §3.5／§6）。區域只由同步建立，類別固定五種。
-- 同步的 DSX 失敗：`DSX_DISABLED` 503、`DSX_UNREACHABLE` 502（含 DSX 回應缺 `zones` 等整份拒絕）、`DSX_NOT_READY` 409；同步後區域總數超過 200 回 422。歸進 DSX 已無的區域：`ZONE_NOT_IN_DSX` 422。~~刪除還有歸區的區域：`ZONE_IN_USE` 409~~（無來源，碼留在登記表）。
+- ~~同步的 DSX 失敗：`DSX_DISABLED` 503、`DSX_UNREACHABLE` 502（含 DSX 回應缺 `zones` 等整份拒絕）、`DSX_NOT_READY` 409；同步後區域總數超過 200 回 422。歸進 DSX 已無的區域：`ZONE_NOT_IN_DSX` 422；刪除還有歸區的區域：`ZONE_IN_USE` 409（無來源，碼留在登記表）。~~ 同步端點已移除（2026-12-12，SKU 設置版本制，Howard 授權），DSX 失敗碼見上方。
 - 區域不做 ownership 與站點限制：任一 analyst 可改別人建的區域。
 
 **距離建議與距離設定（ADR-038 D5.6，W7b 已實作）**（2026-11-24，W7b，依審查建議，Howard 授權）：

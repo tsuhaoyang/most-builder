@@ -83,6 +83,8 @@
   座標原點＝作業員站位：DSX 區域與作業員身體中心都是以作業員站位為原點的站內局部座標（公分，Z 朝上）（2026-12-12，座標原點與人的位置，Howard 授權）。真 DSX 是否照此提供仍待 DSX 確認（§5 第 3 點），MOST 的設計與計算不因此改變。
 - **DSX 設置按 SKU**：區域、中心座標、作業員位置、物件歸區都跟著該 SKU。不同廠區的同一個 SKU 編號是不同的 SKU（skus 掛在廠區→產品底下），各自有自己的設置，不共用（2026-12-12，DSX 設置按 SKU，Howard 授權）。
 
+- **2026-12-12，SKU 設置版本制，Howard 授權 追記**：步驟 1 的「只有從 DSX 同步」已被版本制取代，見 §3.5〈修訂：SKU 設置版本制〉。步驟 1 改為：內嵌 DSX 調整畫面（`embed_url`）、按「擷取目前設置」存成新版本、可看歷史版本（唯讀）；步驟 3 的歸區按工時表釘住的版本。人的位置、座標原點與按 SKU 的規則不變。
+
 ### 2.4 步驟 2 輸入
 三個分頁：手填（交錯句型列，按「加入」進草稿）、單句、整份上傳。下方只顯示「這次輸入產生了幾列、幾列解析不完整」，不顯示整張表。
 
@@ -204,6 +206,8 @@ CREATE INDEX ix_row_events_ws  ON row_events (worksheet_id, occurred_at);
 
 ### 3.5 工作站與區域（✔ Howard 2026-12-12；DSX 欄位待真 DSX 確認）
 
+> **2026-12-12，SKU 設置版本制，Howard 授權**：下表「同步時由 DSX 建立／更新」、「DSX 已無」與 `sku_placement_snapshots` 加作業員位置的做法，已被下方〈修訂：SKU 設置版本制〉取代（原文保留）。
+
 區域從「使用者建、綁 DSX 物件」改成「從 DSX 同步」：
 
 | 表 | 現況（ADR-038 D5） | 改為 |
@@ -215,6 +219,66 @@ CREATE INDEX ix_row_events_ws  ON row_events (worksheet_id, occurred_at);
 - 同步時 DSX 少了某個區域：該區域標「DSX 已無」，仍有物件歸在它底下時不刪（沿用 ZONE_IN_USE 的保護），提示人重新歸區。
 - 開發階段資料可移除（§3.2 D6）：migration 直接重建這三張表的相關欄位，不轉換舊資料。
 - 假 DSX（`scripts/dsx_dummy_server.py`）跟著改成回區域與作業員。
+
+### 3.5 修訂：SKU 設置版本制（✔ Howard 2026-12-12，三點同意）
+
+SKU 的 DSX 工作站設置改成**版本制**，**取代**上節的「同步覆寫」（`POST /skus/{id}/zones/sync`、`dsx_missing_at`、`sku_placement_snapshots`）。上節的五種固定類別、區域由 DSX 定義、不由使用者建立或綁物件，維持不變。DSX 端契約正本見 [dsx-station-layout-contract.md](../architecture/dsx-station-layout-contract.md)。
+
+**已鎖定決策**
+
+- **D1 流程**：SKU 還沒有設置時，MOST 請 DSX 開「原始工作站」；IE 在 DSX 調整；調整完 MOST 把區域、座標、作業員位置拉回來，存成該 SKU 的新版本。
+- **D2 版本不可變**：版本存了不可修改。要改只能以最新版為底存成下一版。
+- **D3 歷史唯讀**：看歷史設置時，MOST 把該版存的 `scene` 送給 DSX 還原，`mode=view`，不能存成新版本。
+- **D4 `scene` 原樣**：`scene` 是 DSX 自己的完整場景資料，MOST 原樣保存、原樣送回，**不解讀**；單份序列化後 ≤ 1 MB；DSX 須保證舊版 scene 永遠讀得回來（待 DSX 確認）。
+- **D5 版本號**：由 MOST 發，每 SKU 從 1 遞增。DSX 自己的 revision 只當參考，不影響 MOST。
+- **D6 工時表釘版**：工時表第一次需要設置時（第一次算距離或看物件歸區），固定釘在當時的最新版；之後 SKU 出新版，舊工時表不自動變。使用者可按「改用新版並重算」（只限草稿版本）。
+- **D7 擷取由 MOST 觸發**：「存成新版本」由步驟 1 的「擷取目前設置」按鈕觸發，DSX 不做存檔流程。
+- **D8 沿用**：設置按 SKU（不同廠區的同一 SKU 編號是不同的 SKU）；座標原點＝作業員站位；人的位置用該版本的作業員身體中心，沒有才退回建模政策人端偏移。
+- **D9 物件清單盡力而為**：區域內 `objects` 選填。DSX 沒有所有物件的 3D 模型，沒模型的物件不會出現，仍由使用者在 MOST 手動歸區。清單只用於「建議歸區」，不能當完整名單。
+- **D10 舊端點不再使用**：DSX 的 `GET /api/v1/placements`（MOST 原本用來同步）、`GET /api/v1/objects`、`POST /api/v1/distance`（單筆距離）不再被新流程使用，契約不保留。
+
+**資料（migration `v2_0060`；開發期資料清除，D6；downgrade 有資料時拒絕）**
+
+| 表 | 改動 |
+|---|---|
+| `sku_layout_versions`（新） | `id`、`sku_id`（FK skus，CASCADE）、`version_no`（同 SKU 唯一）、`base_version_id`（NULL＝以原始工作站為底）、`operator`（jsonb，`{code,x,y,z}` 或 NULL）、`scene`（jsonb，必填）、`scene_hash`、`scene_bytes`、`zone_count`、`created_by`、`created_at`。**不可變**：DB trigger 擋 UPDATE，DELETE 只放行 SKU 刪除的 CASCADE（同 `row_events` 作法） |
+| `sku_zones` | 改屬於版本：`layout_version_id`（FK，CASCADE）取代 `sku_id`；`dsx_zone_code`（同版本唯一）、`name`、`category_id`（固定五種）、`center_x/y/z`（必填）、`dsx_objects`（jsonb，選填清單）。拿掉 `dsx_missing_at`、`center_snapshot_id`。同樣不可變 |
+| `sku_object_zones` | 改屬於版本：主鍵 (`layout_version_id`, `vocab_item_id`)，`zone_id` 須是同一版本的區域（複合 FK）。這是 MOST 使用者資料，**可編輯** |
+| `sku_placement_snapshots` | 拿掉 |
+| `wi_row_distance_suggestions` | `snapshot_id` 改名 `layout_version_id`（FK `sku_layout_versions`，SET NULL） |
+| `most_worksheets` | 新增 `layout_version_id`（可 NULL，FK SET NULL）：釘住的版本；服務層驗證與工時表同 SKU |
+
+**規則**
+
+- **擷取（capture）**：鎖 SKU；內容（區域、作業員、`scene_hash`）與最新版完全相同就不建新版、回 unchanged；否則 `version_no`＝最大值＋1。物件歸區從「擷取前的最新版」依區域編號帶到新版；區域已不存在的歸區不帶，回報掉了幾筆。`base_version_id` 由呼叫端帶入、驗證屬於同 SKU；不是最新版時仍可存並回報 `based_on_latest=false`。擷取時 session `mode≠edit` → 409 `LAYOUT_SESSION_READ_ONLY`。
+- **工時表釘版**：第一次需要時（算距離、看或改物件歸區）釘最新版，只在草稿版本寫入；已凍結版本不寫入。SKU 還沒有任何版本時不釘，距離回 `not_assigned`／`zone_not_synced`。改用新版（`POST /worksheets/{id}/layout-version`，草稿限定）：把舊版有歸區、新版沒有歸區且區域編號仍存在的物件補帶過去，並刪除該工時表已存的距離建議。
+- **人的位置**：釘住版本的 `operator` 有身體中心 → `source=dsx_operator`；沒有才用建模政策人端偏移（`person_offset`）。草稿計算的輸入指紋含 `operator` 與釘住的版本。
+- **DSX 回應**：當不可信輸入，欄位規則與拒絕條件見契約 §4；`embed_url` 主機與連接埠須與 `DDM_DSX_API_BASE_URL` 相同。
+
+**端點（讀 viewer、改 analyst）**
+
+| 端點 | 角色 | 說明 |
+|---|---|---|
+| `GET /api/v2/skus/{id}/layouts` | viewer | 版本清單（不含 `scene`） |
+| `GET /api/v2/layouts/{id}` | viewer | 版本明細（區域、作業員，不含 `scene`） |
+| `POST /api/v2/skus/{id}/layout-sessions` | `edit` analyst；`view` viewer | body `{mode, layout_version_id?}`。`edit` 預設以最新版（沒有版本則原始工作站）為底；`view` 必須給 `layout_version_id`。回 `{session_id, embed_url, mode, base_version_id}` |
+| `POST /api/v2/skus/{id}/layouts/capture` | analyst | body `{session_id, base_version_id?}` |
+| `DELETE /api/v2/skus/{id}/layout-sessions/{session_id}` | analyst | 關閉 session |
+| `GET /api/v2/worksheets/{id}/layout` | viewer | 釘住的版本明細＋`is_latest`＋`latest_version_id` |
+| `GET／PUT /api/v2/worksheets/{id}/object-zones` | GET viewer；PUT analyst | 取代 `/skus/{id}/object-zones`；PUT 不能把物件歸進不屬於釘住版本的區域 |
+| `POST /api/v2/worksheets/{id}/layout-version` | analyst | body `{layout_version_id}`，草稿限定 |
+
+- **移除**：`POST /skus/{id}/zones/sync`、`GET /skus/{id}/zones`、`GET／PUT /skus/{id}/object-zones`。
+- **新錯誤碼**：`LAYOUT_SESSION_EXPIRED`（409）、`LAYOUT_SESSION_READ_ONLY`（409）、`LAYOUT_NOT_FOUND`（404）、`ZONE_NOT_IN_LAYOUT`（422，取代 `ZONE_NOT_IN_DSX`）。
+- **假 DSX**（`scripts/dsx_dummy_server.py`）改為實作三支 sessions 端點，並加一個 embed 頁讓人能調整場景（移動、新增、刪除區域），供驗收。
+
+**後果**
+
+- 距離與歸區的正本由「SKU 最新快照」改為「工時表釘住的版本」：SKU 出新版不會悄悄改動舊工時表的距離。
+- 代價：版本只增不減，`scene` 最大 1 MB／版；使用者要用新版須主動按「改用新版並重算」。
+- DSX 要多做三支 sessions 端點，並保證舊 scene 可還原（待 DSX 確認，見 §5）。
+
+**被否決**：維持「同步覆寫」（F1b）：覆寫後既有工時表的距離依據消失，無法回看當時設置。
 
 ### 3.6 物件模型（後端）
 
@@ -237,6 +301,7 @@ Specification        ObjectNotZoned、ParseIncomplete、DistanceMissing、Comput
 | F3 | 右側抽屜元件（步驟 2 手填、步驟 4、步驟 5 共用） |
 | F4 | 六步分頁：工作站、輸入、物件歸區（自動重算）、草稿與工時表（篩選、批量）、工序關係（固定面板）、審核發布 |
 | F5 | 拿掉舊的步驟 2 與 ADR-040 子步驟畫面；整體驗收 |
+| F1c | SKU 設置版本制（§3.5〈修訂：SKU 設置版本制〉）：migration `v2_0060`、版本／擷取／釘版服務與端點、假 DSX sessions、步驟 1 內嵌 DSX 與擷取、步驟 3 歸區改按釘住版本 |
 
 每項各自 checkpoint、CI、合併；migration 驗 upgrade → downgrade → upgrade。
 
@@ -250,6 +315,14 @@ Specification        ObjectNotZoned、ParseIncomplete、DistanceMissing、Comput
 1. 真 DSX 的區域欄位格式（DSX 編號、類型、中心座標如何給）。
 2. 作業員身體中心座標的提供方式與個數。
 3. ~~座標原點：以工作站原點，還是以作業員為原點。~~ 已定為作業員站位（2026-12-12，座標原點，Howard 授權）；只剩請 DSX 確認會照此提供區域與作業員身體中心座標。
+
+上列三點已由契約 [dsx-station-layout-contract.md](../architecture/dsx-station-layout-contract.md) §7 取代（2026-12-12，SKU 設置版本制，Howard 授權）。目前待 DSX 回覆：
+
+1. 欄位名稱與結構是否照契約。
+2. 原點是否照作業員站位提供區域中心與作業員身體中心。
+3. 原始工作站如何由 `site_code`／`sku_code` 決定（是否所有 SKU 共用同一個預設場景）。
+4. `scene` 版本相容承諾（舊版 scene 永遠讀得回來）。
+5. `embed_url` 在 iframe 的行為（sandbox、`postMessage` 通知「調整完成」可選）。
 
 ## 6. F1 第一部分完成狀態（2026-12-11 起算；寫 2026-12-12，依審查建議，Howard 授權）
 
@@ -286,6 +359,8 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 - §3.5 區域改由 DSX 同步，移到 F1 第二部分，等真 DSX 欄位確認（見 §5）；先用假 DSX 定暫行介面。~~（未做）~~ 已落地，見下節。
 
 ### F1 第二部分完成狀態（2026-12-12，依審查建議，Howard 授權）
+
+> ~~本節的「同步覆寫」（`POST /skus/{id}/zones/sync`、`dsx_missing_at`、`ZONE_NOT_IN_DSX`、`sku_placement_snapshots` 快照、`GET /api/v1/placements` 暫行格式）~~ 已被 SKU 設置版本制取代（2026-12-12，SKU 設置版本制，Howard 授權；§3.5〈修訂：SKU 設置版本制〉）。下列內容為 F1b 當時狀態，原文保留；固定五種類別、移除手動區域端點、座標原點與按 SKU 的規則仍有效。
 
 §3.5 的區域改由 DSX 同步已落地，DSX 欄位格式是**暫行**，待真 DSX 確認（§5 第 1–3 點）。
 

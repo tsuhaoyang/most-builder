@@ -1,5 +1,7 @@
 # ADR-038 對 DSX 的配合與確認事項
 
+> **追記（2026-12-12，SKU 設置版本制，Howard 授權）**：MOST 與 DSX 的現行契約改為 sessions 三端點，見 [dsx-station-layout-contract.md](dsx-station-layout-contract.md)；本文的 `placements`／`objects`／`distance` 相關確認事項不再適用（原文保留）。
+
 **文件類型：** 跨專案交接（MOST → DSX；由 Howard 轉交 DSX repo）
 **建立日期：** 2026-11-24
 **依據：** [ADR-038](../decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md) D5（含 2026-11-23 修訂）、

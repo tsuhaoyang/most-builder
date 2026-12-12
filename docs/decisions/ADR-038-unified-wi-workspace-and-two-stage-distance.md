@@ -168,8 +168,12 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
   綁定改放在區域上後，「從哪裡」與「到哪裡」指向同一個區域即可，不再需要後綴。既有資料遷移方式在實作計畫定。
 
 > **2026-12-12，D5.3／D5.4 區域改由 DSX 同步，依審查建議，Howard 授權**（原文保留；由 [ADR-041](ADR-041-six-step-flow-and-row-lifecycle.md) §3.5 取代 D5.3 的「使用者建區域、綁 DSX 物件、類別 admin 可新增」與 D5.4 的「物件座標同步」）：區域不再由使用者建立或綁物件；類別固定五種；區域由 `POST /skus/{id}/zones/sync` 依 DSX 編號建立、更新、刪除或標「DSX 已無」。`POST /zone-categories`、`POST /skus/{id}/zones`、`PATCH`／`DELETE /zones/{id}`、`GET /dsx/objects` 已移除。完成狀態見 ADR-041 §6〈F1 第二部分完成狀態〉。
+>
+> **2026-12-12，SKU 設置版本制，Howard 授權（取代上一則的「同步覆寫」）**：~~區域由 `POST /skus/{id}/zones/sync` 依 DSX 編號建立、更新、刪除或標「DSX 已無」~~、D5.4 的「按同步存快照」與 `GET /api/v1/placements` 已被 SKU 設置版本制取代：MOST 請 DSX 開 session，IE 調整後由 MOST「擷取」存成不可變的版本（區域、作業員、DSX `scene` 原樣保存），工時表釘住版本，距離一律用釘住的版本算（D5.4 的 I6「座標只有一份正本」由快照改為版本）。見 [ADR-041](ADR-041-six-step-flow-and-row-lifecycle.md) §3.5〈修訂：SKU 設置版本制〉與 [DSX 契約](../architecture/dsx-station-layout-contract.md)。
 
 #### D5.4 座標交接：MOST 拉取、存快照；使用者按「同步」才更新（Howard 2026-11-23）
+
+> **2026-12-12，SKU 設置版本制，Howard 授權**：本節的「MOST 拉 `GET /api/v1/placements`、存快照、按『同步』才更新」已被 SKU 設置版本制取代（原文保留）；MOST 仍是座標與距離的權威、距離不即時查 DSX，這兩點不變。見 [ADR-041](ADR-041-six-step-flow-and-row-lifecycle.md) §3.5〈修訂：SKU 設置版本制〉。
 
 - **現行**：MOST 每次要距離就呼叫 DSX 的 `POST /api/v1/distance`，MOST 不存座標。
 - **改為**：使用者按「從 DSX 同步區域座標」時，MOST 呼叫 DSX 的 `GET /api/v1/placements`（站內局部座標，公分，原點為作業員站位），

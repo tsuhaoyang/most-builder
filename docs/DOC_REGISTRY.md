@@ -51,7 +51,7 @@ MOST→LB 匯出的語意以 [MOST_LB_DATA_CONTRACT_SPEC.md](lb-integration/MOST
 | i18n | [domains/i18n.md](domains/i18n.md) | 雙語標籤與錯誤信封 | — |
 | excel-import | [domains/excel-import.md](domains/excel-import.md) | Excel／CSV 匯入 | BL-DOC-5 |
 | auth-rbac | [domains/auth-rbac.md](domains/auth-rbac.md) | 認證／RBAC／稽核／搜尋 | BL-DOC-4 |
-| spatial-distance | [domains/spatial-distance.md](domains/spatial-distance.md) | 區域、DSX 座標快照、物件歸區、自動算距離 | — |
+| spatial-distance | [domains/spatial-distance.md](domains/spatial-distance.md) | SKU 設置版本、區域、物件歸區、自動算距離 | — |
 
 [BACKLOG.md](BACKLOG.md) 收**兩類票**（2026-09-21 起，分類定義見該檔檔頭）：**BL-DOC-1…5**＝有程式、缺單一權威規格的區域（對應領域索引誠實標「現況以程式為準」，不現場編規格）；**BL-ENG-1…3**＝程式／UI 的已知缺陷或待統一項（讓文件裡的「另案」有編號可追）。優先序見該檔。
 
@@ -78,8 +78,9 @@ MOST→LB 匯出的語意以 [MOST_LB_DATA_CONTRACT_SPEC.md](lb-integration/MOST
 | [LB / MOST Auth](architecture/lb-most-auth.md) | 與 LB 共用登入的部署與驗證邊界 | 🔄 |
 | [v2 權威模型與反 Legacy 守則](architecture/v2-authoritative-model-guide.md) | 版本語意、兩層工作台、rule-set 回放與禁止模式 | ✅ |
 | [WI AI Parser](architecture/wi-ai-parser-system-spec.md) | 互動/批次 WI 解析、compiler、審核與 learning loop | 🔄 ADR-026 accepted |
-| [DSX 整合 API 契約（草案）](architecture/dsx-integration-api-contract-draft.md) | DSX 3D 擺放整合的 API 契約草案 | ⏳ 草案——先建 MVP、邊做邊調 |
-| [ADR-038 對 DSX 的配合與確認事項](architecture/dsx-changes-for-adr-038.md) | 距離改由 MOST 算之後，DSX 需確認的假設（anchor_cm、原點、revision、共用場景）；由 Howard 轉交 DSX repo | 📤 待 DSX 確認 |
+| [MOST ↔ DSX 工作站設置契約（v3）](architecture/dsx-station-layout-contract.md) | SKU 設置版本制下，MOST 對 DSX 的 sessions 三端點、座標系與欄位規則；DSX 照此開發（ADR-041 §3.5） | 📤 待 DSX 確認 |
+| [DSX 整合 API 契約（草案）](architecture/dsx-integration-api-contract-draft.md) | DSX 3D 擺放整合的 API 契約草案 | ⏳ 歷史草案（placements／objects／distance 已不使用，見 v3） |
+| [ADR-038 對 DSX 的配合與確認事項](architecture/dsx-changes-for-adr-038.md) | 距離改由 MOST 算之後，DSX 需確認的假設（anchor_cm、原點、revision、共用場景）；由 Howard 轉交 DSX repo | ⏳ 歷史（已由 v3 契約取代） |
 | [WI AI Parser 實作規格](llm/wi-ai-parser-implementation-spec.md) | 實作層：契約、模組、DB、prompt、測試與 L0–L4 分期 | 🔄 |
 | [WI AI Parser 交付追蹤](llm/wi-ai-parser-worklog.md) | Phase 狀態、卡點、D3 決策、checkpoint 與驗收紀錄 | 🔄 交付期間持續更新 |
 | [WI AI Eval Reports](llm/eval-reports/README.md) | gold plan 評測輸出（`wi_ai_eval.py`） | 🔄 L3+ |
