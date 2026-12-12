@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "text-translate.constrained.schema.json",
+  "$comment": "S-109 most-text-translate-poc001（ADR-013 D1）：翻譯輸出只有單一字串欄位 translation。maxLength 8000：輸入上限 2000 字元，zh2en 的英文譯文可能數倍於中文原文（ADR-013 D3），數值為實作切片初值，依離線量測可調（調整即新 prompt_version＋新 bundle code）。呼叫端送 json_schema 時須送這份同形 schema。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "translation"
+  ],
+  "properties": {
+    "translation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8000
+    }
+  }
+}

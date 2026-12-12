@@ -8,8 +8,12 @@
 - [ADR-033](../decisions/ADR-033-llm-planner-scope-narrowing.md)（LLM planner 範圍收斂；被 ADR-037 部分修訂）
 - ⚠️ `most_compiler`（policies/compile）有 ADR-033；但 **`nlp/**` 的 lexicon／linking／routing／rule_based 無單一權威規格，現況以程式為準**（見 `docs/BACKLOG.md` **BL-DOC-2**）。
 
+## 翻譯 client（ADR-040 V5 第一刀，2026-12-12）
+`src/ddm_v2/ai_integration/translate.py` 的 `TranslateClient`（單筆、批次）接 ai_service 的 bundle `most-text-translate-poc001`。譯文是機器翻譯待覆核、不進 TMU；ai_service 輸出當不可信輸入；批次同時只送一個。目前只有 client 層，沒有消費者、端點、資料庫欄位與前端。外送範圍與限制見 `domains.yaml` 的 `nlp-compiler` invariants、[ADR-040](../decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md) 的「V5 第一刀完成狀態」與 [ADR-037](../decisions/ADR-037-ai-service-integration.md) D7。
+
 ## 決策（相關 ADR）
 - [ADR-033](../decisions/ADR-033-llm-planner-scope-narrowing.md) — LLM planner 範圍收斂、QuantityPolicyV2（被 ADR-037 部分修訂）
+- [ADR-040](../decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md) — D4 雙語；V5 翻譯 client
 - [ADR-037](../decisions/ADR-037-ai-service-integration.md) — 外部 ai_service 整合：port／adapter、逐項採用、RBAC 與外送範圍（規劃中）
 
 ## 程式入口

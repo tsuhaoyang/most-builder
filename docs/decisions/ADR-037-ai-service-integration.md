@@ -210,6 +210,8 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
   > - **決定：持工具時暫不走 `repeat_count`（QuantityPolicyV2），一律預填 `frequency`**。TMU 中性；LB 投影的形狀差異（`repeat_count` 與 `frequency`）留待後續。上方「持工具→`repeat_count`」的路徑在草稿層暫未啟用。
   > - 與 `import_service.submit` 對無效數量的處理不同：submit 把 ≤0 設 1、接受 2.5；草稿層一律標規則 4 交 IE。W5 讓整份上傳改走編輯區後，兩者自然統一。
 
+  > **2026-12-12，依審查建議，Howard 授權**：D6 的「只送語句」只適用解析路徑；翻譯路徑的外送範圍例外見 D7「外送範圍」追記。
+
 ### D7 RBAC、服務間認證與資料外送
 
 **角色**（以程式為準：`viewer < analyst < approver < admin`，`auth/deps.py`）
@@ -242,6 +244,7 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
 **外送範圍**
 - 只送 WI 語句與白名單內的 context 欄位。首輪白名單只有 `source_lang`；其他 context（例如可用工具、前一列摘要）要加入須修訂本 ADR。
   fake server 以測試鎖定請求 body 的 keys。不送 Excel 其他欄。
+  > **2026-12-12，ADR-040 V5 第一刀，依審查建議，Howard 授權（翻譯路徑的外送範圍例外）**：翻譯能力（`ai_integration/translate.py`，bundle `most-text-translate-poc001`）外送的不是 WI 語句，而是任意短文字（≤ 2000 字）與 MOST 術語表（物件譯名、同義詞），不受上面「只送 WI 語句與白名單 context」限制。本段與 D6 的「只送語句」同樣只管解析路徑。譯文與術語表會進 ai_service 的 provenance 與 job 列，保留期機制尚未提供（ai_service `consumer-contract-most.md` §10.13）。翻譯 client 目前沒有消費者；接上第一個消費者前，須再確認外送欄位與保留期。其餘 D7 規則（服務金鑰、SSRF、金鑰處理、request id 對帳）對翻譯同樣適用。
 - ai_service 的 `error.message` 不原樣轉給前端，只用映射後的 MOST 錯誤碼與訊息。
 - ai_service 轉送的 LLM provider 是否出內網、是否保存請求內容，須由 ai_service 說明（實作計畫 §7）。
 

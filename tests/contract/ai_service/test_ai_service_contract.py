@@ -111,7 +111,7 @@ def test_vendored_schema_hash_is_pinned():
     assert wi_motion_parse_schema()["$id"] == "wi-motion-parse.schema.json"
 
 
-@pytest.mark.parametrize("bundle", sorted(SCHEMAS))
+@pytest.mark.parametrize("bundle", sorted(b for b, v in SCHEMAS.items() if v.kind == "wi-motion-parse"))
 def test_every_vendored_schema_is_pinned_and_lists_the_seed_codes(bundle: str):
     """每個 bundle 的複本都要對得上釘值，code 清單也要和 MOST rule-set 一致（poc004 的約束版同樣檢查）。"""
     assert schema_sha256(bundle) == SCHEMAS[bundle].sha256
@@ -167,3 +167,15 @@ def test_poc006_adds_location_and_component_fields_only():
         assert new <= set(d6[kind]["required"]), kind
     for key in ("slots_gm", "slots_cm", "b_code", "g_code", "m_code", "x_code", "i_code", "p_slot"):
         assert d6[key] == d4[key], key
+
+
+def test_translate_schema_copy_is_pinned_and_has_the_agreed_shape():
+    """V5：翻譯輸出只有 {"translation": string}（1–8000）；複本對得上 ai_service main 064e88c 的釘值。"""
+    from ddm_v2.ai_integration.schema import bundle_kind, bundle_schema
+
+    b = "most-text-translate-poc001"
+    assert SCHEMAS[b].sha256 == "a5efa6f1dab1e964f0e5003fd9df6cfd59ed8e1f9c007ad7597d2b0a5654e3ed"
+    assert schema_sha256(b) == SCHEMAS[b].sha256 and bundle_kind(b) == "text-translate"
+    d = bundle_schema(b)
+    assert d["required"] == ["translation"] and d["additionalProperties"] is False
+    assert d["properties"] == {"translation": {"type": "string", "minLength": 1, "maxLength": 8000}}
