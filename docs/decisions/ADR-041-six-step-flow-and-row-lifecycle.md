@@ -174,9 +174,9 @@ CREATE INDEX ix_row_events_ws  ON row_events (worksheet_id, occurred_at);
 | 階段 | 什麼時候寫 | outcome | detail 範例 |
 |---|---|---|---|
 | input | 草稿建立 | done | `{"source":"manual｜sentence｜upload"}` |
-| parse | 解析完 | done／failed／degraded／skipped（手填） | `{"bundle":"…","model":"…"}`，ref_id＝ai_parse_runs |
+| parse | 解析完 | done（外部 AI 或規則解析）／degraded（降級）／failed（空白匯入草稿）／skipped（手填） | `{"bundle":"…","model":"…"}`，ref_id＝ai_parse_runs |
 | link | 連到詞彙 | done | `{"linked":3,"candidates":1}` |
-| compute | 算 A、B | done／stale（指紋不同時由讀取端判斷後重算） | `{"policy_version":"…"}`，fingerprint |
+| compute | 算 A、B | done（一律 done；stale 由讀取時比指紋判斷，不寫入，見 F1 第一部分完成狀態） | `{"policy_version":"…"}`，fingerprint |
 | human_edit | 人改內容 | done | changes 記前後值 |
 | confirm | 最後確認、寫入工時表 | done | |
 | level | 工序關係存檔且這列的 level 有變 | done | |
@@ -249,3 +249,37 @@ Specification        ObjectNotZoned、ParseIncomplete、DistanceMissing、Comput
 1. 真 DSX 的區域欄位格式（DSX 編號、類型、中心座標如何給）。
 2. 作業員身體中心座標的提供方式與個數。
 3. 座標原點：以工作站原點，還是以作業員為原點。
+
+## 6. F1 第一部分完成狀態（2026-12-11 起算；寫 2026-12-12，依審查建議，Howard 授權）
+
+F1 拆成兩部分。第一部分（每列處理紀錄）已落地；第二部分（區域改由 DSX 同步）未做。
+
+**落地**
+- `v2_0058`：`row_stages`、`row_events` 兩張表，加 `row_events` 的 append-only trigger（UPDATE、直接 DELETE 都拒絕，只放行刪工時表的 CASCADE）。
+- `row_records` 服務（`record()`、`record_deleted()`）：同交易 upsert `row_stages` 並 insert `row_events`。
+- 草稿寫入工時表時 `wi_rows.id` ＝草稿 id（D1）。存檔時新列 id 若已屬於別張工時表的紀錄或草稿，回 409 `ROW_ID_TAKEN`；upsert 只更新同工時表的紀錄。此錯誤碼登記在 `errors/registry.py` 與前端 `errorCodes.ts`；docs 內沒有獨立的錯誤碼清單，不另登記。
+- 寫紀錄的點：
+
+| 路徑 | 階段與內容 |
+|---|---|
+| `add_drafts` | `input`；解析過的另記 `parse` 與 `link`；手填 `parse=skipped`；空白匯入草稿 `parse=failed` |
+| `patch_draft` | `human_edit` ＋ `changes`（cycle 攤平成 `cycle.xxx`） |
+| 刪草稿、重新解析取代 | `delete` |
+| 草稿計算 | `compute` ＋ fingerprint；算完就是 `done`，算不出的格位記在 `detail` |
+| 寫入工時表 | `confirm`（`wi_rows.id`＝草稿 id） |
+| 工時表存檔 | `human_edit`、`level`、新列 `input`（`source=worksheet`）、`delete` |
+| 套用距離建議 | `compute`；fingerprint 為空，`compute_stale` 只比有指紋的 |
+| 核准 | `approve` |
+| 另存新檔 | `input`（`source=clone`，`ref_id`＝原列） |
+
+- 存檔比對不含 `seq_no` 與敘述快取（`narrative_zh`／`en` 是可重生快取）；草稿的 narrative 是使用者輸入，草稿路徑會記它的改動。
+- §3.3 outcome 表已對齊：`compute` 一律 `done`（stale 由讀取時判斷）；`parse` 外部 AI 或規則解析為 `done`、降級為 `degraded`、空白匯入為 `failed`、手填為 `skipped`。
+
+**未接紀錄的寫入路徑**（無畫面入口或後端保留；依 D6 不補）
+- `motion_module_service` 的 `rows/from-module`
+- `import_service` 舊 submit
+- 候選物件合併改指
+- LB 回寫 `apply-offline`
+
+**拆分**
+- §3.5 區域改由 DSX 同步，移到 F1 第二部分，等真 DSX 欄位確認（見 §5）；先用假 DSX 定暫行介面。

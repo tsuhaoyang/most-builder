@@ -20,6 +20,8 @@ TMU 一律由引擎在寫入時算（ADR-031 I1）；這裡只寫公分與 B 代
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -34,6 +36,7 @@ from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
 from ddm_v2.models.v2.zone import SkuObjectZone
 from ddm_v2.services.v2 import distance_service as dist
+from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.policy_service import distance_settings
 from ddm_v2.services.v2.wi_draft_service import cycle_hash, is_unfilled_incomplete, slot_values
 from ddm_v2.services.v2.worksheet_service import NotEditable, WorksheetNotFound
@@ -134,6 +137,17 @@ def suggest_b(slot: str, end: dist.Endpoint, current: str | None, *, bend_below:
     if current == "b_bend":
         return {"slot": slot, "status": "suggested", "b_code": "b_none", "z_cm": z, "reason": "within_range"}
     return {"slot": slot, "status": "unchanged", "b_code": None, "z_cm": z, "reason": "within_range"}
+
+
+def _fingerprint(content: dict[str, Any], loc: dist.Locator, policy_id: uuid.UUID | None) -> str:
+    """計算的輸入指紋：位置詞彙、它們的歸區與座標、政策版本、格位（ADR-041 §3.4 compute_stale 用）。"""
+    parts: dict[str, Any] = {"policy": str(policy_id) if policy_id else None}
+    for f in ("object_vocab_id", "from_vocab_id", "to_vocab_id"):
+        vid = _uuid(content.get(f))
+        e = loc.endpoint(f, vid) if vid else None
+        parts[f] = [str(vid) if vid else None, list(e.point) if e and e.point else None]
+    parts["cycle"] = {k: v for k, v in (content.get("cycle") or {}).items() if k != "rule_set_code"}
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:32]
 
 
 def _is_empty(slot: str, v: Any) -> bool:
@@ -265,6 +279,13 @@ async def compute_draft_distances(
             snap["cycle_hash"] = cycle_hash(new_cycle)
         d.parse_snapshot = snap
         d.updated_at = now
+        # 計算本身完成就是 done；哪幾格算不出記在 detail，「距離缺」由讀取時的檢查判斷（ADR-041 §3.4）
+        await rr.record(
+            session, row_id=d.id, worksheet_id=worksheet_id, stage="compute", outcome="done",
+            actor=rr.SYSTEM, fingerprint=_fingerprint(content, loc, policy.id if policy else None),
+            detail={"by": actor, "slots": {x["slot"]: x["status"] for x in slots_json},
+                    "b": {b["slot"]: b["status"] for b in b_sugs}, "distance_status": content.get("distance_status")},
+        )
         out.append({"draft_id": d.id, "status": "computed",
                     "distance_status": content.get("distance_status"), "slots": slots_json, "b": b_sugs})
     await session.flush()

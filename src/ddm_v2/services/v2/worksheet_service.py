@@ -30,6 +30,7 @@ from ddm_v2.most_engine.providers import build_label_map, load_options_from_db
 from ddm_v2.most_engine.rule_set_data import TMU_TO_SEC
 from ddm_v2.schemas.v2.most import cycle_in_to_engine, resolve_cycle_rule_set
 from ddm_v2.schemas.v2.worksheet import WiRowSaveIn, WorksheetSaveIn
+from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.audit_service import log_audit
 from ddm_v2.services.v2.level_validation_service import assert_publishable, validate_and_persist
 from ddm_v2.services.v2.outbox_service import enqueue_worksheet_saved
@@ -240,7 +241,9 @@ async def save_worksheet(
     payload: WorksheetSaveIn,
     *,
     edited_by: str | None = None,
+    record_stage: rr.Stage = "human_edit",
 ) -> dict[str, Any]:
+    """整份存檔。`record_stage`：內容改動記成哪個處理階段（使用者改＝human_edit；套用距離建議＝compute；ADR-041 §3）。"""
     ws = await session.get(MostWorksheet, worksheet_id)
     if ws is None:
         raise WorksheetNotFound(str(worksheet_id))
@@ -292,6 +295,11 @@ async def save_worksheet(
         ).all()
     }
 
+    # ADR-041 §3：存檔前後逐列比對，記處理紀錄（內容改動、工序關係改動、新增、刪除）
+    before_views = await row_views(session, worksheet_id)
+    # 新列的 id 由前端產生：不能借用別張工時表的列 id（處理紀錄以列 id 為鍵）
+    await rr.assert_row_ids_free(session, worksheet_id, [r.id for r in payload.rows if r.id not in before_views])
+
     # 整份取代（cascade 連帶刪 cycle/level）
     await session.execute(delete(WiRow).where(WiRow.worksheet_id == worksheet_id))
     await session.flush()
@@ -305,7 +313,61 @@ async def save_worksheet(
         distance_status_of=lambda r: _distance_status_for_save(r, prior.get(r.id), prior_cycles.get(r.id)),
     )
     await session.flush()
+    await _record_save(session, worksheet_id, before_views, await row_views(session, worksheet_id),
+                       actor=edited_by or "unknown", stage=record_stage)
     return await finalize_content_change(session, ws, edited_by=edited_by)
+
+
+# ── 處理紀錄（ADR-041 §3）──
+# 比對用的列內容：seq_no 不列入（插入一列會讓後面所有列的序號都變，不是那些列被改了）。
+_CONTENT_COLS = ("sub_activity", "key_parts", "hand", "object_vocab_id", "from_vocab_id", "to_vocab_id",
+                 "tool_vocab_id", "component_vocab_id", "frequency", "simo_group_id", "wi_group", "distance_status")
+_LEVEL_COLS = ("coefficient", "ascription", "level", "countersignature", "parent_countersignature", "order_in_group",
+               "number", "number_count", "machine_count", "manpower", "worker_cub", "offline", "segment",
+               "station_pin", "is_general", "general_role", "merge_lock", "action_type", "machine_unattended")
+
+
+async def row_views(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[uuid.UUID, tuple[dict, dict]]:
+    """每列 (內容, 工序關係) 的比對用字典。"""
+    out: dict[uuid.UUID, tuple[dict, dict]] = {}
+    rows = (await session.execute(
+        select(WiRow, MostCycle, LevelEntry)
+        .outerjoin(MostCycle, MostCycle.wi_row_id == WiRow.id)
+        .outerjoin(LevelEntry, LevelEntry.wi_row_id == WiRow.id)
+        .where(WiRow.worksheet_id == worksheet_id)
+        .execution_options(populate_existing=True)
+    )).all()
+    for wr, cyc, lv in rows:
+        content = {c: getattr(wr, c) for c in _CONTENT_COLS}
+        for k, v in ((cyc.slot_inputs if cyc is not None else None) or {}).items():
+            if k != "rule_set_code":
+                content[f"cycle.{k}"] = v
+        level = {c: getattr(lv, c) for c in _LEVEL_COLS} if lv is not None else {}
+        out[wr.id] = (content, level)
+    return out
+
+
+async def _record_save(
+    session: AsyncSession, worksheet_id: uuid.UUID, before: dict, after: dict, *, actor: str, stage: rr.Stage,
+) -> None:
+    for rid, (content, level) in after.items():
+        old = before.get(rid)
+        if old is None:
+            await rr.record(session, row_id=rid, worksheet_id=worksheet_id, stage="input", outcome="done",
+                            actor=actor, detail={"source": "worksheet"})
+            continue
+        changes = rr.diff(old[0], content)
+        if changes:
+            await rr.record(session, row_id=rid, worksheet_id=worksheet_id, stage=stage, outcome="done",
+                            actor=actor, changes=changes, detail={"fields": sorted(changes)})
+        lchanges = rr.diff(old[1], level)
+        if lchanges:
+            await rr.record(session, row_id=rid, worksheet_id=worksheet_id, stage="level", outcome="done",
+                            actor=actor, changes=lchanges, detail={"fields": sorted(lchanges)})
+    gone = [rid for rid in before if rid not in after]
+    if gone:
+        await rr.record_deleted(session, row_ids=gone, worksheet_id=worksheet_id, actor=actor,
+                                detail={"where": "worksheet"})
 
 
 @dataclass(frozen=True)
@@ -630,6 +692,9 @@ async def publish_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, acto
         actor=actor or "unknown",
         payload={"candidate_vocab": vocab_stats} if any(vocab_stats.values()) else None,
     )
+    row_ids = (await session.execute(select(WiRow.id).where(WiRow.worksheet_id == ws.id))).scalars().all()
+    await rr.record_many(session, [(rid, ws.id) for rid in row_ids], stage="approve", outcome="done",
+                         actor=actor or "unknown", detail={"process_version_id": str(pv.id)})
     await session.flush()
     return await _version_info(session, worksheet_id)
 
@@ -661,6 +726,8 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
     wrs = (await session.execute(select(WiRow).where(WiRow.worksheet_id == worksheet_id).order_by(WiRow.seq_no))).scalars().all()
     for wr in wrs:
         new_row_id = uuid.uuid4()
+        await rr.record(session, row_id=new_row_id, worksheet_id=new_ws.id, stage="input", outcome="done",
+                        actor=actor or "unknown", ref_id=wr.id, detail={"source": "clone", "from_worksheet": str(ws.id)})
         session.add(WiRow(id=new_row_id, worksheet_id=new_ws.id, seq_no=wr.seq_no,
                           sub_activity=wr.sub_activity, key_parts=wr.key_parts, hand=wr.hand,
                           object_vocab_id=wr.object_vocab_id, from_vocab_id=wr.from_vocab_id,

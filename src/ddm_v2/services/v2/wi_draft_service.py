@@ -34,6 +34,7 @@ from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
 from ddm_v2.nlp.contracts import CycleDraft, ParseRunResult
 from ddm_v2.schemas.v2.wi_draft import WiDraftContent, WiDraftCreateItem
 from ddm_v2.schemas.v2.worksheet import LevelFieldsIn, WiRowSaveIn, WorksheetSaveIn
+from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.rule_set_service import get_active_rule_set_code
 from ddm_v2.services.v2.worksheet_revision import bump_worksheet_revision, canonical_json, sha256_hex
 from ddm_v2.services.v2.worksheet_service import (
@@ -330,7 +331,38 @@ async def add_drafts(
         session.add(draft)
         out.append(draft)
     await session.flush()
+    for d in out:
+        await _record_created(session, d, actor=actor)
     return out
+
+
+# 解析結果 → parse 階段：外部 AI 或規則解析完成＝done；試了外部但降級＝degraded；Excel 列沒有可解析內容（空白草稿）＝failed
+_PARSE_OUTCOME = {"ai_service": "done", "rule_based": "done", "degraded": "degraded", "none": "failed"}
+
+
+async def _record_created(session: AsyncSession, d: WiDraftRow, *, actor: str) -> None:
+    """ADR-041 §3：新草稿的處理紀錄——輸入；解析過的另記解析與連詞彙。"""
+    origin = "upload" if d.import_row_id is not None else ("manual" if d.source == "manual" else "sentence")
+    await rr.record(session, row_id=d.id, worksheet_id=d.worksheet_id, stage="input", outcome="done", actor=actor,
+                    ref_id=d.import_row_id, detail={"source": origin})
+    snap = d.parse_snapshot
+    if not snap:
+        await rr.record(session, row_id=d.id, worksheet_id=d.worksheet_id, stage="parse", outcome="skipped",
+                        actor=rr.SYSTEM, detail={"reason": "manual"})
+        return
+    planner = snap.get("ai_status")
+    if planner not in _PARSE_OUTCOME:
+        raise ValueError(f"unknown ai_status in parse snapshot: {planner!r}")
+    await rr.record(session, row_id=d.id, worksheet_id=d.worksheet_id, stage="parse",
+                    outcome=_PARSE_OUTCOME[planner], actor=rr.SYSTEM, ref_id=d.ai_parse_run_id,
+                    detail={"planner": planner, "complete": bool(snap.get("complete")),
+                            # 只存 issue 代碼（冒號前），不帶語句原文
+                            "issues": [str(i).split(":", 1)[0][:60] for i in (snap.get("issues") or [])[:10]]})
+    objs = snap.get("objects") or {}
+    if objs:
+        await rr.record(session, row_id=d.id, worksheet_id=d.worksheet_id, stage="link", outcome="done",
+                        actor=rr.SYSTEM, detail={"linked": len(objs),
+                                                 "candidates": sum(1 for o in objs.values() if o.get("candidate"))})
 
 
 async def patch_draft(
@@ -341,7 +373,12 @@ async def patch_draft(
         raise DraftStateConflict("已寫入工時表的草稿不能修改")
     ws = await _get_worksheet(session, draft.worksheet_id)
     await _require_editable(session, ws)
+    before = dict(draft.content or {})
     draft.content = content.model_dump(mode="json")
+    changes = rr.diff(_content_view(before), _content_view(draft.content))
+    if changes:
+        await rr.record(session, row_id=draft.id, worksheet_id=draft.worksheet_id, stage="human_edit", outcome="done",
+                        actor=actor, changes=changes, detail={"fields": sorted(changes)})
     # 改了內容就要重新確認
     draft.status = "pending"
     draft.confirmed_by = None
@@ -350,6 +387,14 @@ async def patch_draft(
     draft.updated_at = _now()
     await session.flush()
     return draft
+
+
+def _content_view(content: dict[str, Any]) -> dict[str, Any]:
+    """比對用的草稿內容：cycle 攤平成格位一層（changes 才看得出改了哪一格），其餘欄位照原樣。"""
+    out = {k: v for k, v in (content or {}).items() if k != "cycle"}
+    for k, v in ((content or {}).get("cycle") or {}).items():
+        out[f"cycle.{k}"] = v
+    return out
 
 
 async def delete_draft(session: AsyncSession, draft_id: uuid.UUID, *, actor: str) -> None:
@@ -363,6 +408,8 @@ async def delete_draft(session: AsyncSession, draft_id: uuid.UUID, *, actor: str
         "worksheet draft deleted: draft=%s worksheet=%s status=%s created_by=%s deleted_by=%s",
         draft.id, draft.worksheet_id, draft.status, draft.created_by, actor,
     )
+    await rr.record_deleted(session, row_ids=[draft.id], worksheet_id=draft.worksheet_id, actor=actor,
+                            detail={"where": "draft"})
     await session.delete(draft)
     await session.flush()
 
@@ -499,7 +546,8 @@ async def commit_drafts(
         except PydanticValidationError as exc:
             raise DraftContentInvalid(d.id, f"草稿內容不合格：{exc.error_count()} 個錯誤") from exc
         cycle = content.cycle.model_copy(update={"rule_set_code": code})
-        row_id = uuid.uuid4()
+        # ADR-041 §3.2 D1：一列一生一個 id——寫入後的工時表列沿用草稿 id
+        row_id = d.id
         new_rows.append(
             WiRowSaveIn(
                 id=row_id,
@@ -547,6 +595,8 @@ async def commit_drafts(
         d.committed_at = now
         d.updated_by = actor
         d.updated_at = now
+        await rr.record(session, row_id=d.id, worksheet_id=worksheet_id, stage="confirm", outcome="done", actor=actor,
+                        detail={"confirmed_by": d.confirmed_by})
     await session.flush()
     out = await finalize_content_change(session, ws, edited_by=actor)
     return out, drafts
@@ -683,6 +733,9 @@ async def add_parsed_drafts(
         # 有人確認、寫入或改過（updated_by 有值）就不動它們，也不追加重複的列
         if any(d.status != "pending" or d.updated_by is not None for d in existing):
             return []
+        if existing:
+                    await rr.record_deleted(session, row_ids=[d.id for d in existing], worksheet_id=worksheet_id, actor=actor,
+                                    detail={"where": "draft", "reason": "reparsed"})
         for d in existing:
             await session.delete(d)
         await session.flush()

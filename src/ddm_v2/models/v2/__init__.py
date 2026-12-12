@@ -31,6 +31,7 @@ from ddm_v2.models.v2.motion_template import MotionTemplate
 from ddm_v2.models.v2.org import Product, Site, Sku
 from ddm_v2.models.v2.outbox import OutboxEvent
 from ddm_v2.models.v2.policy import LevelPolicyVersion, ModelingPolicyVersion
+from ddm_v2.models.v2.row_record import RowEvent, RowStage
 from ddm_v2.models.v2.rule_set import RuleSet
 from ddm_v2.models.v2.rule_set_tables import (
     RuleABand,
@@ -62,6 +63,8 @@ from ddm_v2.models.v2.zone import SkuObjectZone, SkuPlacementSnapshot, SkuZone, 
 
 __all__ = [
     "Base",
+    "RowStage",
+    "RowEvent",
     "WiDraftRow",
     "ModelingPolicyDefault",
     "WiRowDistanceSuggestion",
