@@ -5,6 +5,7 @@
 🟢 **accepted**（2026-11-14，Howard 核可：merge PR #4 後指示繼續）。取捨由 Howard 於 2026-11-14 逐項裁決（見 §7）。
 §6 的既有文件回寫隨本次核可一併進行。實作依 [實作計畫](../roadmap/ai-service-integration-plan.md) 分階段推進。
 
+- **追記（2026-12-12，ADR-041，Howard 核可）**：D4 改為 AI 與匯入內容逐列顯示、可逐列修改，最後一次確認全部；有擋下檢查的列一定要人處理過才能確認；`wi_ai_auto_enabled` 仍硬關。見 [ADR-041](ADR-041-six-step-flow-and-row-lifecycle.md)。
 - **關聯**：[ADR-015](ADR-015-nl-parsing-in-scope.md)（NL 解析在範圍內）、
   [ADR-020](ADR-020-simo-contribution-semantics.md)（SIMO 貢獻語意）、
   [ADR-025](ADR-025-import-template-matching-p2.md)（逐列採用）、

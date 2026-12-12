@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>ADR-041 試用原型：六步流程＋右側抽屜</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --b:#e2e8f0; --mut:#64748b; --pri:#2563eb; --ok:#059669; --warn:#d97706; --err:#dc2626; --inf:#7c3aed; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 system-ui,"Microsoft JhengHei",sans-serif; color:#0f172a; background:#f1f5f9; }
+  header { background:#1e293b; color:#fff; padding:10px 16px; display:flex; gap:12px; align-items:center; }
+  header .proto { background:#f59e0b; color:#111; border-radius:4px; padding:1px 8px; font-size:12px; }
+  .wrap { padding:12px 16px; }
+  .card { background:#fff; border:1px solid var(--b); border-radius:10px; padding:12px 14px; margin-bottom:12px; }
+  .ctx { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .tag { font-size:12px; border-radius:4px; padding:1px 6px; background:#fef3c7; color:#92400e; }
+  .steps { display:flex; gap:4px; border-bottom:1px solid var(--b); margin:8px 0 12px; position:sticky; top:0; background:#f1f5f9; z-index:5; padding-top:4px; }
+  .steps button { border:0; background:none; padding:8px 12px; cursor:pointer; color:var(--mut); border-bottom:2px solid transparent; font-size:14px; }
+  .steps button.on { color:var(--pri); border-color:var(--pri); font-weight:600; }
+  .steps .cnt { background:#fee2e2; color:var(--err); border-radius:9px; padding:0 6px; font-size:11px; margin-left:4px; }
+  .steps .done { color:var(--ok); margin-left:4px; }
+  button.btn { border:1px solid var(--b); background:#fff; border-radius:6px; padding:5px 10px; cursor:pointer; font-size:13px; }
+  button.btn:hover { background:#f8fafc; }
+  button.pri { background:var(--pri); color:#fff; border-color:var(--pri); }
+  button.pri:hover { background:#1d4ed8; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  select, input[type=text], input[type=number], textarea { border:1px solid #cbd5e1; border-radius:6px; padding:4px 6px; font:inherit; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { text-align:left; padding:5px 6px; border-top:1px solid var(--b); vertical-align:top; }
+  th { font-size:12px; color:var(--mut); font-weight:500; position:sticky; top:42px; background:#fff; z-index:2; }
+  .muted { color:var(--mut); font-size:12px; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin:6px 0; }
+  .chip { border:1px solid var(--b); border-radius:14px; padding:2px 10px; cursor:pointer; font-size:12px; background:#fff; }
+  .chip.on { background:#0f172a; color:#fff; border-color:#0f172a; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:3px; background:#cbd5e1; }
+  .d-done { background:var(--ok); } .d-skip { background:#cbd5e1; } .d-stale { background:#f59e0b; } .d-fail { background:var(--err); } .d-none { background:#fff; border:1px solid #cbd5e1; }
+  .iss { font-size:12px; color:var(--err); } .iss.hint { color:var(--inf); }
+  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+  .msg { border-radius:6px; padding:6px 10px; margin:6px 0; font-size:13px; }
+  .msg.ok { background:#ecfdf5; color:#065f46; } .msg.warn { background:#fffbeb; color:#92400e; } .msg.err { background:#fef2f2; color:#991b1b; }
+  /* drawer */
+  #mask { position:fixed; inset:0; background:rgba(15,23,42,.25); display:none; z-index:40; }
+  #drawer { position:fixed; top:0; right:0; bottom:0; width:min(560px,100%); background:#fff; box-shadow:-8px 0 24px rgba(0,0,0,.15);
+            transform:translateX(100%); transition:transform .18s; z-index:50; display:flex; flex-direction:column; }
+  #drawer.open { transform:none; } #mask.open { display:block; }
+  #drawer .hd { padding:12px 16px; border-bottom:1px solid var(--b); display:flex; gap:8px; align-items:center; }
+  #drawer .bd { padding:12px 16px; overflow:auto; flex:1; }
+  #drawer .ft { padding:10px 16px; border-top:1px solid var(--b); display:flex; gap:8px; justify-content:flex-end; }
+  .tabs2 button { border:0; background:none; padding:4px 10px; cursor:pointer; border-bottom:2px solid transparent; }
+  .tabs2 button.on { border-color:var(--pri); color:var(--pri); }
+  .flow { display:flex; flex-wrap:wrap; gap:6px; padding:8px; border:1px solid var(--b); border-radius:8px; background:#f8fafc; }
+  .slot { width:110px; border-radius:6px; border:1px solid #e0d8c0; background:#fdf8e8; padding:4px 6px; font-size:12px; }
+  .slot.s { background:#e0f2fe; border-color:#7dd3fc; } .slot.g { background:#dcfce7; border-color:#86efac; } .slot.p { background:#ffedd5; border-color:#fdba74; }
+  .slot label { display:block; color:var(--mut); font-size:11px; }
+  .slot input, .slot select { width:100%; font-size:12px; padding:2px 4px; }
+  .sum { background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:6px 10px; margin-top:8px; }
+  .mi { background:#f8fafc; border:1px solid var(--b); border-radius:8px; padding:8px 10px; }
+  /* level */
+  .split { display:grid; grid-template-columns: 1fr 340px; gap:12px; align-items:start; }
+  .sticky { position:sticky; top:52px; }
+  tr.sel td { background:#eff6ff; }
+  tr.click { cursor:pointer; } tr.click:hover td { background:#f8fafc; }
+  .hidden { display:none !important; }
+  .note { font-size:12px; background:#fff7ed; border:1px dashed #fdba74; color:#9a3412; padding:6px 10px; border-radius:6px; }
+</style>
+</head>
+<body>
+<header>
+  <b>MOST Workbench</b><span class="proto">試用原型（ADR-041）：資料都是假的，只在瀏覽器裡，重新整理就重來</span>
+</header>
+<div class="wrap">
+  <div class="card ctx">
+    <button class="btn">← 返回工時表清單</button>
+    <b>示範產品 / SKU-001（示範機種）</b><span class="muted">線別：L1 · 版本 v1</span><span class="tag">草稿</span>
+    <span style="flex:1"></span>
+    <button class="btn" onclick="seed(500)">載入 500 列示範資料</button>
+    <button class="btn" onclick="resetAll()">清空</button>
+  </div>
+  <div class="steps" id="steps"></div>
+  <div id="view"></div>
+</div>
+
+<div id="mask" onclick="closeDrawer()"></div>
+<div id="drawer">
+  <div class="hd"><b id="dTitle"></b><span style="flex:1"></span>
+    <button class="btn" id="dPrev" onclick="moveDrawer(-1)">↑ 上一列</button>
+    <button class="btn" id="dNext" onclick="moveDrawer(1)">↓ 下一列</button>
+    <button class="btn" onclick="closeDrawer()">✕</button></div>
+  <div class="tabs2" style="padding:0 16px; border-bottom:1px solid var(--b)">
+    <button id="tbC" class="on" onclick="drawerTab('c')">內容</button><button id="tbH" onclick="drawerTab('h')">處理紀錄</button></div>
+  <div class="bd" id="dBody"></div>
+  <div class="ft"><button class="btn" onclick="closeDrawer()">取消</button><button class="btn pri" onclick="applyDrawer()">套用</button></div>
+</div>
+
+<script>
+// ═════════ 假資料與狀態 ═════════
+// 假 DSX：工作站的區域（類型固定五種；同類型可能有多個，用 DSX 編號區分）＋作業員身體中心
+const DSX_STATION = { id:'ST-01', revision:3, person:{ code:'OP-1', point:[0,0,95] }, zones:[
+  { code:'PICK-01', type:'拿料區', point:[-35,40,80] }, { code:'PICK-02', type:'拿料區', point:[35,40,80] },
+  { code:'PICK-03', type:'拿料區', point:[-60,20,30] },
+  { code:'ASSY-01', type:'組裝區', point:[0,30,90] }, { code:'TOOL-01', type:'工具區', point:[45,10,110] },
+  { code:'FIX-01', type:'治具區', point:[-20,25,92] }, { code:'TRASH-01', type:'垃圾桶', point:[70,0,40] } ] }
+const zoneLabel = z => `${z.type} ${z.code}`
+const G = ['拿取','抓握','取得(選取)']; const P = ['放','對準放','插入','壓合']; const M = ['鎖附','按壓','撕除','推']
+const OBJS = ['螺絲','主板','DIMM','電動起子','風槍','Label','散熱片','HDD','包裝袋','卡扣']
+const FROMS = ['料盒','螺絲盒','料架','工具架','DIMM 材料盒']
+const TOS = ['治具','壓合治具','主板','工作台','規定位置','垃圾桶']
+let S = { step:1, zones:[], person:null, zoneOf:{}, rows:[], nextId:1, filter4:'all', filter3:'all', picked3:new Set(), picked4:new Set(), msg:{}, selLevel:null, approved:false, synced:false }
+const now = () => new Date().toLocaleString('zh-TW', { hour12:false })
+const ME = 'IEC141289'
+
+function newRow(p) {
+  const id = S.nextId++
+  const r = { id, status:'draft', hand:p.hand||'右手', seq:p.seq||'GM', text:p.text||'', obj:p.obj||'', from:p.from||'', to:p.to||'', comp:p.comp||'',
+    g:p.g||G[0], p:p.p||P[0], m:p.m||M[0], freq:p.freq||1, inferredFrom:!!p.inferredFrom, inferredTo:!!p.inferredTo,
+    incomplete:!!p.incomplete, noDistance:false, human:false, manualA:null, level:{ asc:'main', level:String(id), offline:false, segment:'' },
+    stages:{}, events:[] }
+  stage(r, 'input', 'done', p.source||'manual')
+  stage(r, 'parse', p.source==='manual' ? 'skip' : (p.incomplete ? 'fail' : 'done'), p.source==='manual' ? '手填不需要' : 'poc006 · qwen2.5:7b')
+  stage(r, 'link', 'done', '連到詞彙')
+  return r
+}
+function stage(r, name, outcome, note, by) {
+  r.stages[name] = { outcome, at:now(), by:by||(['input','human','confirm','level','approve'].includes(name)?ME:'system'), note }
+  r.events.push({ at:now(), stage:name, outcome, by:r.stages[name].by, note })
+}
+function seed(n) {
+  S.rows = []; S.nextId = 1
+  for (let i = 0; i < n; i++) {
+    const o = OBJS[i % OBJS.length], src = i % 7 === 0 ? 'manual' : (i % 3 ? 'upload' : 'sentence')
+    const hasTo = i % 3 !== 1, hasFrom = i % 4 !== 2
+    S.rows.push(newRow({ source:src, hand:['右手','左手','雙手'][i%3], seq: i%6===5?'CM':'GM', obj:o,
+      from: hasFrom ? FROMS[i % FROMS.length] : '', to: hasTo ? TOS[i % TOS.length] : '',
+      comp: i%9===0 ? '螺絲頭' : '', g:G[i%3], p:P[i%4], m:M[i%4],
+      inferredFrom: hasFrom && i%5===0, inferredTo: hasTo && i%4===0, incomplete: i%37===0,
+      text: `${['右手','左手','雙手'][i%3]}${hasFrom?'從'+FROMS[i%FROMS.length]:''}拿取${o}${hasTo?'放到'+TOS[i%TOS.length]:''}` }))
+  }
+  recomputeAll(); render()
+}
+function resetAll() { S = { ...S, zones:[], person:null, zoneOf:{}, rows:[], nextId:1, picked3:new Set(), picked4:new Set(), msg:{}, selLevel:null, approved:false, synced:false }; render() }
+
+// ═════════ 計算（假）：所有位置都歸區才算得出 A，TMU 才顯示 ═════════
+const places = r => [['目標物',r.obj],['從哪裡',r.from],['到哪裡',r.to]].filter(([,v]) => v)
+function zoned(v) { return !!S.zoneOf[v] }
+function compute(r) {
+  if (r.status === 'committed' && r.stages.compute?.outcome === 'done') return
+  const ps = places(r)
+  const missingPlace = !r.to || !r.obj
+  const allZoned = ps.every(([,v]) => zoned(v))
+  if (r.noDistance) { r.tmu = baseTmu(r); stage(r,'compute','done','此動作無距離'); return }
+  if (r.manualA != null) { r.tmu = baseTmu(r) + r.manualA; stage(r,'compute','done','人填距離'); return }
+  if (!allZoned || missingPlace) { r.tmu = null; if (r.stages.compute) stage(r,'compute','stale','歸區或位置不完整'); return }
+  const a = 6 + (r.id % 4) * 4
+  r.tmu = baseTmu(r) + a
+  stage(r, 'compute', 'done', `A=${a} · B 依高度`)
+}
+const baseTmu = r => (r.seq==='CM'?30:20) + (r.id % 5) * 3
+function recomputeAll() { S.rows.forEach(compute) }
+
+// ═════════ 檢查（讀取時算） ═════════
+function checks(r) {
+  const out = []
+  if (r.incomplete && !r.human) out.push({ code:'parse_incomplete', sev:'block', text:'解析不完整（缺 G）' })
+  const unz = places(r).filter(([,v]) => !zoned(v)).map(([,v]) => v)
+  if (!r.noDistance && r.manualA == null && unz.length) out.push({ code:'object_not_zoned', sev:'block', text:'未歸區：' + unz.join('、') })
+  if (!r.noDistance && r.manualA == null && !unz.length && (!r.to || !r.obj)) out.push({ code:'distance_missing', sev:'block', text:'沒有「到哪裡」，距離算不出' })
+  if (r.inferredFrom || r.inferredTo) out.push({ code:'ai_inferred', sev:'hint', text:'AI 推定：' + [r.inferredFrom&&'從哪裡', r.inferredTo&&'到哪裡'].filter(Boolean).join('、') })
+  return out
+}
+const blocking = r => checks(r).some(c => c.sev === 'block')
+
+// ═════════ 步驟列 ═════════
+const STEPS = [[1,'工作站'],[2,'輸入'],[3,'物件歸區'],[4,'草稿與工時表'],[5,'工序關係'],[6,'審核發布']]
+function stepBadge(n) {
+  if (n===1) return S.synced ? '<span class="done">✓</span>' : ''
+  if (n===3) { const k = objList().filter(o => !S.zoneOf[o.name]).length; return k ? `<span class="cnt">${k}</span>` : (S.rows.length?'<span class="done">✓</span>':'') }
+  if (n===4) { const k = S.rows.filter(r => r.status==='draft' && blocking(r)).length; const u = S.rows.filter(r => r.status==='draft').length
+               return k ? `<span class="cnt">${k}</span>` : (S.rows.length && !u ? '<span class="done">✓</span>' : '') }
+  if (n===6) return S.approved ? '<span class="done">✓</span>' : ''
+  return ''
+}
+function renderSteps() {
+  document.getElementById('steps').innerHTML = STEPS.map(([n,t]) =>
+    `<button class="${S.step===n?'on':''}" onclick="go(${n})">${n} ${t}${stepBadge(n)}</button>`).join('')
+}
+function go(n) { S.step = n; render(); window.scrollTo(0,0) }
+function render() { renderSteps(); document.getElementById('view').innerHTML = [, v1, v2, v3, v4, v5, v6][S.step](); after() }
+function msg(k) { const m = S.msg[k]; return m ? `<div class="msg ${m.kind}">${m.text}</div>` : '' }
+function after() { if (S.step === 5 && S.selLevel == null) {} }
+
+// ═════════ 1 工作站 ═════════
+function v1() {
+  const rows = S.zones.map(z => `<tr><td>${z.type}</td><td>${z.code}</td><td>(${z.point.join(', ')}) cm</td>
+    <td>${objList().filter(o => S.zoneOf[o.name] === zoneLabel(z)).length || '<span class="muted">0</span>'}</td></tr>`).join('')
+  return `<div class="card"><h3 style="margin:0 0 4px">工作站（這個 SKU 共用）</h3>
+    <p class="muted">區域與作業員的位置都由 DSX 定義，這裡只同步、不編輯。區域類型固定五種：拿料區、組裝區、工具區、垃圾桶、治具區；同類型有多個時用 DSX 編號區分。DSX 改了擺放，再按一次同步。</p>
+    <div class="bar"><button class="btn pri" onclick="syncZones()">從 DSX 同步</button>
+      <span class="muted">${S.synced ? `上次同步：${S.syncedAt}（DSX 工作站 ${DSX_STATION.id}，版本 ${DSX_STATION.revision}）` : '還沒同步'}</span></div>
+    ${msg(1)}
+    ${S.person ? `<div class="bar"><b>作業員</b><span>${S.person.code}</span><span class="muted">身體中心 (${S.person.point.join(', ')}) cm，A0／A6 從這裡量起</span></div>` : ''}
+    <table><thead><tr><th>類型</th><th>DSX 編號</th><th>座標（中心）</th><th>已歸區的物件</th></tr></thead><tbody>${rows || '<tr><td colspan=4 class="muted">還沒同步</td></tr>'}</tbody></table>
+    <div class="bar" style="justify-content:flex-end"><button class="btn pri" onclick="go(2)" ${S.synced?'':'disabled'}>下一步：輸入 →</button></div></div>`
+}
+function syncZones() { S.zones = DSX_STATION.zones.map(z => ({ ...z })); S.person = { ...DSX_STATION.person }; S.synced = true; S.syncedAt = now()
+  S.msg[1] = { kind:'ok', text:`已同步：${S.zones.length} 個區域、作業員 ${S.person.code}` }; render() }
+
+// ═════════ 2 輸入 ═════════
+let mode2 = 'sentence', last2 = null
+function v2() {
+  const tab = m => `<button class="chip ${mode2===m?'on':''}" onclick="mode2='${m}';render()">${{manual:'手填',sentence:'一句',upload:'整份上傳'}[m]}</button>`
+  let body = ''
+  if (mode2 === 'manual') body = `<p class="muted">手填不送 AI。按下面按鈕從右側打開編輯抽屜，填好按「套用」就加進草稿。選的物件已經歸區時，距離當場算好。</p>
+    <button class="btn pri" onclick="openDrawer(null)">＋ 手填一列</button>`
+  if (mode2 === 'sentence') body = `<div class="bar"><input type="text" id="sent" style="flex:1" placeholder="例：右手從螺絲盒拿取螺絲放到治具上" value="右手從螺絲盒拿取螺絲放到治具上">
+    <button class="btn pri" onclick="parseSentence()">解析</button></div>`
+  if (mode2 === 'upload') body = `<p class="muted">示範：上傳一份 Excel，每列送 AI 解析。</p>
+    <button class="btn pri" onclick="fakeUpload(12)">上傳 sample（12 列）</button> <button class="btn" onclick="fakeUpload(500)">上傳大檔（500 列）</button>`
+  const sum = last2 ? `<div class="msg ok">這次輸入產生 ${last2.n} 列（${last2.incomplete} 列解析不完整），新物件 ${last2.newObj} 個要歸區。
+     <button class="btn" onclick="go(3)">前往物件歸區 →</button></div>` : ''
+  return `<div class="card"><h3 style="margin:0 0 4px">輸入</h3><div class="chips">${tab('manual')}${tab('sentence')}${tab('upload')}</div>${body}${sum}
+    <p class="muted">這裡不顯示整張表；看全部草稿請到第 4 步。目前共 ${S.rows.length} 列。</p></div>`
+}
+function objNames() { return new Set(S.rows.flatMap(r => places(r).map(([,v]) => v))) }
+function addBatch(list) {
+  const before = objNames(); const made = list.map(newRow); S.rows.push(...made); made.forEach(compute)
+  const after = objNames(); last2 = { n:made.length, incomplete:made.filter(r=>r.incomplete).length, newObj:[...after].filter(x=>!before.has(x) && !zoned(x)).length }
+}
+function parseSentence() {
+  const t = document.getElementById('sent').value.trim(); if (!t) return
+  const o = OBJS.find(x => t.includes(x)) || '零件', f = FROMS.find(x => t.includes(x)) || '', to = TOS.find(x => t.includes(x)) || ''
+  addBatch([{ source:'sentence', text:t, obj:o, from:f || '工具架', to: to || '工作台', inferredFrom:!f, inferredTo:!to, hand: t.startsWith('左')?'左手':t.startsWith('雙')?'雙手':'右手' }]); render()
+}
+function fakeUpload(n) { const base = S.nextId; const tmp = []
+  for (let i = 0; i < n; i++) { const k = base + i, o = OBJS[k % OBJS.length], hasTo = k%3!==1
+    tmp.push({ source:'upload', obj:o, from: k%4!==2 ? FROMS[k%FROMS.length] : '', to: hasTo ? TOS[k%TOS.length] : '', inferredTo: hasTo && k%4===0,
+      incomplete: k%37===0, seq: k%6===5?'CM':'GM', text:`Excel 第 ${i+1} 列：拿取${o}` }) }
+  addBatch(tmp); render() }
+
+// ═════════ 3 物件歸區 ═════════
+function objList() {
+  const m = new Map()
+  for (const r of S.rows) for (const [role, v] of places(r)) {
+    const o = m.get(v) || { name:v, roles:new Set(), rows:0, inferred:false }; o.roles.add(role); o.rows++
+    if ((role==='從哪裡' && r.inferredFrom) || (role==='到哪裡' && r.inferredTo)) o.inferred = true; m.set(v, o) }
+  return [...m.values()].sort((a,b) => (!!S.zoneOf[a.name]) - (!!S.zoneOf[b.name]) || a.name.localeCompare(b.name))
+}
+function v3() {
+  const all = objList(), f = S.filter3
+  const list = all.filter(o => f==='all' || (f==='unz' && !S.zoneOf[o.name]) || (f==='inf' && o.inferred))
+  const noObj = S.rows.filter(r => !places(r).length).length
+  const chip = (k,t) => `<button class="chip ${f===k?'on':''}" onclick="S.filter3='${k}';render()">${t}</button>`
+  if (!S.synced) return `<div class="card"><div class="msg warn">還沒設工作站區域。<button class="btn" onclick="go(1)">先到第 1 步 →</button></div></div>`
+  return `<div class="card"><h3 style="margin:0 0 4px">物件歸區</h3>
+    <p class="muted">DSX 不知道哪個零件放在哪個位置，所以要人歸區：勾選物件、選區域、按「歸區」。例：螺絲 → 拿料區 PICK-01、主板 → 組裝區 ASSY-01、電動起子 → 工具區。歸區按 SKU 記住，下次同一個物件自動帶入；歸區後系統自動重算距離。</p>
+    <div class="chips">${chip('all',`全部 (${all.length})`)}${chip('unz',`未歸區 (${all.filter(o=>!S.zoneOf[o.name]).length})`)}${chip('inf',`AI 推定 (${all.filter(o=>o.inferred).length})`)}</div>
+    <div class="bar" style="position:sticky;top:42px;background:#fff;z-index:3;padding:6px 0">
+      <label><input type="checkbox" ${list.length && list.every(o=>S.picked3.has(o.name))?'checked':''} onchange="pickAll3(this.checked,${JSON.stringify(list.map(o=>o.name)).replace(/"/g,'&quot;')})"> 全選目前列表</label>
+      <span>已選 ${S.picked3.size} 個 →</span>
+      <select id="z3"><option value="">選區域</option>${['拿料區','組裝區','工具區','治具區','垃圾桶'].map(t => `<optgroup label="${t}">${S.zones.filter(z=>z.type===t).map(z=>`<option>${zoneLabel(z)}</option>`).join('')}</optgroup>`).join('')}</select>
+      <button class="btn pri" onclick="assign3()" ${S.picked3.size?'':'disabled'}>歸區</button>
+      <button class="btn" onclick="assign3(true)" ${S.picked3.size?'':'disabled'}>取消歸區</button></div>
+    ${msg(3)}
+    <table><thead><tr><th style="width:30px"></th><th>物件</th><th>用在</th><th>列數</th><th>區域</th></tr></thead><tbody>
+    ${list.map(o => `<tr><td><input type="checkbox" ${S.picked3.has(o.name)?'checked':''} onchange="pick3('${o.name}',this.checked)"></td>
+      <td>${o.name} ${o.inferred?'<span class="iss hint">AI 推定</span>':''}</td><td class="muted">${[...o.roles].join('、')}</td><td>${o.rows}</td>
+      <td>${S.zoneOf[o.name] || '<span class="iss">未歸區</span>'}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">沒有物件</td></tr>'}</tbody></table>
+    ${noObj ? `<p class="muted">${noObj} 列沒有物件（例：目視確認），在第 4 步標「此動作無距離」。</p>` : ''}
+    <div class="bar" style="justify-content:flex-end"><button class="btn pri" onclick="go(4)">下一步：草稿與工時表 →</button></div></div>`
+}
+function pick3(n, on) { on ? S.picked3.add(n) : S.picked3.delete(n); render() }
+function pickAll3(on, names) { names.forEach(n => on ? S.picked3.add(n) : S.picked3.delete(n)); render() }
+function assign3(clear) {
+  const z = document.getElementById('z3').value; if (!clear && !z) { S.msg[3] = { kind:'warn', text:'先選區域' }; render(); return }
+  const n = S.picked3.size; S.picked3.forEach(o => clear ? delete S.zoneOf[o] : S.zoneOf[o] = z); S.picked3 = new Set()
+  const before = S.rows.filter(r => r.tmu != null).length; recomputeAll(); const afterN = S.rows.filter(r => r.tmu != null).length
+  S.msg[3] = { kind:'ok', text:`已${clear?'取消':'設定'} ${n} 個物件的區域；系統已自動重算，算出距離的列 ${before} → ${afterN}` }; render() }
+
+// ═════════ 4 草稿與工時表 ═════════
+const F4 = [['all','全部'],['todo','待處理'],['draft','未確認'],['inf','AI 推定'],['human','人改過'],['stale','計算過期']]
+function f4(r) { const f = S.filter4
+  return f==='all' || (f==='todo' && r.status==='draft' && blocking(r)) || (f==='draft' && r.status==='draft') ||
+    (f==='inf' && (r.inferredFrom||r.inferredTo)) || (f==='human' && r.human) || (f==='stale' && r.stages.compute?.outcome==='stale') }
+function dots(r) { const cls = s => !s ? 'd-none' : ({done:'d-done',skip:'d-skip',stale:'d-stale',fail:'d-fail'}[s.outcome])
+  return ['parse','link','compute','human','confirm'].map(k => `<span class="dot ${cls(r.stages[k])}" title="${{parse:'解析',link:'連詞彙',compute:'計算',human:'人工修改',confirm:'確認'}[k]}：${r.stages[k] ? r.stages[k].outcome+' · '+r.stages[k].at+' · '+r.stages[k].by : '—'}"></span>`).join('') }
+const mi = r => `${r.hand} ${r.from?'從'+r.from+' ':''}${r.g}「${r.obj||'目標物'}${r.comp?'的'+r.comp:''}」${r.seq==='CM'?' 以'+r.m+'實施移動':' 以「'+r.p+'」放置'}${r.to?' 至'+r.to:''}`
+function v4() {
+  const list = S.rows.filter(f4), cnt = k => S.rows.filter(r => { const s=S.filter4; S.filter4=k; const v=f4(r); S.filter4=s; return v }).length
+  const unz = objList().filter(o => !S.zoneOf[o.name]).length
+  const shown = list.slice(0, 600)
+  return `<div class="card"><h3 style="margin:0 0 4px">草稿與工時表</h3>
+    <p class="muted">未確認的草稿與已寫入的列在同一張表。點「編輯」從右側打開抽屜，列表不動。最後按一次「確認」寫入工時表。</p>
+    ${unz ? `<div class="msg warn">有 ${unz} 個物件未歸區。<button class="btn" onclick="go(3)">去歸區</button></div>` : ''}
+    <div class="chips">${F4.map(([k,t]) => `<button class="chip ${S.filter4===k?'on':''}" onclick="S.filter4='${k}';render()">${t} (${cnt(k)})</button>`).join('')}</div>
+    <div class="bar" style="position:sticky;top:42px;background:#fff;z-index:3;padding:6px 0">
+      <span>已選 ${S.picked4.size} 列 →</span>
+      <button class="btn" onclick="batch4('na')" ${S.picked4.size?'':'disabled'}>標「此動作無距離」</button>
+      <button class="btn" onclick="batch4('del')" ${S.picked4.size?'':'disabled'}>刪除</button>
+      <button class="btn" onclick="openDrawer(null)">＋ 新增一列</button>
+      <span style="flex:1"></span>
+      <button class="btn pri" onclick="confirmAll()" ${S.rows.some(r=>r.status==='draft')?'':'disabled'}>確認全部未確認的列（${S.rows.filter(r=>r.status==='draft').length}）</button></div>
+    ${msg(4)}
+    <table><thead><tr><th style="width:28px"><input type="checkbox" title="全選目前列表" ${list.length && list.every(r=>S.picked4.has(r.id))?'checked':''} onchange="pickAll4(this.checked)"></th><th style="width:40px">#</th><th style="width:60px">狀態</th>
+      <th style="width:90px">處理紀錄</th><th>動作（MI 語句）</th><th style="width:60px">TMU</th><th style="width:240px">問題</th><th style="width:60px"></th></tr></thead><tbody>
+    ${shown.map(r => { const c = checks(r); return `<tr><td><input type="checkbox" ${S.picked4.has(r.id)?'checked':''} onchange="pick4(${r.id},this.checked)"></td>
+      <td>${r.id}</td><td>${r.status==='draft'?'<span class="tag">未確認</span>':'<span class="muted">已寫入</span>'}</td><td>${dots(r)}</td>
+      <td>${mi(r)}</td><td>${r.tmu ?? '<span class="muted" title="距離還沒算出">—</span>'}</td>
+      <td>${c.map(x=>`<div class="iss ${x.sev==='hint'?'hint':''}">${x.text}</div>`).join('')}${r.noDistance?'<div class="muted">此動作無距離</div>':''}</td>
+      <td><button class="btn" onclick="openDrawer(${r.id})">編輯</button></td></tr>` }).join('') || '<tr><td colspan=8 class="muted">沒有列。先到第 2 步輸入，或按上方「載入 500 列示範資料」。</td></tr>'}
+    </tbody></table>${list.length>600?`<p class="muted">（原型只畫前 600 列）</p>`:''}</div>`
+}
+function pick4(id, on) { on ? S.picked4.add(id) : S.picked4.delete(id); render() }
+function pickAll4(on) { S.rows.filter(f4).forEach(r => on ? S.picked4.add(r.id) : S.picked4.delete(r.id)); render() }
+function batch4(kind) {
+  const ids = [...S.picked4]
+  if (kind === 'del') { S.rows = S.rows.filter(r => !S.picked4.has(r.id)); S.msg[4] = { kind:'ok', text:`已刪除 ${ids.length} 列（處理紀錄保留一筆「刪除」）` } }
+  else { S.rows.filter(r => S.picked4.has(r.id)).forEach(r => { r.noDistance = true; r.human = true; stage(r,'human','done','標此動作無距離'); compute(r) })
+         S.msg[4] = { kind:'ok', text:`已把 ${ids.length} 列標為「此動作無距離」` } }
+  S.picked4 = new Set(); render() }
+function confirmAll() {
+  const drafts = S.rows.filter(r => r.status === 'draft'), bad = drafts.filter(blocking)
+  if (bad.length) { S.filter4 = 'todo'; S.msg[4] = { kind:'err', text:`有 ${bad.length} 列還有問題，沒有確認任何一列。已篩出這些列，點「編輯」處理後再按一次確認。` }; render(); return }
+  drafts.forEach(r => { r.status = 'committed'; stage(r, 'confirm', 'done', '寫入工時表') })
+  S.filter4 = 'all'; S.msg[4] = { kind:'ok', text:`已確認並寫入 ${drafts.length} 列。下一步：工序關係。` }; render() }
+
+// ═════════ 抽屜 ═════════
+let dRow = null, dTab = 'c', dDraft = null, dList = []
+function openDrawer(id) {
+  dList = S.step === 5 ? S.rows.filter(r => r.status==='committed').map(r=>r.id) : S.rows.filter(f4).map(r => r.id)
+  dRow = id; dTab = 'c'
+  const r = id == null ? { id:null, hand:'右手', seq:'GM', obj:'', from:'', to:'', comp:'', g:G[0], p:P[0], m:M[0], freq:1, text:'', events:[] } : S.rows.find(x => x.id === id)
+  dDraft = JSON.parse(JSON.stringify({ ...r, stages:undefined, events:undefined })); dDraft.events = r.events || []
+  drawDrawer(); document.getElementById('drawer').classList.add('open'); document.getElementById('mask').classList.add('open') }
+function closeDrawer() { document.getElementById('drawer').classList.remove('open'); document.getElementById('mask').classList.remove('open') }
+function moveDrawer(d) { const i = dList.indexOf(dRow); const n = dList[i + d]; if (n != null) openDrawer(n) }
+function drawerTab(t) { dTab = t; drawDrawer() }
+function dset(k, v) { dDraft[k] = v; drawDrawer(true) }
+function slot(lbl, cls, inner) { return `<div class="slot ${cls}"><label>${lbl}</label>${inner}</div>` }
+function sel(k, opts) { return `<select onchange="dset('${k}',this.value)">${opts.map(o=>`<option ${dDraft[k]===o?'selected':''}>${o}</option>`).join('')}</select>` }
+function txt(k, list) { return `<input type="text" value="${dDraft[k]||''}" list="dl-${k}" onchange="dset('${k}',this.value)"><datalist id="dl-${k}">${list.map(x=>`<option value="${x}">`).join('')}</datalist>` }
+function drawDrawer(keepScroll) {
+  const r = dDraft, i = dList.indexOf(dRow)
+  document.getElementById('dTitle').textContent = dRow == null ? '新增一列' : `第 ${dRow} 列`
+  document.getElementById('dPrev').disabled = dRow == null || i <= 0; document.getElementById('dNext').disabled = dRow == null || i >= dList.length - 1
+  document.getElementById('tbC').className = dTab==='c'?'on':''; document.getElementById('tbH').className = dTab==='h'?'on':''
+  const body = document.getElementById('dBody'), st = body.scrollTop
+  if (dTab === 'h') { body.innerHTML = `<table><thead><tr><th>時間</th><th>階段</th><th>結果</th><th>誰</th><th>說明</th></tr></thead><tbody>
+    ${(r.events||[]).slice().reverse().map(e=>`<tr><td class="muted">${e.at}</td><td>${e.stage}</td><td>${e.outcome}</td><td>${e.by}</td><td>${e.note||''}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">還沒有紀錄</td></tr>'}</tbody></table>`; return }
+  const z = v => !v ? '' : (S.zoneOf[v] ? `<span class="muted">· ${S.zoneOf[v]}</span>` : '<span class="iss">· 未歸區</span>')
+  const all = [r.obj, r.from, r.to].filter(Boolean), ok = all.length && all.every(zoned) && r.to && r.obj
+  const tmu = r.noDistance || r.manualA != null || ok ? baseTmu({ ...r, id:dRow||1 }) + (r.noDistance ? 0 : r.manualA != null ? +r.manualA : 6 + ((dRow||1) % 4) * 4) : null
+  const mid = r.seq === 'GM'
+    ? slot('A2 移動','s','<input type="text" value="自動" disabled>') + slot('B2','s','<input type="text" value="依高度" disabled>') + slot('P 放置','p', sel('p', P))
+    : slot('M 控制移動','p', sel('m', M)) + slot('X','s','<input type="text" value="—" disabled>') + slot('I','s','<input type="text" value="—" disabled>')
+  body.innerHTML = `<div class="mi"><b>MI 語句（預覽）</b><div>${mi(r)}</div></div>
+    <p style="margin:10px 0 2px" class="muted">動作語句（原文）</p><textarea style="width:100%" rows="2" onchange="dset('text',this.value)">${r.text||''}</textarea>
+    <div class="bar"><span class="muted">同動於（SIMO）</span><select><option>（無）</option>${S.rows.slice(0,20).map(x=>`<option>第 ${x.id} 列 · ${x.obj}</option>`).join('')}</select></div>
+    <div class="bar"><span class="muted">動作類型</span>${sel('seq',['GM','CM'])}<span class="muted">使用手</span>${sel('hand',['右手','左手','雙手'])}
+      <span class="muted">頻率</span><input type="number" min="1" style="width:60px" value="${r.freq}" onchange="dset('freq',+this.value)"></div>
+    <div class="flow">
+      ${slot('從哪裡 '+z(r.from),'', txt('from', FROMS))}
+      ${slot('A1 伸手','s','<input type="text" value="自動" disabled>')}${slot('B1','s','<input type="text" value="依高度" disabled>')}
+      ${slot('G 取得','g', sel('g', G))}${slot('目標物 '+z(r.obj),'', txt('obj', OBJS))}${slot('元件','', txt('comp', ['螺絲頭','卡扣','DIMM 槽']))}
+      ${mid}${slot('到哪裡 '+z(r.to),'', txt('to', TOS))}${slot('A3 返回','s','<input type="text" value="自動" disabled>')}
+    </div>
+    <div class="bar"><label><input type="checkbox" ${r.noDistance?'checked':''} onchange="dset('noDistance',this.checked)"> 此動作無距離</label>
+      <span class="muted">或手填 A 距離</span><input type="number" style="width:70px" value="${r.manualA??''}" placeholder="cm" onchange="dset('manualA',this.value===''?null:+this.value)"></div>
+    <div class="sum">基礎 TMU <b>${tmu ?? '—'}</b>　有效 TMU <b style="color:#dc2626">${tmu!=null ? tmu*r.freq : '—'}</b>　CT(秒) ${tmu!=null ? (tmu*r.freq*0.036).toFixed(3) : '—'}
+      ${tmu==null?'<div class="iss">距離待歸區：位置還沒歸區或沒有「到哪裡」</div>':''}</div>`
+  if (keepScroll) body.scrollTop = st
+}
+function applyDrawer() {
+  const d = dDraft
+  if (dRow == null) { const r = newRow({ ...d, source:'manual', text:d.text || mi(d) }); S.rows.push(r); compute(r); last2 = { n:1, incomplete:0, newObj:[d.obj,d.from,d.to].filter(v=>v && !zoned(v)).length }
+    S.msg[4] = { kind:'ok', text:`已新增第 ${r.id} 列` } }
+  else { const r = S.rows.find(x => x.id === dRow)
+    const ch = ['obj','from','to','comp','g','p','m','hand','seq','freq','noDistance','manualA','text'].filter(k => String(r[k]) !== String(d[k]))
+    ch.forEach(k => r[k] = d[k]); if (ch.length) { r.human = true; if (ch.includes('from')) r.inferredFrom = false; if (ch.includes('to')) r.inferredTo = false
+      stage(r, 'human', 'done', '改了：' + ch.join('、')); if (r.status==='committed') { r.stages.compute = null } compute(r) }
+    S.msg[S.step] = { kind:'ok', text:`第 ${r.id} 列已更新${ch.length?'（'+ch.join('、')+'）':''}` } }
+  closeDrawer(); render() }
+
+// ═════════ 5 工序關係 ═════════
+function v5() {
+  const rows = S.rows.filter(r => r.status === 'committed')
+  if (!rows.length) return `<div class="card"><div class="msg warn">工時表還沒有已確認的列。<button class="btn" onclick="go(4)">到第 4 步確認 →</button></div></div>`
+  const sel = rows.find(r => r.id === S.selLevel)
+  return `<div class="split"><div class="card"><h3 style="margin:0 0 4px">工序關係</h3>
+    <p class="muted">點一列，右側面板直接顯示它的屬性；捲到第 400 列也不用回到上方。</p>${msg(5)}
+    <table><thead><tr><th>#</th><th>動作</th><th>歸屬</th><th>Level</th><th>離線</th><th>段落</th></tr></thead><tbody>
+    ${rows.map(r=>`<tr class="click ${r.id===S.selLevel?'sel':''}" onclick="S.selLevel=${r.id};render()"><td>${r.id}</td><td>${mi(r)}</td><td>${r.level.asc}</td><td>${r.level.level}</td><td>${r.level.offline?'是':''}</td><td>${r.level.segment}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="card sticky">${sel ? `<h3 style="margin:0 0 6px">第 ${sel.id} 列的屬性</h3><div class="muted" style="margin-bottom:8px">${mi(sel)}</div>
+      <div class="bar"><span style="width:60px">歸屬</span><select onchange="lv('asc',this.value)">${['main','sub','cub','nb'].map(x=>`<option ${sel.level.asc===x?'selected':''}>${x}</option>`).join('')}</select></div>
+      <div class="bar"><span style="width:60px">Level</span><input type="text" value="${sel.level.level}" onchange="lv('level',this.value)"></div>
+      <div class="bar"><span style="width:60px">段落</span><input type="text" value="${sel.level.segment}" onchange="lv('segment',this.value)"></div>
+      <div class="bar"><label><input type="checkbox" ${sel.level.offline?'checked':''} onchange="lv('offline',this.checked)"> 離線作業</label></div>
+      <div class="bar"><button class="btn" onclick="openDrawer(${sel.id})">編輯這一列的動作…</button></div>`
+      : '<p class="muted">點左邊一列，這裡顯示它的屬性。</p>'}
+      <hr style="border:0;border-top:1px solid var(--b)"><button class="btn pri" onclick="saveLevel()">儲存工序關係</button></div></div>`
+}
+function lv(k, v) { const r = S.rows.find(x => x.id === S.selLevel); r.level[k] = v; render() }
+function saveLevel() { S.rows.filter(r => r.status==='committed').forEach(r => stage(r, 'level', 'done', '工序關係已存')); S.msg[5] = { kind:'ok', text:'工序關係已儲存' }; render() }
+
+// ═════════ 6 審核發布 ═════════
+function v6() {
+  const drafts = S.rows.filter(r => r.status==='draft').length, com = S.rows.filter(r => r.status==='committed')
+  const level = com.length && com.every(r => r.stages.level), items = [
+    [com.length > 0, `工時表有 ${com.length} 列`, 4], [!drafts, drafts ? `還有 ${drafts} 列未確認` : '沒有未確認的列', 4],
+    [!com.some(blocking), '每一列都有距離或已標「此動作無距離」', 4], [!!level, level ? '工序關係已儲存' : '工序關係還沒存', 5]]
+  const ok = items.every(x => x[0])
+  return `<div class="card"><h3 style="margin:0 0 6px">核准前檢查</h3>${items.map(([g,t,s]) => `<div class="bar"><span style="color:${g?'#059669':'#d97706'}">${g?'✓':'!'}</span>${t}${g?'':` <button class="btn" onclick="go(${s})">前往第 ${s} 步</button>`}</div>`).join('')}</div>
+    <div class="card"><h3 style="margin:0 0 6px">核准</h3>${S.approved ? `<div class="msg ok">已核准（${now()}）。候選物件已升格成主數據；每列的處理紀錄多一筆「核准」。</div>`
+      : `<button class="btn pri" ${ok?'':'disabled'} onclick="approve()">核准</button>`}</div>
+    <div class="card"><h3 style="margin:0 0 6px">匯出</h3><button class="btn">WI 預覽</button> <button class="btn">下載 Excel</button> <button class="btn">下載 LB CSV</button></div>`
+}
+function approve() { S.approved = true; S.rows.forEach(r => stage(r, 'approve', 'done', '工時表核准')); render() }
+
+render()
+</script>
+<div class="wrap"><div class="note">原型說明：A、B、TMU 是假算法，只示範「位置都歸區才顯示 TMU」。實際計算仍由後端引擎負責。
+建議試法：載入 500 列 → 第 1 步「從 DSX 同步」→ 第 3 步篩「未歸區」、全選、歸區 → 第 4 步篩「待處理」，點「編輯」看抽屜、用上一列／下一列切換 → 確認 → 第 5 步點第 400 列看右側面板。</div></div>
+</body>
+</html>

@@ -98,6 +98,7 @@ MOST→LB 匯出的語意以 [MOST_LB_DATA_CONTRACT_SPEC.md](lb-integration/MOST
 | [Level System 作業版實作書](lb-integration/LEVEL_SYSTEM_JOB_UX_IMPLEMENTATION_SPEC.md) | ADR-035 D10 修訂：使用者語言的作業／排／四個是非題 UI；`wi_group`；dry-run 預覽端點；確定性提示（無 LLM）；反投影形式定義；zh-TW／en i18n 全目錄 | ✅ 已落地（feature/lb-projection，`08f59e7`..`49d02c1`；B1–F9 全綠，DoD-1 22 欄逐欄相等） |
 | [Agent Brief：作業版](lb-integration/AGENT_BRIEF_LEVEL_JOBS_UX.md) | 執行作業版實作書的 agent prompt | 📝 |
 | [作業版原型](lb-integration/prototypes/level-jobs/README.md) | 可跑的 HTML 設計原型（engine.js 為投影 JS 鏡像，僅供理解，不得移植） | 📌 設計參考 |
+| [ADR-041 試用原型](prototypes/adr-041-flow.html) | 可點選的 HTML 原型（假資料，只示範六步流程與版面；A、B、TMU 是假算法，不得移植） | 📌 設計參考 |
 | [黃金 fixture](lb-integration/fixtures/README.md) | server node 24 motions → 34 tasks；LB 端實跑通過 | ✅ |
 | [MOST↔LB 整合契約（討論紀錄）](lb-integration/MOST_LB_CONTRACT.md) | D1–D18 逐題裁決史；已由 Spec 正式化 | 📌 討論紀錄 |
 | [LB Task CSV 輸入契約（LB 端提供）](lb-integration/TASK_CSV_INPUT_CONTRACT.md) | LB 讀什麼（以 LB 程式碼為準） | 📌 對接參考 |
@@ -109,7 +110,7 @@ MOST→LB 匯出的語意以 [MOST_LB_DATA_CONTRACT_SPEC.md](lb-integration/MOST
 
 完整狀態與主題索引見 [decisions/README.md](decisions/README.md)。
 
-- **Accepted：** ADR-011～015、ADR-018～027、ADR-029、ADR-037（WI AI Parser 改接外部 ai_service，2026-11-14）、ADR-038（統一 WI 工作區與距離兩段式，2026-11-23）、ADR-039（以一份工時表為主軸的畫面流程，2026-12-08）、ADR-040（先歸區再審核的解析流程、候選物件與雙語資料，2026-12-10）。
+- **Accepted：** ADR-011～015、ADR-018～027、ADR-029、ADR-037（WI AI Parser 改接外部 ai_service，2026-11-14）、ADR-038（統一 WI 工作區與距離兩段式，2026-11-23）、ADR-039（以一份工時表為主軸的畫面流程，2026-12-08）、ADR-040（先歸區再審核的解析流程、候選物件與雙語資料，2026-12-10）、ADR-041（六步流程、右側抽屜與每列的處理紀錄，2026-12-12）。
 - **Proposed：** ADR-016、ADR-017、ADR-028、ADR-030、ADR-031（ADR-031＝空間佈局與距離取得：座標→引擎距離輸入的建議層，待 User 核可；臂展閾值與產線實體粒度尚未定值）。
 - **ADR-032**＝雙語（中／英）UI 外殼與資料標籤層，**2026-08-18 accepted**（其 D4 修訂 ADR-023 規則 1 矩陣，須回寫 ADR-023；本表〈Roadmap〉的「全面中英雙語」草案隨之被取代）。實作分三階段（Phase A 前端框架＋locale／Phase B 標籤機器翻譯＋審核追蹤／Phase C 引擎敘事英文樣板），依序進行中。
 - ADR-026/027 已於 2026-08-10 accepted；實作仍依 roadmap 分批（L4 jobs 先於 worksheet revision／outbox）。
