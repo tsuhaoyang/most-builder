@@ -5,6 +5,7 @@
 🟢 **accepted**（2026-12-08，Howard 核可；§6 四點全部同意）。
 
 - **追記（2026-12-10，ADR-040，Howard 核可）**：步驟 1 改為五個子步驟（輸入、解析、物件歸區、計算、審核）；步驟 2 移除區域設定（區域與 DSX 同步移到步驟 1 子步驟 3）；手填改回交錯句型列。由 [ADR-040](ADR-040-zone-first-parse-candidate-objects-bilingual.md) 修訂。
+- **追記（2026-12-12，ADR-041，Howard 核可）**：四步分頁改為六步（工作站、輸入、物件歸區、草稿與工時表、工序關係、審核發布）；原步驟 2「動作與距離」拿掉；編輯一律用右側抽屜。由 [ADR-041](ADR-041-six-step-flow-and-row-lifecycle.md) 取代步驟結構。
 - **關聯**：
   [ADR-021](ADR-021-ia-restructure-v3-parity.md)（IA：側欄、分析案件情境；**本 ADR 取代其側欄與案件情境的畫面部分**）、
   [ADR-038](ADR-038-unified-wi-workspace-and-two-stage-distance.md)（工作區、編輯區、距離；**本 ADR 只重排其畫面，不改其規則**）。

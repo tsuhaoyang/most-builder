@@ -4,6 +4,7 @@
 
 🟢 **accepted**（2026-12-10，Howard 核可；§5 兩點確認：預設值身體中心 95 cm、彎腰 50 cm、伸高 150 cm；交付順序 V1–V6）。
 
+- **追記（2026-12-12，ADR-041，Howard 核可）**：D1 的處理順序與計算規則不變；子步驟畫面由 [ADR-041](ADR-041-six-step-flow-and-row-lifecycle.md) 的六步取代（計算改為系統自動，不需人按）；區域改由 DSX 同步、類型固定五種（拿料區、組裝區、工具區、垃圾桶、治具區），使用者不再建區域或綁 DSX 物件。
 - **關聯**：[ADR-038](ADR-038-unified-wi-workspace-and-two-stage-distance.md)（編輯區、距離；**本 ADR 修訂 D5 的時機與 D7 的量測基準**）、
   [ADR-039](ADR-039-worksheet-centered-flow.md)（工時表頁步驟；**本 ADR 修訂步驟 1、2 的內容**）、
   [ADR-037](ADR-037-ai-service-integration.md)（外部 AI；估計值不進 TMU 的原則不變）、
