@@ -32,8 +32,9 @@ import math
 import random
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 
@@ -52,6 +53,8 @@ from ddm_v2.ai_integration.errors import (
 )
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 CONTRACT_VERSION = "ai-structured-completion-v1"
 ENDPOINT_PATH = "/v1/llm/structured-completion"
@@ -276,15 +279,19 @@ class AiServiceClient:
             "X-Request-Id": request_id,
             "Content-Type": "application/json",
             "Accept": "application/json",
+            # 不收壓縮本文：大小上限量的是解壓後的 chunk，壓縮炸彈會先膨脹再被擋
+            "Accept-Encoding": "identity",
         }
 
-    async def _post_once(
-        self, body: dict[str, Any], request_id: str, budget_s: float
-    ) -> tuple[dict[str, Any], CompletionProvenance]:
+    async def _send(
+        self, method: str, path: str, body: dict[str, Any] | None, request_id: str, budget_s: float, *,
+        max_bytes: int = MAX_RESPONSE_BYTES,
+    ) -> tuple[int, bytes, httpx.Headers]:
+        """送一個請求並讀回本文（串流、超過 `max_bytes` 即中止）。回傳 (HTTP 狀態, 本文, header)；
+        連線層的失敗轉成 `AiServiceError`。不判斷 HTTP 狀態（呼叫端依用途判斷：202 與 200 都是正常）。"""
         cfg = self._config
         assert cfg.base_url is not None
-        url = cfg.base_url.rstrip("/") + ENDPOINT_PATH
-        body = {**body, "deadline_ms": max(0, int(budget_s * 1000))}
+        url = cfg.base_url.rstrip("/") + path
         try:
             # 單一總時限涵蓋 DNS 檢查與 HTTP（避免兩段各拿一整份預算）
             async with asyncio.timeout(budget_s):
@@ -302,12 +309,12 @@ class AiServiceClient:
                     trust_env=False,
                     follow_redirects=False,
                 ) as client:
-                    async with client.stream("POST", url, json=body, headers=self._headers(request_id)) as resp:
+                    async with client.stream(method, url, json=body, headers=self._headers(request_id)) as resp:
                         chunks: list[bytes] = []
                         size = 0
                         async for chunk in resp.aiter_bytes():
                             size += len(chunk)
-                            if size > MAX_RESPONSE_BYTES:
+                            if size > max_bytes:
                                 raise AiServiceError(AiServiceErrorKind.RESPONSE_TOO_LARGE, http_status=resp.status_code)
                             chunks.append(chunk)
                         raw = b"".join(chunks)
@@ -327,9 +334,16 @@ class AiServiceClient:
             raise AiServiceError(AiServiceErrorKind.CONTRACT_MISMATCH, upstream_code="UNDECODABLE_RESPONSE") from exc
         if 300 <= status < 400:
             raise AiServiceError(AiServiceErrorKind.UNREACHABLE, upstream_code="redirect_refused", http_status=status)
+        return status, raw, headers
+
+    async def _post_once(
+        self, body: dict[str, Any], request_id: str, budget_s: float
+    ) -> tuple[dict[str, Any], CompletionProvenance]:
+        body = {**body, "deadline_ms": max(0, int(budget_s * 1000))}
+        status, raw, headers = await self._send("POST", ENDPOINT_PATH, body, request_id, budget_s)
         if status != 200:
             raise _error_from_response(status, raw, headers)
-        return _parse_success(raw, expected_bundle=cfg.bundle_code)
+        return _parse_success(raw, expected_bundle=self._config.bundle_code)
 
     async def structured_completion(
         self,
@@ -368,9 +382,21 @@ class AiServiceClient:
             raise
 
     async def _call_with_retries(self, body: dict[str, Any], request_id: str) -> CompletionResult:
+        async def attempt(remaining: float) -> tuple[dict[str, Any], CompletionProvenance]:
+            return await self._post_once(body, request_id, remaining)
+
+        (content, prov), attempts, latency_ms = await self._retrying(attempt, request_id, self._config.timeout_s)
+        return CompletionResult(
+            content=content, provenance=prov, request_id=request_id, latency_ms=latency_ms, attempts=attempts)
+
+    async def _retrying(
+        self, attempt_fn: Callable[[float], Awaitable[_T]], request_id: str, timeout_s: float,
+    ) -> tuple[_T, int, float]:
+        """在總預算 `timeout_s` 內執行 `attempt_fn(剩餘秒數)`，可重試的錯誤（429／5xx）退避後重送；
+        成敗都記進熔斷器。回傳 (結果, 嘗試次數, 耗時 ms)。"""
         cfg = self._config
         t0 = time.perf_counter()
-        deadline = t0 + cfg.timeout_s
+        deadline = t0 + timeout_s
         attempt = 0
         while True:
             attempt += 1
@@ -378,7 +404,7 @@ class AiServiceClient:
             try:
                 if remaining <= 0:
                     raise AiServiceError(AiServiceErrorKind.TIMEOUT, upstream_code="BUDGET_EXHAUSTED")
-                content, prov = await self._post_once(body, request_id, remaining)
+                value = await attempt_fn(remaining)
             except AiServiceError as err:
                 retry = err.kind in RETRYABLE_KINDS and attempt <= cfg.max_retries
                 delay = 0.0
@@ -398,10 +424,4 @@ class AiServiceClient:
                 await self._sleep(delay)
                 continue
             self._breaker.record_success()
-            return CompletionResult(
-                content=content,
-                provenance=prov,
-                request_id=request_id,
-                latency_ms=round((time.perf_counter() - t0) * 1000, 2),
-                attempts=attempt,
-            )
+            return value, attempt, round((time.perf_counter() - t0) * 1000, 2)

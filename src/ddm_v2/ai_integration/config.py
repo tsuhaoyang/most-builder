@@ -15,7 +15,7 @@
 | `DDM_AI_SERVICE_ALLOWED_HOSTS` | （無） | 逗號分隔；base URL 的 host 必須在其中 |
 | `DDM_AI_SERVICE_ALLOW_PLAINTEXT` | false | 允許 `http://`；即使開啟，也只接受解析到私網位址的 host |
 | `DDM_AI_SERVICE_KEY` | （無） | 服務金鑰（`X-AI-Service-Key`）；可用 `DDM_AI_SERVICE_KEY_FILE` 指向檔案 |
-| `DDM_AI_SERVICE_BUNDLE_CODE` | `most-wi-motion-parse-poc003` | bundle 不可變，換 prompt＝換 code；必須是 `schema.SCHEMAS` 有複本的 bundle（poc003–poc006；ai_service 2026-12-11 起只載 poc006 的模型） |
+| `DDM_AI_SERVICE_BUNDLE_CODE` | `most-wi-motion-parse-poc003` | bundle 不可變，換 prompt＝換 code；必須是 `schema.SCHEMAS` 有複本、用途是解析的 bundle（poc003–poc006；ai_service 2026-12-11 起只載 poc006 的模型）。翻譯 bundle（`most-text-translate-poc001`）用途不同，設在這裡會被擋 |
 | `DDM_AI_SERVICE_SERVICE_USER` | `most-service` | 服務身分（ADR-037 D7：不送員工編號） |
 | `DDM_AI_SERVICE_PLANT_CODE` | `MOST` | 服務身分所屬廠 |
 | `DDM_AI_SERVICE_TIMEOUT_S` | 15 | 單次請求總時限（含重試前的單次呼叫） |
@@ -46,7 +46,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ddm_v2.ai_integration.errors import AiServiceError, AiServiceErrorKind
-from ddm_v2.ai_integration.schema import SCHEMAS, schema_sha256
+from ddm_v2.ai_integration.schema import SCHEMAS, WI_MOTION_PARSE, schema_sha256
 
 DEFAULT_BUNDLE_CODE = "most-wi-motion-parse-poc003"
 DEFAULT_SERVICE_USER = "most-service"
@@ -255,8 +255,12 @@ def validate_target(
     return addresses
 
 
-def validate_config(config: AiServiceConfig, *, resolver: Resolver = default_resolver) -> None:
-    """開關開啟時必須通過的檢查；不通過丟 `AiServiceError`，呼叫端據此停用整合並記錄。"""
+def validate_config(
+    config: AiServiceConfig, *, resolver: Resolver = default_resolver, kind: str = WI_MOTION_PARSE,
+) -> None:
+    """開關開啟時必須通過的檢查；不通過丟 `AiServiceError`，呼叫端據此停用整合並記錄。
+
+    `kind`：這份設定的 bundle 要做什麼（解析或翻譯）；bundle 的用途對不上就是設定錯誤。"""
     if not config.enabled:
         raise AiServiceError(AiServiceErrorKind.DISABLED)
     if not config.base_url or config.key is None:
@@ -271,6 +275,8 @@ def validate_config(config: AiServiceConfig, *, resolver: Resolver = default_res
     if config.bundle_code not in SCHEMAS:
         # 約束解碼要送對應 bundle 的 schema；沒有複本就不啟用（不拿別的 bundle 的 schema 去猜）
         raise AiServiceError(AiServiceErrorKind.MISCONFIGURED, upstream_code="bundle_schema_missing")
+    if SCHEMAS[config.bundle_code].kind != kind:
+        raise AiServiceError(AiServiceErrorKind.MISCONFIGURED, upstream_code="bundle_kind_mismatch")
     if schema_sha256(config.bundle_code) != SCHEMAS[config.bundle_code].sha256:
         # 換 bundle 只改環境變數：複本檔有問題要在啟用時就擋，不等到第一次解析才爆
         raise AiServiceError(AiServiceErrorKind.MISCONFIGURED, upstream_code="bundle_schema_hash_mismatch")

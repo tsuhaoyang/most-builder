@@ -25,12 +25,17 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+WI_MOTION_PARSE = "wi-motion-parse"
+TEXT_TRANSLATE = "text-translate"
+
 
 @dataclass(frozen=True)
 class VendoredSchema:
     path: Path
     sha256: str
     source_commit: str
+    # bundle 的用途：`validate_config` 依此擋「把翻譯 bundle 設成解析 bundle」這類設定錯誤
+    kind: str = WI_MOTION_PARSE
 
 
 _DIR = Path(__file__).parent / "schemas"
@@ -64,6 +69,14 @@ SCHEMAS: dict[str, VendoredSchema] = {
         _DIR / "wi-motion-parse-v2.constrained.schema.json",
         "738bfc9e827906455dd5651bb864bc1f67ae1c9d16aad62e4556c3ae0f9506fc",
         "658d5d4",
+    ),
+    # V5（ADR-040 D4）：中↔英短文字翻譯。ai_service main 064e88c（檔案最後修改於 15293b7），2026-12-12 複製。
+    # 輸出只有 {"translation": string}（1–8000 字元）。只供流程驗證（qwen2.5:7b），譯文標「機器翻譯、待覆核」。
+    "most-text-translate-poc001": VendoredSchema(
+        _DIR / "text-translate.constrained.schema.json",
+        "a5efa6f1dab1e964f0e5003fd9df6cfd59ed8e1f9c007ad7597d2b0a5654e3ed",
+        "064e88c",
+        TEXT_TRANSLATE,
     ),
 }
 
@@ -103,3 +116,12 @@ def _load(bundle_code: str) -> str:
 def wi_motion_parse_schema(bundle_code: str = DEFAULT_SCHEMA_BUNDLE) -> dict[str, Any]:
     """每次回傳新的 dict（呼叫端可修改，不影響快取）。"""
     return json.loads(_load(bundle_code))
+
+
+def bundle_schema(bundle_code: str) -> dict[str, Any]:
+    """任一 bundle 的 schema 複本（同 `wi_motion_parse_schema`，名稱不限於解析）。"""
+    return json.loads(_load(bundle_code))
+
+
+def bundle_kind(bundle_code: str) -> str:
+    return _entry(bundle_code).kind
