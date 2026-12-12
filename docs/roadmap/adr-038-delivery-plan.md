@@ -64,6 +64,8 @@
 - 第 5 項：以假 port 與假 ai_service 測。
 
 ### W7a：區域、DSX 座標快照、物件歸區（後端；2026-11-24，W7a，依審查建議，Howard 授權）
+> 2026-12-12，W7a 的區域建立、物件綁定、`POST /zone-categories`、`GET /dsx/objects`、`ZONE_IN_USE` 已由 ADR-041 §3.5／§6 取代（區域改由 DSX 同步，類別固定五種），依審查建議，Howard 授權。以下保留原文。
+
 1. migration `v2_0054`（加法）：`zone_categories`（6 個內建，admin 可新增）、`sku_zones`、`sku_placement_snapshots`（每 SKU 保留最近 20 份）、`sku_object_zones`（複合 FK 保證同 SKU，RESTRICT；物件座標欄預留）。downgrade 有使用者資料就拒絕。
 2. 11 個端點（見 rbac-spec）：讀 viewer、寫 analyst、新增類別 admin、`GET /dsx/objects` analyst。
 3. 同步：區域中心取快照中的 DSX `anchor_cm`，沒有時退回 `station_local_cm`，每筆記 `point_source`；快照找不到的綁定物件 → 清空中心並回報；換綁清空；回傳前一份快照。呼叫 DSX 前結束交易。

@@ -199,10 +199,10 @@ erDiagram
 
 | 表 | 重點 |
 |---|---|
-| `zone_categories` | 區域類別。`code` 唯一且須符合 `^[a-z][a-z0-9_]{0,39}$`；`name_zh`、`name_en`、`sort_order`、`builtin`。migration 種入 6 個內建類別：`work_surface`、`incoming`、`outgoing`、`tool`、`fixture`、`other`；admin 可新增（`builtin=false`） |
-| `sku_zones` | 按 SKU 的區域（`sku_id` FK→skus，CASCADE）。`category_id` FK→`zone_categories`（RESTRICT）、`name`（同 SKU 唯一）、`dsx_object_id`（可空）、`center_x/y/z`（numeric(10,2) 公分，三欄須同空或同有）、`center_snapshot_id` FK→`sku_placement_snapshots`（SET NULL）。中心座標只由「從 DSX 同步」寫入；`(id, sku_id)` 唯一，供歸區的複合 FK 使用 |
-| `sku_placement_snapshots` | 每次同步一份。`dsx_station_id`、`placement_revision`（DSX 版本）、`placements`（JSONB，`[{object_id,x,y,z,point_source}]`，站內局部座標、公分、原點為作業員站位；`point_source`＝`anchor`｜`station_local`）、`placement_count`、`synced_by`、`synced_at`。每個 SKU 由服務層保留最近 20 份 |
-| `sku_object_zones` | (`sku_id`, `vocab_item_id`)→區域，主鍵即這組。`vocab_item_id` FK→`work_vocab_items`（CASCADE）。`(zone_id, sku_id)` 複合 FK→`sku_zones(id, sku_id)`（RESTRICT），保證區域與歸區同屬一個 SKU，且還有歸區時刪不掉區域。預留 `object_x/y/z`（可空，三欄同空或同有；W7a 不寫入） |
+| `zone_categories` | 區域類別。`code` 唯一；`name_zh`、`name_en`、`sort_order`、`builtin`。`v2_0059` 起固定五種：`pick` 拿料區、`assembly` 組裝區、`tool` 工具區、`trash` 垃圾桶、`fixture` 治具區（CHECK `ck_zone_categories_fixed_codes`，不可自訂）。~~migration `v2_0054` 的 6 個內建類別（`work_surface`、`incoming`、`outgoing`、`tool`、`fixture`、`other`）與 admin 新增~~ 已由 `v2_0059` 取代（2026-12-12，依審查建議，Howard 授權；ADR-041 §3.5） |
+| `sku_zones` | 按 SKU 的區域（`sku_id` FK→skus，CASCADE）。`category_id` FK→`zone_categories`（RESTRICT）、`name`（取 DSX 顯示名稱；`v2_0059` 起不再要求同 SKU 唯一）、`dsx_zone_code`（DSX 編號，同 SKU 唯一，`uq_sku_zones_sku_code`）、`dsx_missing_at`（DSX 同步時已無此區域且仍有物件歸區時標記，DSX 回來時清除）、`center_x/y/z`（numeric(10,2) 公分，三欄須同空或同有；DSX 已無時清空）、`center_snapshot_id` FK→`sku_placement_snapshots`（SET NULL）。區域只由「從 DSX 同步」建立與更新；`(id, sku_id)` 唯一，供歸區的複合 FK 使用。~~`dsx_object_id`~~ 已於 `v2_0059` 移除 |
+| `sku_placement_snapshots` | 每次同步一份。`dsx_station_id`、`placement_revision`（DSX 版本）、`placements`（JSONB，`[{object_id,x,y,z,point_source}]`，站內局部座標、公分、原點為作業員站位；`point_source`＝`anchor`｜`station_local`）、`placement_count`、`synced_by`、`synced_at`。每個 SKU 由服務層保留最近 20 份。`v2_0059` 新增 `zones`（JSONB，`[{code,name,type,center_cm}]`）與 `operator`（JSONB，`{code, body_center_cm}`，DSX 沒給為空）（2026-12-12，依審查建議，Howard 授權；暫行格式，待真 DSX 確認） |
+| `sku_object_zones` | (`sku_id`, `vocab_item_id`)→區域，主鍵即這組。`vocab_item_id` FK→`work_vocab_items`（CASCADE）。`(zone_id, sku_id)` 複合 FK→`sku_zones(id, sku_id)`（RESTRICT），保證區域與歸區同屬一個 SKU，且還有歸區時區域不會被同步刪掉（改標 `dsx_missing_at`）。預留 `object_x/y/z`（可空，三欄同空或同有；W7a 不寫入） |
 
 - 快照不可變；之後的距離都用快照，不即時查 DSX。
 - migration `v2_0054` 的 downgrade：有任何區域、快照、歸區或非內建類別就拒絕。
@@ -214,7 +214,7 @@ erDiagram
 
 | 表 | 重點 |
 |---|---|
-| `wi_row_distance_suggestions` | 一列一格的距離建議。`worksheet_id` FK→`most_worksheets`（CASCADE）；`wi_row_id` **軟參考**（無 FK：整份存檔會刪除重建 `wi_rows`，有 FK 會連帶刪掉建議；列被刪後留下的建議由讀取時過濾、下次計算時清掉）；`slot`（`a0`｜`a3`｜`m3`｜`a6`）；`status`（`suggested`｜`needs_ie`｜`unavailable`）；`field`（`reach_cm`｜`foot_cm`｜`distance_cm`）；`distance_cm`（numeric(8,1)）；`reason`；`endpoints`（JSONB，`{from, to}` 的出處）；`snapshot_id` FK→`sku_placement_snapshots`（SET NULL）；`threshold_cm`、`person_offset_cm`、`modeling_policy_version_id`（FK，RESTRICT）；`computed_by/at`、`applied_by/at`。唯一鍵 `(worksheet_id, wi_row_id, slot)`；CHECK：`suggested` 必須有 `field` 與 `distance_cm` |
+| `wi_row_distance_suggestions` | 一列一格的距離建議。`worksheet_id` FK→`most_worksheets`（CASCADE）；`wi_row_id` **軟參考**（無 FK：整份存檔會刪除重建 `wi_rows`，有 FK 會連帶刪掉建議；列被刪後留下的建議由讀取時過濾、下次計算時清掉）；`slot`（`a0`｜`a3`｜`m3`｜`a6`）；`status`（`suggested`｜`needs_ie`｜`unavailable`）；`field`（`reach_cm`｜`foot_cm`｜`distance_cm`）；`distance_cm`（numeric(8,1)）；`reason`；`endpoints`（JSONB，`{from, to}` 的出處）；`snapshot_id` FK→`sku_placement_snapshots`（SET NULL）；`threshold_cm`、`person_offset_cm`、`modeling_policy_version_id`（FK，RESTRICT）；`computed_by/at`、`applied_by/at`。唯一鍵 `(worksheet_id, wi_row_id, slot)`；CHECK：`suggested` 必須有 `field` 與 `distance_cm`。`person_offset_cm` 仍存政策設定值；實際使用的「人」位置看 `endpoints`（`source=dsx_operator`｜`person_offset`，2026-12-12，依審查建議，Howard 授權） |
 | `modeling_policy_defaults` | 新建工時表使用哪個建模政策版本。主鍵 `code`；`version_id` FK→`modeling_policy_versions`（RESTRICT）；`set_by`、`set_at`。明確指定，不以 `MAX(version_no)` 隱式選版（R2a）。migration 種入指向 V1 的一列；沒有列時 `policy_service` 退回 V1 |
 
 - 距離設定（門檻、人端偏移）不是獨立表，放在 `modeling_policy_versions.policy_json["distance"]`；沒有這段的版本用程式常數 `DEFAULT_DISTANCE_SETTINGS`（凍結）。

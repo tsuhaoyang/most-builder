@@ -427,6 +427,7 @@ domains:
       - "src/ddm_v2/models/v2/zone.py"
       - "src/ddm_v2/services/v2/dsx_client.py"
       - "migrations/versions_v2/v2_0054_sku_zones.py"
+      - "migrations/versions_v2/v2_0059_dsx_zones.py"
       - "tests/integration/test_zones.py"
       - "tests/unit/test_dsx_client_w7.py"
       - "scripts/dsx_dummy_server.py"
@@ -449,15 +450,21 @@ domains:
       - docs/decisions/ADR-031-spatial-layout-and-distance-acquisition.md
       - docs/roadmap/adr-038-delivery-plan.md
       - docs/decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md
+      - docs/decisions/ADR-041-six-step-flow-and-row-lifecycle.md
     keywords: [zone, 區域, dsx, placement, 座標, 快照, snapshot, 歸區, 距離, distance, reach, foot, 標準工作站]
     invariants:
       - 區域、座標快照、物件歸區一律按 SKU（skus.id）保存，不按工序版本、不按廠區；不新增工位主數據（ADR-038 D5.1）
       - 區域中心座標只由「從 DSX 同步」寫入並記快照 id；不即時查 DSX，3D 裡的拖動在下次同步前不改變任何已存座標（ADR-038 D5.4、I6）
-      - 快照裡找不到綁定物件時清空中心並回報，不沿用舊座標；換綁 DSX 物件清空中心（要重新同步）
-      - DSX 三種失敗分開回報（未開 503 DSX_DISABLED、連不到 502 DSX_UNREACHABLE、未就緒 409 DSX_NOT_READY）；物件清單連不到回 available=false，不偽裝成空清單（ADR-038 D5.3／D5.4）
+      - ~~快照裡找不到綁定物件時清空中心並回報；換綁 DSX 物件清空中心~~ 已被取代（2026-12-12，依審查建議，Howard 授權；ADR-041 §3.5）。區域不再綁 DSX 物件；同步時 DSX 已無的區域：沒有物件歸區就刪，有物件就標 `dsx_missing_at`、清空中心（不沿用舊座標），DSX 回來時恢復；回傳 `added_zone_ids`、`missing_zone_ids`、`removed_count`
+      - 區域只由 `POST /skus/{id}/zones/sync` 建立與更新（名稱取 DSX 顯示名稱，類型與中心照 DSX）；沒有手動新增、改名、刪除、綁物件的端點，也沒有 `GET /dsx/objects`；類別固定五種 `pick`／`assembly`／`tool`／`trash`／`fixture`（CHECK `ck_zone_categories_fixed_codes`），不可自訂（ADR-041 §3.5，2026-12-12，依審查建議，Howard 授權）
+      - '`dsx_zone_code`（DSX 編號）同 SKU 唯一；同步後區域總數（DSX 回的加上留著的 DSX 已無區域）上限 200，超過整份拒絕 422（ADR-041 §6，2026-12-12，依審查建議，Howard 授權）'
+      - 暫行 DSX 格式（待真 DSX 確認）：`GET /api/v1/placements` 的 `zones` 必填（真的沒有要回 `[]`）、`operator` 選填；缺 `zones`、未知類型、重複編號、座標超範圍、缺 center 一律整份拒絕，視同 `DSX_UNREACHABLE` 502，不截斷、不猜（ADR-041 §6，2026-12-12，依審查建議，Howard 授權）
+      - 不能新歸進 DSX 已無的區域：422 `ZONE_NOT_IN_DSX`；已歸在那裡、重送現值的放行；前後端都擋（歸區下拉排除 DSX 已無的區域）（ADR-041 §6，2026-12-12，依審查建議，Howard 授權）
+      - 「人」的位置優先序（暫行，待 Howard 確認並待真 DSX 確認座標原點）：最新快照有作業員身體中心 → 用它（endpoint `source=dsx_operator`）；沒有才用建模政策人端偏移（`person_offset`）；區域中心 `point_source=dsx_zone`。草稿計算的輸入指紋含 `operator`；`wi_row_distance_suggestions.person_offset_cm` 仍存政策值，實際位置看 `endpoints`（ADR-041 §6、ADR-040 D3，2026-12-12，依審查建議，Howard 授權）
+      - DSX 三種失敗分開回報（未開 503 DSX_DISABLED、連不到 502 DSX_UNREACHABLE、未就緒 409 DSX_NOT_READY）；~~物件清單連不到回 available=false~~ 已隨 `GET /dsx/objects` 移除（2026-12-12，ADR-041 §3.5）；DSX 失敗一律以上述錯誤碼回報，不偽裝成空區域清單（ADR-038 D5.4）
       - DSX 沒有認證：瀏覽器不直連 DSX；DSX 回應當不可信輸入（本文 ≤ 2 MB、≤ 2000 筆，超過整份拒絕不截斷；字串 ≤ 200；座標 |v| ≤ 1000 cm 且為有限數；拒絕重複 id；station_id 必填；placement_revision 0..2^31-1）
       - 鎖順序一律先 SKU 再區域；物件歸區只接受未刪除且啟用的物件；呼叫 DSX 前先結束資料庫交易（不在等 DSX 時佔連線）
-      - 物件歸區的區域必須屬於同一 SKU（複合 FK）；區域還有物件歸區時不能刪（ZONE_IN_USE）
+      - 物件歸區的區域必須屬於同一 SKU（複合 FK）；~~區域還有物件歸區時不能刪（ZONE_IN_USE）~~ 已取代（2026-12-12，ADR-041 §3.5）：沒有刪除端點，同步時有物件歸區的區域不刪、改標 DSX 已無；`ZONE_IN_USE` 留在登記表但已無來源
       - 算出的距離只是建議（帶出處），不直接寫入 TMU 路徑；MOST 只算公分，TMU 一律由引擎算（ADR-031 I1、I4、I5）
       - 套用距離建議是列級：該列每一格都是 `suggested` 才套用，且請求要帶 `computed_at`（使用者看到的那次計算）與 `base_revision`；否則 409 `DISTANCE_NOT_APPLICABLE`／`DISTANCE_SUGGESTION_CHANGED`，不做格位級部分套用。成功走整份存檔，目標列 `distance_status=confirmed`（ADR-038 D5.6，2026-11-24 W7b）
       - 前端整份存檔只對使用者在畫面上改過距離狀態的列帶 `distance_status`（store 的 `distanceStatusChanged`），其餘列不帶；每列都帶會繞過 W7b「改了距離輸入就退回」（ADR-038 D6，2026-11-24 W8）
@@ -528,7 +535,7 @@ domains:
       - "tests/integration/test_nl_draft_ai_route.py"
       # tests：編輯區 6 個端點的角色斷言（viewer 含 GET 都 403）
       - "tests/integration/test_wi_drafts.py"
-      # tests：區域／同步／歸區 11 個端點的角色斷言（讀 viewer、寫 analyst、新增類別 admin、GET /dsx/objects analyst）
+      # tests：區域／同步／歸區端點的角色斷言（讀 viewer、同步與歸區 analyst；2026-12-12 起已沒有新增類別 admin 與 GET /dsx/objects，ADR-041 §3.5）
       - "tests/integration/test_zones.py"
       # tests：距離建議 5 個端點的角色斷言（讀 viewer、算與套用 analyst、發布距離設定 admin）
       - "tests/integration/test_distance_suggestions.py"
