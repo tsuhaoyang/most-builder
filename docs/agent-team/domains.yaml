@@ -460,7 +460,9 @@ domains:
       - '`dsx_zone_code`（DSX 編號）同 SKU 唯一；同步後區域總數（DSX 回的加上留著的 DSX 已無區域）上限 200，超過整份拒絕 422（ADR-041 §6，2026-12-12，依審查建議，Howard 授權）'
       - 暫行 DSX 格式（待真 DSX 確認）：`GET /api/v1/placements` 的 `zones` 必填（真的沒有要回 `[]`）、`operator` 選填；缺 `zones`、未知類型、重複編號、座標超範圍、缺 center 一律整份拒絕，視同 `DSX_UNREACHABLE` 502，不截斷、不猜（ADR-041 §6，2026-12-12，依審查建議，Howard 授權）
       - 不能新歸進 DSX 已無的區域：422 `ZONE_NOT_IN_DSX`；已歸在那裡、重送現值的放行；前後端都擋（歸區下拉排除 DSX 已無的區域）（ADR-041 §6，2026-12-12，依審查建議，Howard 授權）
-      - 「人」的位置優先序（暫行，待 Howard 確認並待真 DSX 確認座標原點）：最新快照有作業員身體中心 → 用它（endpoint `source=dsx_operator`）；沒有才用建模政策人端偏移（`person_offset`）；區域中心 `point_source=dsx_zone`。草稿計算的輸入指紋含 `operator`；`wi_row_distance_suggestions.person_offset_cm` 仍存政策值，實際位置看 `endpoints`（ADR-041 §6、ADR-040 D3，2026-12-12，依審查建議，Howard 授權）
+      - 「人」的位置優先序（已確認，2026-12-12，Howard 授權）：該 SKU 最近一次 DSX 同步的快照有作業員身體中心 → 用它（endpoint `source=dsx_operator`）；沒有才用建模政策人端偏移（`person_offset`）；區域中心 `point_source=dsx_zone`。草稿計算的輸入指紋含 `operator`；`wi_row_distance_suggestions.person_offset_cm` 仍存政策值，實際位置看 `endpoints`（ADR-041 §6、ADR-040 D3，2026-12-12，依審查建議，Howard 授權）
+      - 座標原點＝作業員站位（不是工作站原點）：DSX 區域中心與作業員身體中心都是以作業員站位為原點的站內局部座標（公分，Z 朝上）；假 DSX 照此（作業員身體中心 (0,0,95)）。真 DSX 是否照此提供待 DSX 確認，MOST 的設計與計算不因此改變（ADR-041 §2.3、§5 第 3 點，2026-12-12，Howard 授權）
+      - DSX 設置（區域、中心座標、作業員位置、物件歸區）一律跟著該 SKU，不跨 SKU、不跨廠區；不同廠區的同一個 SKU 編號是不同的 SKU（skus 掛在廠區→產品底下），各自有自己的設置（ADR-041 §2.3，2026-12-12，Howard 授權）
       - DSX 三種失敗分開回報（未開 503 DSX_DISABLED、連不到 502 DSX_UNREACHABLE、未就緒 409 DSX_NOT_READY）；~~物件清單連不到回 available=false~~ 已隨 `GET /dsx/objects` 移除（2026-12-12，ADR-041 §3.5）；DSX 失敗一律以上述錯誤碼回報，不偽裝成空區域清單（ADR-038 D5.4）
       - DSX 沒有認證：瀏覽器不直連 DSX；DSX 回應當不可信輸入（本文 ≤ 2 MB、≤ 2000 筆，超過整份拒絕不截斷；字串 ≤ 200；座標 |v| ≤ 1000 cm 且為有限數；拒絕重複 id；station_id 必填；placement_revision 0..2^31-1）
       - 鎖順序一律先 SKU 再區域；物件歸區只接受未刪除且啟用的物件；呼叫 DSX 前先結束資料庫交易（不在等 DSX 時佔連線）

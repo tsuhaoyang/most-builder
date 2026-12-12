@@ -218,7 +218,7 @@ DSX data-service **目前零認證**（`network_mode: host`，dev port 8023，`a
 - `zones`（**必填**；沒有區域就回 `[]`）：`[{code, name, type, center_cm:{x,y,z}}]`
   - `code` 在同一場景內唯一。
   - `type` 限 `pick`、`assembly`、`tool`、`trash`、`fixture`。
-  - 單位是公分，座標系同 placements（站內局部座標，Z 朝上）。
+  - 單位是公分，座標系同 placements（站內局部座標，Z 朝上）。座標原點是作業員站位（不是工作站原點），區域中心與 `operator.body_center_cm` 都以此為原點；待 DSX 確認會照此提供（2026-12-12，Howard 授權）。
 - `operator`（選填）：`{code, body_center_cm:{x,y,z}}`，是作業員身體中心。
 
 ### MOST 的拒絕條件
@@ -239,4 +239,4 @@ MOST 不再呼叫 `GET /api/v1/objects`。
 
 1. 真 DSX 的區域欄位格式（DSX 編號、類型、中心座標如何給）。
 2. 作業員身體中心座標的提供方式與個數。
-3. 座標原點：以工作站原點，還是以作業員為原點。
+3. ~~座標原點：以工作站原點，還是以作業員為原點。~~ MOST 已定為作業員站位（2026-12-12，Howard 授權）；請 DSX 確認會照此提供區域與作業員身體中心座標。

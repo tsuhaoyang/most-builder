@@ -29,7 +29,9 @@
 ## 區域由 DSX 同步（F1 第二部分，2026-12-12，依審查建議，Howard 授權）
 - 區域只由 `POST /skus/{id}/zones/sync` 建立與更新；已移除手動新增、改名、刪除、綁 DSX 物件與 `GET /dsx/objects`。格式為暫行，待真 DSX 確認。
 - DSX 已無的區域：沒有物件就刪，有物件就標 `dsx_missing_at`、清中心，DSX 回來時恢復。同步後總數上限 200。新歸進 DSX 已無的區域回 422 `ZONE_NOT_IN_DSX`（重送現值放行）。
-- 人的位置（暫行）：快照有作業員身體中心就用它（`source=dsx_operator`），沒有才用建模政策人端偏移（`person_offset`）；區域中心 `point_source=dsx_zone`。
+- 人的位置（已確認，2026-12-12，Howard 授權）：該 SKU 最近一次同步的快照有作業員身體中心就用它（`source=dsx_operator`），沒有才用建模政策人端偏移（`person_offset`）；區域中心 `point_source=dsx_zone`。
+- 座標原點＝作業員站位：區域與作業員身體中心都是以作業員站位為原點的站內局部座標（公分，Z 朝上）；待 DSX 確認會照此提供（2026-12-12，Howard 授權）。
+- DSX 設置（區域、中心座標、作業員位置、物件歸區）按 SKU，不跨 SKU、不跨廠區（同一 SKU 編號在不同廠區是不同的 SKU）。
 - 細節與完整規則見 ADR-041 §6 與 `domains.yaml` 的 `spatial-distance` 不變量。
 
 ## 距離設定（V1，2026-12-10，ADR-040 V1，依審查建議，Howard 授權）
@@ -48,7 +50,7 @@
 ## 測試與已知缺口
 - 測試：`tests/integration/test_zones.py`、`tests/unit/test_dsx_client_w7.py`、`tests/integration/test_distance_suggestions.py`、`tests/unit/test_distance_suggest.py`。
 - 缺口：
-  - 真 DSX 的區域／作業員欄位、座標原點尚未確認（ADR-041 §5 第 1–3 點）；「人」位置優先用 DSX 作業員身體中心是暫行做法。
+  - 真 DSX 的區域／作業員欄位格式尚未確認，也待確認會照「原點＝作業員站位」提供（ADR-041 §5 第 1–3 點）；「人」位置優先用 DSX 作業員身體中心已定案（2026-12-12，Howard 授權）。
   - ~~畫面（W8）尚未實作。~~ 已實作（2026-11-24，W8，依審查建議，Howard 授權）；快照回復（交付計畫〈W8〉第 8 項）未做。
   - 距離設定沒有「指回舊版」的路徑、沒有獨立稽核表、既有工時表不能改用新版本。
   - 重新同步 DSX 後，已 `confirmed` 的列不自動退回，畫面只提示「請重新算距離比對」，沒有逐列比對（W8 第 10 項部分完成）。
