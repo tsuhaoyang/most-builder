@@ -2131,41 +2131,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v2/skus/{sku_id}/zones": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Zones */
-        get: operations["list_zones_api_v2_skus__sku_id__zones_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/skus/{sku_id}/zones/sync": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Sync Zones */
-        post: operations["sync_zones_api_v2_skus__sku_id__zones_sync_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/skus/{sku_id}/object-zones": {
+    "/api/v2/worksheets/{worksheet_id}/object-zones": {
         parameters: {
             query?: never;
             header?: never;
@@ -2173,9 +2139,9 @@ export interface paths {
             cookie?: never;
         };
         /** List Object Zones */
-        get: operations["list_object_zones_api_v2_skus__sku_id__object_zones_get"];
+        get: operations["list_object_zones_api_v2_worksheets__worksheet_id__object_zones_get"];
         /** Set Object Zones */
-        put: operations["set_object_zones_api_v2_skus__sku_id__object_zones_put"];
+        put: operations["set_object_zones_api_v2_worksheets__worksheet_id__object_zones_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2194,6 +2160,125 @@ export interface paths {
         get: operations["worksheet_objects_api_v2_worksheets__worksheet_id__objects_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/skus/{sku_id}/layouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Layouts */
+        get: operations["list_layouts_api_v2_skus__sku_id__layouts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/layouts/{layout_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Layout */
+        get: operations["get_layout_api_v2_layouts__layout_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/skus/{sku_id}/layout-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Open Layout Session */
+        post: operations["open_layout_session_api_v2_skus__sku_id__layout_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/skus/{sku_id}/layout-sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Close Layout Session */
+        delete: operations["close_layout_session_api_v2_skus__sku_id__layout_sessions__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/skus/{sku_id}/layouts/capture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Capture Layout */
+        post: operations["capture_layout_api_v2_skus__sku_id__layouts_capture_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/worksheets/{worksheet_id}/layout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Worksheet Layout */
+        get: operations["worksheet_layout_api_v2_worksheets__worksheet_id__layout_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/worksheets/{worksheet_id}/layout-version": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Repin Worksheet */
+        post: operations["repin_worksheet_api_v2_worksheets__worksheet_id__layout_version_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2518,6 +2603,23 @@ export interface components {
             /** Similar */
             similar: components["schemas"]["CandidateSimilar"][];
         };
+        /** CaptureIn */
+        CaptureIn: {
+            /** Session Id */
+            session_id: string;
+        };
+        /** CaptureOut */
+        CaptureOut: {
+            detail: components["schemas"]["LayoutDetailOut"];
+            /** Unchanged */
+            unchanged: boolean;
+            /** Based On Latest */
+            based_on_latest: boolean;
+            /** Carried Assignments */
+            carried_assignments: number;
+            /** Dropped Assignments */
+            dropped_assignments: number;
+        };
         /** CaseListOut */
         CaseListOut: {
             /** Total */
@@ -2790,8 +2892,8 @@ export interface components {
             endpoints: {
                 [key: string]: unknown;
             };
-            /** Snapshot Id */
-            snapshot_id: string | null;
+            /** Layout Version Id */
+            layout_version_id: string | null;
             /** Threshold Cm */
             threshold_cm: number;
             /** Person Offset Cm */
@@ -2882,8 +2984,8 @@ export interface components {
             source?: string | null;
             /** Point Source */
             point_source?: string | null;
-            /** Snapshot Id */
-            snapshot_id?: string | null;
+            /** Layout Version Id */
+            layout_version_id?: string | null;
             /** Reason */
             reason?: string | null;
             /**
@@ -2953,6 +3055,13 @@ export interface components {
             reason: string | null;
             start: components["schemas"]["DraftEndpointOut"];
             end: components["schemas"]["DraftEndpointOut"];
+        };
+        /** DsxObjectRefOut */
+        DsxObjectRefOut: {
+            /** Code */
+            code: string;
+            /** Label Zh */
+            label_zh: string;
         };
         /**
          * DsxUiUrlOut
@@ -3253,6 +3362,103 @@ export interface components {
             total_tmu: number;
             /** Total Seconds */
             total_seconds: number;
+        };
+        /** LayoutDetailOut */
+        LayoutDetailOut: {
+            version: components["schemas"]["LayoutVersionOut"];
+            /** Zones */
+            zones: components["schemas"]["LayoutZoneOut"][];
+        };
+        /** LayoutSessionIn */
+        LayoutSessionIn: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "edit" | "view";
+            /** Layout Version Id */
+            layout_version_id?: string | null;
+        };
+        /** LayoutSessionOut */
+        LayoutSessionOut: {
+            /** Session Id */
+            session_id: string;
+            /** Embed Url */
+            embed_url: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "edit" | "view";
+            /** Base Version Id */
+            base_version_id: string | null;
+        };
+        /** LayoutVersionListOut */
+        LayoutVersionListOut: {
+            /**
+             * Sku Id
+             * Format: uuid
+             */
+            sku_id: string;
+            /** Versions */
+            versions: components["schemas"]["LayoutVersionOut"][];
+        };
+        /**
+         * LayoutVersionOut
+         * @description 一個版本（不含 scene：scene 只在伺服器端用來請 DSX 還原）。
+         */
+        LayoutVersionOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Sku Id
+             * Format: uuid
+             */
+            sku_id: string;
+            /** Version No */
+            version_no: number;
+            /** Base Version Id */
+            base_version_id: string | null;
+            operator: components["schemas"]["OperatorOut"] | null;
+            /** Zone Count */
+            zone_count: number;
+            /** Scene Bytes */
+            scene_bytes: number;
+            /** Created By */
+            created_by: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** LayoutZoneOut */
+        LayoutZoneOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Layout Version Id
+             * Format: uuid
+             */
+            layout_version_id: string;
+            /**
+             * Category Id
+             * Format: uuid
+             */
+            category_id: string;
+            /** Name */
+            name: string;
+            /** Dsx Zone Code */
+            dsx_zone_code: string;
+            center: components["schemas"]["Point3"];
+            /** Dsx Objects */
+            dsx_objects: components["schemas"]["DsxObjectRefOut"][];
         };
         /** LevelFieldsIn */
         LevelFieldsIn: {
@@ -3769,6 +3975,8 @@ export interface components {
              * Format: uuid
              */
             sku_id: string;
+            /** Layout Version Id */
+            layout_version_id: string | null;
             /** Items */
             items: components["schemas"]["ObjectZoneOut"][];
         };
@@ -4005,6 +4213,24 @@ export interface components {
             /** Rule Set Code */
             rule_set_code?: string | null;
         };
+        /** RepinIn */
+        RepinIn: {
+            /**
+             * Layout Version Id
+             * Format: uuid
+             */
+            layout_version_id: string;
+        };
+        /** RepinOut */
+        RepinOut: {
+            layout: components["schemas"]["WorksheetLayoutOut"];
+            /** Unchanged */
+            unchanged: boolean;
+            /** Carried Assignments */
+            carried_assignments: number;
+            /** Dropped Assignments */
+            dropped_assignments: number;
+        };
         /** ReviewBatchIn */
         ReviewBatchIn: {
             /** Events */
@@ -4133,33 +4359,6 @@ export interface components {
             /** Tmu */
             tmu: number;
         };
-        /** SnapshotOut */
-        SnapshotOut: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
-             * Sku Id
-             * Format: uuid
-             */
-            sku_id: string;
-            /** Dsx Station Id */
-            dsx_station_id: string;
-            /** Placement Revision */
-            placement_revision: number;
-            /** Synced By */
-            synced_by: string;
-            /**
-             * Synced At
-             * Format: date-time
-             */
-            synced_at: string;
-            /** Placement Count */
-            placement_count: number;
-            operator?: components["schemas"]["OperatorOut"] | null;
-        };
         /** SubmitIn */
         SubmitIn: {
             /**
@@ -4190,19 +4389,6 @@ export interface components {
             revision_no?: number | null;
             /** Content Hash */
             content_hash?: string | null;
-        };
-        /** SyncOut */
-        SyncOut: {
-            snapshot: components["schemas"]["SnapshotOut"];
-            previous_snapshot?: components["schemas"]["SnapshotOut"] | null;
-            /** Zones */
-            zones: components["schemas"]["ZoneOut"][];
-            /** Added Zone Ids */
-            added_zone_ids: string[];
-            /** Missing Zone Ids */
-            missing_zone_ids: string[];
-            /** Removed Count */
-            removed_count: number;
         };
         /** SynonymIn */
         SynonymIn: {
@@ -4897,6 +5083,27 @@ export interface components {
             level_policy_version_id?: string | null;
         };
         /**
+         * WorksheetLayoutOut
+         * @description 這份工時表釘住的設置版本。SKU 還沒有任何設置時 layout 為 null。
+         */
+        WorksheetLayoutOut: {
+            /**
+             * Worksheet Id
+             * Format: uuid
+             */
+            worksheet_id: string;
+            /**
+             * Sku Id
+             * Format: uuid
+             */
+            sku_id: string;
+            layout: components["schemas"]["LayoutDetailOut"] | null;
+            /** Latest Version Id */
+            latest_version_id: string | null;
+            /** Is Latest */
+            is_latest: boolean;
+        };
+        /**
          * WorksheetObjectOut
          * @description 這份 WI 用到的物件（去重）與目前的歸區（D5.2 步驟 3）。
          */
@@ -4931,6 +5138,8 @@ export interface components {
              * Format: uuid
              */
             sku_id: string;
+            /** Layout Version Id */
+            layout_version_id: string | null;
             /** Objects */
             objects: components["schemas"]["WorksheetObjectOut"][];
         };
@@ -5030,49 +5239,6 @@ export interface components {
             sort_order: number;
             /** Builtin */
             builtin: boolean;
-        };
-        /** ZoneListOut */
-        ZoneListOut: {
-            /**
-             * Sku Id
-             * Format: uuid
-             */
-            sku_id: string;
-            /** Zones */
-            zones: components["schemas"]["ZoneOut"][];
-            last_snapshot?: components["schemas"]["SnapshotOut"] | null;
-        };
-        /** ZoneOut */
-        ZoneOut: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
-             * Sku Id
-             * Format: uuid
-             */
-            sku_id: string;
-            /**
-             * Category Id
-             * Format: uuid
-             */
-            category_id: string;
-            /** Name */
-            name: string;
-            /** Dsx Zone Code */
-            dsx_zone_code: string;
-            /** Dsx Missing */
-            dsx_missing: boolean;
-            center: components["schemas"]["Point3"] | null;
-            /** Center Snapshot Id */
-            center_snapshot_id: string | null;
-            /**
-             * Updated At
-             * Format: date-time
-             */
-            updated_at: string;
         };
         /**
          * ReorderRequest
@@ -9602,74 +9768,12 @@ export interface operations {
             };
         };
     };
-    list_zones_api_v2_skus__sku_id__zones_get: {
+    list_object_zones_api_v2_worksheets__worksheet_id__object_zones_get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                sku_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ZoneListOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    sync_zones_api_v2_skus__sku_id__zones_sync_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                sku_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SyncOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_object_zones_api_v2_skus__sku_id__object_zones_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                sku_id: string;
+                worksheet_id: string;
             };
             cookie?: never;
         };
@@ -9695,12 +9799,12 @@ export interface operations {
             };
         };
     };
-    set_object_zones_api_v2_skus__sku_id__object_zones_put: {
+    set_object_zones_api_v2_worksheets__worksheet_id__object_zones_put: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                sku_id: string;
+                worksheet_id: string;
             };
             cookie?: never;
         };
@@ -9748,6 +9852,234 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorksheetObjectsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_layouts_api_v2_skus__sku_id__layouts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sku_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LayoutVersionListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_layout_api_v2_layouts__layout_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                layout_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LayoutDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    open_layout_session_api_v2_skus__sku_id__layout_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sku_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LayoutSessionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LayoutSessionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    close_layout_session_api_v2_skus__sku_id__layout_sessions__session_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sku_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    capture_layout_api_v2_skus__sku_id__layouts_capture_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sku_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaptureIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    worksheet_layout_api_v2_worksheets__worksheet_id__layout_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorksheetLayoutOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    repin_worksheet_api_v2_worksheets__worksheet_id__layout_version_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepinIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepinOut"];
                 };
             };
             /** @description Validation Error */

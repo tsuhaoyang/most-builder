@@ -58,7 +58,7 @@ function suggestion(wiRowId: string, slot: string, status: string, extra: Record
     wi_row_id: wiRowId, slot, status, field: status === 'suggested' ? 'reach_cm' : null,
     distance_cm: status === 'suggested' ? 42 : null, reason: null,
     endpoints: { from: { source: 'person_offset' }, to: { source: 'zone_center' } },
-    snapshot_id: 'snap-2', threshold_cm: 70, person_offset_cm: [0, 0, 140], modeling_policy_version_id: 'mp-1',
+    layout_version_id: 'lv-2', threshold_cm: 70, person_offset_cm: [0, 0, 140], modeling_policy_version_id: 'mp-1',
     computed_by: 'IEC141289', computed_at: NOW, ...extra,
   }
 }
@@ -67,16 +67,20 @@ class FakeDistance {
   revision = 3
   status = 'draft'
   rows = [row('r1', 1, '拿起螺絲'), row('r2', 2, '放到治具')]
-  zones: Array<Record<string, unknown>> = []
-  snapshots: Array<Record<string, unknown>> = []
+  // ADR-041 §3.5 修訂：SKU 的設置是不可變的版本；工時表釘住其中一版
+  versions: Array<{ id: string; version_no: number; zones: Array<Record<string, unknown>>; base: string | null }> = []
+  pinnedId: string | null = null
+  sessions: Array<{ mode: string; layout_version_id: string | null }> = []
+  captures: Array<Record<string, unknown>> = []
+  closed: string[] = []
+  repins: string[] = []
   assignments: Record<string, string | null> = {}
   suggestions: Array<Record<string, unknown>> = []
-  // DSX 回的區域（ADR-041 §3.5：區域只由同步建立）
+  // 使用者在 DSX 目前調整出來的區域（擷取時存成新版本）
   dsxZones: Array<{ code: string; name: string; center: { x: number; y: number; z: number } }> = [
     { code: 'Z-PICK-1', name: '螺絲盒區', center: { x: 30, y: 20, z: 90 } },
   ]
   dsxDown = false
-  nextStation = 'ST-01'
   saves: Array<Record<string, unknown>> = []
   applies: Array<Record<string, unknown>> = []
   settingsPublished: Array<Record<string, unknown>> = []
@@ -88,8 +92,25 @@ class FakeDistance {
     return { worksheet_id: WS, status: this.status, total_tmu: 20, rows: this.rows, default_rule_set: null,
       revision_no: this.revision, content_hash: null, distance_check_required: this.checkRequired }
   }
-  zoneList() {
-    return { sku_id: SKU, zones: this.zones, last_snapshot: this.snapshots.at(-1) ?? null }
+  /** 直接放一個已存在的版本（不經過 DSX）。 */
+  addVersion(zones: Array<{ code: string; name: string; center: { x: number; y: number; z: number } }>) {
+    const n = this.versions.length + 1
+    this.versions.push({ id: `lv-${n}`, version_no: n, base: this.versions.at(-1)?.id ?? null,
+      zones: zones.map(z => ({ id: `lv-${n}-${z.code}`, layout_version_id: `lv-${n}`, category_id: CAT.id, name: z.name,
+        dsx_zone_code: z.code, center: z.center, dsx_objects: [] })) })
+    return this.versions.at(-1)!
+  }
+  versionOut(v: FakeDistance['versions'][number]) {
+    return { id: v.id, sku_id: SKU, version_no: v.version_no, base_version_id: v.base,
+      operator: { code: 'OP-1', x: 0, y: 0, z: 95 }, zone_count: v.zones.length, scene_bytes: 10,
+      created_by: 'IEC141289', created_at: NOW }
+  }
+  wsLayout() {
+    if (this.pinnedId === null && this.versions.length) this.pinnedId = this.versions.at(-1)!.id
+    const v = this.versions.find(x => x.id === this.pinnedId)
+    const latest = this.versions.at(-1)
+    return { worksheet_id: WS, sku_id: SKU, latest_version_id: latest?.id ?? null, is_latest: !latest || latest.id === v?.id,
+      layout: v ? { version: this.versionOut(v), zones: v.zones } : null }
   }
 }
 
@@ -99,6 +120,7 @@ function install(page: Page, fake: FakeDistance) {
   const err = (route: Route, status: number, code: string, detail: Record<string, unknown> = {}) =>
     json(route, { error: { code, message: code, detail: { code, ...detail } } }, status)
 
+  void page.route('**/dsx-embed/**', route => route.fulfill({ contentType: 'text/html', body: '<html><body>dsx stub</body></html>' }))
   return page.route('/api/**', async route => {
     const req = route.request()
     const path = new URL(req.url()).pathname
@@ -109,42 +131,44 @@ function install(page: Page, fake: FakeDistance) {
     if (path === `/api/v2/worksheets/${WS}/drafts/objects`)
       return json(route, { worksheet_id: WS, sku_id: SKU, objects: [], drafts_without_object: 0 })
     if (path === `/api/v2/worksheets/${WS}/objects`)
-      return json(route, { worksheet_id: WS, sku_id: SKU, objects: [
+      return json(route, { worksheet_id: WS, sku_id: SKU, layout_version_id: fake.pinnedId, objects: [
         { vocab_item_id: VOCAB, kind: 'object', name_zh: '螺絲', name_en: 'Screw', roles: ['object'], row_count: 2,
           zone_id: fake.assignments[VOCAB] ?? null },
       ] })
     if (path === '/api/v2/zone-categories') return json(route, [CAT])
-    if (path === `/api/v2/skus/${SKU}/zones` && method === 'GET') return json(route, fake.zoneList())
-    if (path === `/api/v2/skus/${SKU}/zones/sync` && method === 'POST') {
+    if (path === `/api/v2/worksheets/${WS}/layout`) return json(route, fake.wsLayout())
+    if (path === `/api/v2/skus/${SKU}/layouts`)
+      return json(route, { sku_id: SKU, versions: [...fake.versions].reverse().map(v => fake.versionOut(v)) })
+    if (path === `/api/v2/skus/${SKU}/layout-sessions` && method === 'POST') {
       if (fake.dsxDown) return err(route, 502, 'DSX_UNREACHABLE')
-      const prev = fake.snapshots.at(-1) ?? null
-      const snap = { id: `snap-${fake.snapshots.length + 1}`, sku_id: SKU, dsx_station_id: fake.nextStation,
-        placement_revision: fake.snapshots.length + 7, synced_by: 'IEC141289', synced_at: NOW, placement_count: 1,
-        operator: { code: 'OP-1', x: 0, y: 0, z: 95 } }
-      fake.snapshots.push(snap)
-      const added: string[] = []
-      const missing: string[] = []
-      let removed = 0
-      for (const d of fake.dsxZones) {
-        let z = fake.zones.find(x => x.dsx_zone_code === d.code)
-        if (!z) {
-          z = { id: `z${fake.zones.length + 1}`, sku_id: SKU, dsx_zone_code: d.code, updated_at: NOW }
-          fake.zones.push(z); added.push(z.id as string)
-        }
-        Object.assign(z, { name: d.name, category_id: CAT.id, center: d.center, center_snapshot_id: snap.id, dsx_missing: false })
-      }
-      for (const z of [...fake.zones]) {
-        if (fake.dsxZones.some(d => d.code === z.dsx_zone_code)) continue
-        if (Object.values(fake.assignments).includes(z.id as string)) {
-          Object.assign(z, { dsx_missing: true, center: null, center_snapshot_id: null }); missing.push(z.id as string)
-        } else { fake.zones.splice(fake.zones.indexOf(z), 1); removed++ }
-      }
-      return json(route, { snapshot: snap, previous_snapshot: prev, zones: fake.zones, added_zone_ids: added,
-        missing_zone_ids: missing, removed_count: removed })
+      const b = body()
+      fake.sessions.push({ mode: b.mode, layout_version_id: b.layout_version_id ?? null })
+      return json(route, { session_id: `s${fake.sessions.length}`, embed_url: `/dsx-embed/s${fake.sessions.length}`,
+        mode: b.mode, base_version_id: b.mode === 'edit' ? (fake.versions.at(-1)?.id ?? null) : b.layout_version_id })
     }
-    if (path === `/api/v2/skus/${SKU}/object-zones` && method === 'PUT') {
+    if (path.startsWith(`/api/v2/skus/${SKU}/layout-sessions/`) && method === 'DELETE') {
+      fake.closed.push(path.split('/').at(-1)!)
+      return route.fulfill({ status: 204 })
+    }
+    if (path === `/api/v2/skus/${SKU}/layouts/capture` && method === 'POST') {
+      const b = body()
+      fake.captures.push(b)
+      const latest = fake.versions.at(-1)
+      const same = latest && JSON.stringify(latest.zones.map(z => [z.dsx_zone_code, z.center]))
+        === JSON.stringify(fake.dsxZones.map(z => [z.code, z.center]))
+      const v = same ? latest! : fake.addVersion(fake.dsxZones)
+      return json(route, { detail: { version: fake.versionOut(v), zones: v.zones }, unchanged: !!same,
+        based_on_latest: true, carried_assignments: 0, dropped_assignments: 0 })
+    }
+    if (path === `/api/v2/worksheets/${WS}/layout-version` && method === 'POST') {
+      const id = body().layout_version_id as string
+      fake.repins.push(id)
+      fake.pinnedId = id
+      return json(route, { layout: fake.wsLayout(), unchanged: false, carried_assignments: 1, dropped_assignments: 0 })
+    }
+    if (path === `/api/v2/worksheets/${WS}/object-zones` && method === 'PUT') {
       for (const i of body().items as Array<{ vocab_item_id: string; zone_id: string | null }>) fake.assignments[i.vocab_item_id] = i.zone_id
-      return json(route, { sku_id: SKU, items: [] })
+      return json(route, { sku_id: SKU, layout_version_id: fake.pinnedId, items: [] })
     }
     if (path === `/api/v2/worksheets/${WS}/distance-suggestions` && method === 'GET')
       return json(route, { worksheet_id: WS, items: fake.suggestions })
@@ -224,33 +248,41 @@ async function enterWorkspace(page: Page) {
 async function gotoZoning(page: Page) {
   await page.getByTestId('ws-step-1').click()
   await page.getByTestId('substep-zoning').click()
-  await expect(page.getByTestId('zones-block')).toBeVisible()
+  await expect(page.getByTestId('layout-block')).toBeVisible()
 }
 
-/** ADR-041 §3.5：區域只由 DSX 同步帶入（沒有手動新增）。 */
-async function syncZones(page: Page) {
+/** ADR-041 §3.5 修訂：在 DSX 調整後按「擷取目前設置」存成新版本（沒有手動新增區域）。 */
+async function captureVersion(page: Page) {
   await gotoZoning(page)
   await expect(page.getByTestId('zone-add')).toHaveCount(0)
-  await page.getByTestId('zones-sync').click()
-  await expect(page.getByTestId('zones-msg')).toContainText('已同步')
+  await page.getByTestId('layout-open-edit').click()
+  await expect(page.getByTestId('layout-session-modal')).toBeVisible()
+  await expect(page.getByTestId('layout-session-iframe')).toHaveAttribute('src', /\/dsx-embed\/s\d+/)
+  await page.getByTestId('layout-capture').click()
+  await expect(page.getByTestId('layout-session-modal')).toHaveCount(0)
 }
 
-test('同步區域 → 歸區 → 算距離 → 套用 → 標無距離 → 存檔 → 核准通過', async ({ page }) => {
+test('調整並擷取設置 → 歸區 → 算距離 → 套用 → 標無距離 → 存檔 → 核准通過', async ({ page }) => {
   const fake = new FakeDistance()
   await install(page, fake)
   await enterWorkspace(page)
 
-  await syncZones(page)
-  await expect(page.getByTestId('zones-msg')).toContainText('新增 1 個區域')
+  await gotoZoning(page)
+  await expect(page.getByTestId('layout-version-label')).toContainText('還沒有工作站設置')
+  await captureVersion(page)
+  await expect(page.getByTestId('layout-msg')).toContainText('已存成第 1 版（1 個區域）')
+  await expect(page.getByTestId('layout-version-label')).toContainText('第 1 版')
   await expect(page.getByTestId('zone-row').first()).toContainText('(30, 20, 90) cm')
   await expect(page.getByTestId('zone-row').first()).toContainText('Z-PICK-1')
-  await expect(page.getByTestId('zones-operator')).toContainText('(0, 0, 95) cm（OP-1）')
-  await expect(page.getByTestId('zones-snapshot')).toContainText('IEC141289')
+  await expect(page.getByTestId('layout-operator')).toContainText('(0, 0, 95) cm（OP-1）')
+  expect(fake.sessions).toEqual([{ mode: 'edit', layout_version_id: null }])
+  expect(fake.captures).toEqual([{ session_id: 's1' }])
+  expect(fake.closed).toEqual(['s1'])
   await page.getByTestId('ws-step-2').click()
   await expect(page.getByTestId('zones-moved')).toBeVisible()
 
-  await page.getByTestId('object-zone').selectOption('z1')
-  await expect.poll(() => fake.assignments[VOCAB]).toBe('z1')
+  await page.getByTestId('object-zone').selectOption('lv-1-Z-PICK-1')
+  await expect.poll(() => fake.assignments[VOCAB]).toBe('lv-1-Z-PICK-1')
 
   await page.getByTestId('distance-compute').click()
   const rows = page.getByTestId('distance-row')
@@ -315,26 +347,46 @@ test('缺距離狀態時核准被擋，並指出是哪一列', async ({ page }) 
   await expect(page.getByTestId('distance-row').nth(1)).toHaveAttribute('data-focus', 'true')
 })
 
-test('DSX 連不到、站別不同、DSX 已無的區域、套用 409 列出原因', async ({ page }) => {
+test('SKU 出新版：舊工時表不變、可改用新版、可唯讀檢視歷史；DSX 連不到；套用 409 列出原因', async ({ page }) => {
   const fake = new FakeDistance()
-  fake.dsxZones.push({ code: 'Z-TOOL-1', name: '工具區', center: { x: 45, y: 10, z: 100 } })
   await install(page, fake)
   await enterWorkspace(page)
 
-  await syncZones(page)
-  await expect(page.getByTestId('zone-row')).toHaveCount(2)
-  fake.assignments[VOCAB] = 'z1'  // 螺絲已歸在 Z-PICK-1
+  await captureVersion(page)
+  fake.assignments[VOCAB] = 'lv-1-Z-PICK-1'  // 螺絲已歸在第 1 版的 Z-PICK-1
+  // 沒有變動就再擷取一次：不建新版
+  await page.getByTestId('layout-open-edit').click()
+  await page.getByTestId('layout-capture').click()
+  await expect(page.getByTestId('layout-msg')).toContainText('和第 1 版完全相同，沒有建立新版本')
+  expect(fake.versions).toHaveLength(1)
+  await expect(page.getByTestId('layout-latest-hint')).toHaveCount(0)
 
-  // DSX 少了兩個區域：有物件的留著標「DSX 已無」，沒有的刪掉；站別不同也提示
-  fake.dsxZones = []
-  fake.nextStation = 'ST-99'
-  await page.getByTestId('zones-sync').click()
-  await expect(page.getByTestId('zones-msg')).toContainText('DSX 站別與上次不同（ST-01 → ST-99）')
-  await expect(page.getByTestId('zones-msg')).toContainText('DSX 擺放已更新')
-  await expect(page.getByTestId('zones-msg')).toContainText('1 個區域 DSX 已無，已移除')
-  await expect(page.getByTestId('zones-msg')).toContainText('1 個區域 DSX 已無，但還有物件歸在底下')
+  // DSX 裡多了一個區域 → 存成第 2 版；這份工時表仍用第 1 版，提示有新版
+  fake.dsxZones.push({ code: 'Z-TOOL-1', name: '工具區', center: { x: 45, y: 10, z: 100 } })
+  await page.getByTestId('layout-open-edit').click()
+  await page.getByTestId('layout-capture').click()
+  await expect(page.getByTestId('layout-msg')).toContainText('已存成第 2 版（2 個區域）')
+  await expect(page.getByTestId('layout-version-label')).toContainText('第 1 版')
+  await expect(page.getByTestId('layout-latest-hint')).toContainText('第 2 版')
   await expect(page.getByTestId('zone-row')).toHaveCount(1)
-  await expect(page.getByTestId('zone-missing')).toHaveText('DSX 已無')
+
+  // 檢視歷史（唯讀）：沒有「擷取」，關閉時通知 DSX
+  await page.getByTestId('layout-versions-toggle').click()
+  await expect(page.getByTestId('layout-version-row')).toHaveCount(2)
+  await page.getByTestId('layout-view-1').click()
+  await expect(page.getByTestId('layout-session-modal')).toContainText('唯讀')
+  await expect(page.getByTestId('layout-capture')).toHaveCount(0)
+  expect(fake.sessions.at(-1)).toEqual({ mode: 'view', layout_version_id: 'lv-1' })
+  await page.getByTestId('layout-session-close').click()
+  await expect(page.getByTestId('layout-session-modal')).toHaveCount(0)
+
+  // 改用第 2 版
+  await page.getByTestId('layout-repin').click()
+  await expect(page.getByTestId('layout-msg')).toContainText('已改用第 2 版')
+  await expect(page.getByTestId('layout-version-label')).toContainText('第 2 版')
+  await expect(page.getByTestId('layout-latest-hint')).toHaveCount(0)
+  await expect(page.getByTestId('zone-row')).toHaveCount(2)
+  expect(fake.repins).toEqual(['lv-2'])
 
   await page.getByTestId('ws-step-2').click()
   await page.getByTestId('distance-compute').click()
@@ -349,11 +401,12 @@ test('DSX 連不到、站別不同、DSX 已無的區域、套用 409 列出原�
   await expect(page.getByTestId('distance-row').nth(0)).toHaveAttribute('data-flag', 'suggestion_changed')
   await expect(page.getByTestId('distance-row').nth(0)).toContainText('請按「算距離」後再確認')
 
-  // DSX 連不到：同步失敗，畫面說明原因
+  // DSX 連不到：開不起來，畫面說明原因（不是空白）
   fake.dsxDown = true
   await gotoZoning(page)
-  await page.getByTestId('zones-sync').click()
-  await expect(page.getByTestId('zones-msg')).toContainText('DSX')
+  await page.getByTestId('layout-open-edit').click()
+  await expect(page.getByTestId('layout-msg')).toContainText('DSX')
+  await expect(page.getByTestId('layout-session-modal')).toHaveCount(0)
 })
 
 test('admin 看到距離與身體動作設定並發布新版（ADR-040 D3；只影響之後新建的工時表）', async ({ page }) => {
@@ -435,8 +488,7 @@ test('步驟 4 列出候選物件，合併到相近的正式詞彙（ADR-040 D2�
 
 test('步驟 1 子步驟：解析標 AI 推定 → 物件複選歸區 → 計算 A、B → 前往審核（ADR-040 V3）', async ({ page }) => {
   const fake = new FakeDistance()
-  fake.zones.push({ id: 'z1', sku_id: SKU, category_id: CAT.id, name: '料盒區', dsx_zone_code: 'Z-PICK-1',
-    dsx_missing: false, center: { x: 0, y: 40, z: 30 }, center_snapshot_id: 's1', updated_at: NOW })
+  fake.addVersion([{ code: 'Z-PICK-1', name: '料盒區', center: { x: 0, y: 40, z: 30 } }])
   const draft = (id: string, text: string, inferred: boolean) => ({
     id, worksheet_id: WS, group_key: 'g1', order_in_group: 0, sort_order: 1, source: 'ai_service', status: 'pending',
     content: { hand: 'RH', frequency: 1, narrative: text, from_vocab_id: 'v-bin', to_vocab_id: null, object_vocab_id: VOCAB,
@@ -484,14 +536,14 @@ test('步驟 1 子步驟：解析標 AI 推定 → 物件複選歸區 → 計算
   await expect(parsed.nth(1).getByTestId('parse-inferred')).toHaveCount(0)
 
   await page.getByTestId('substep-zoning').click()
-  await expect(page.getByTestId('zones-block')).toBeVisible()
+  await expect(page.getByTestId('layout-block')).toBeVisible()
   await expect(page.getByTestId('zoning-no-object')).toContainText('1 列沒有物件')
   await expect(page.getByTestId('zoning-object').nth(0).getByTestId('zoning-inferred')).toBeVisible()
   for (const cb of await page.getByTestId('zoning-pick').all()) await cb.check()
-  await page.getByTestId('zoning-zone').selectOption('z1')
+  await page.getByTestId('zoning-zone').selectOption('lv-1-Z-PICK-1')
   await page.getByTestId('zoning-assign').click()
   await expect(page.getByTestId('zoning-msg')).toContainText('已設定 2 個物件的區域')
-  expect(fake.assignments).toMatchObject({ 'v-bin': 'z1', [VOCAB]: 'z1' })
+  expect(fake.assignments).toMatchObject({ 'v-bin': 'lv-1-Z-PICK-1', [VOCAB]: 'lv-1-Z-PICK-1' })
 
   await page.getByTestId('substep-compute').click()
   await page.getByTestId('compute-run').click()

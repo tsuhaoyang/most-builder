@@ -18,6 +18,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from _layout_builders import make_layout
 from sqlalchemy import select, text
 
 from ddm_v2.models.v2.vocab import WorkVocabItem
@@ -320,15 +321,10 @@ async def test_constraints_and_downgrade_blockers(db_session):
 
 # ═════════ 審查修正（2026-12-11）═════════
 
-async def _zone(db_session, sku_id, name):
-    """區域只由 DSX 同步建立（ADR-041 §3.5）；測試直接寫一筆。"""
-    from ddm_v2.models.v2.zone import SkuZone, ZoneCategory
-
-    cat = (await db_session.execute(select(ZoneCategory).where(ZoneCategory.code == "pick"))).scalar_one()
-    z = SkuZone(id=uuid.uuid4(), sku_id=sku_id, category_id=cat.id, name=name, dsx_zone_code=name, created_by="t")
-    db_session.add(z)
-    await db_session.commit()
-    return str(z.id)
+async def _zones(db_session, sku_id, *names):
+    """區域在 DSX 設置版本裡（ADR-041 §3.5 修訂）；測試直接寫一個含這些區域的版本。回傳區域 id（依 names 順序）。"""
+    _v, zs = await make_layout(db_session, sku_id, [(n, "pick", (1.0 + i, 2.0, 3.0)) for i, n in enumerate(names)])
+    return [str(zs[n].id) for n in names]
 
 
 async def _candidate(client, sku_id, name, kind="object"):
@@ -339,18 +335,18 @@ async def _candidate(client, sku_id, name, kind="object"):
 
 async def test_merge_moves_object_zone_and_keeps_target_zone(client, db_session):
     ws, rs, sku = await _seed_ws(db_session)
-    z1, z2 = await _zone(db_session, sku.id, _uniq("Z1")), await _zone(db_session, sku.id, _uniq("Z2"))
+    z1, z2 = await _zones(db_session, sku.id, _uniq("Z1"), _uniq("Z2"))
     t_free = await _active(db_session, "object", _uniq("無區"))
     t_zoned = await _active(db_session, "object", _uniq("有區"))
     a, b = await _candidate(client, sku.id, _uniq("A")), await _candidate(client, sku.id, _uniq("B"))
-    put = await client.put(f"/api/v2/skus/{sku.id}/object-zones", json={"items": [
+    put = await client.put(f"/api/v2/worksheets/{ws.id}/object-zones", json={"items": [
         {"vocab_item_id": a["id"], "zone_id": z1}, {"vocab_item_id": b["id"], "zone_id": z1},
         {"vocab_item_id": str(t_zoned.id), "zone_id": z2}]})
     assert put.status_code == 200, put.text
     assert (await client.post(f"/api/v2/vocab/{a['id']}/merge", json={"into_vocab_id": str(t_free.id)})).status_code == 200
     assert (await client.post(f"/api/v2/vocab/{b['id']}/merge", json={"into_vocab_id": str(t_zoned.id)})).status_code == 200
     got = {i["vocab_item_id"]: i["zone_id"] for i in
-           (await client.get(f"/api/v2/skus/{sku.id}/object-zones")).json()["items"]}
+           (await client.get(f"/api/v2/worksheets/{ws.id}/object-zones")).json()["items"]}
     assert got.get(str(t_free.id)) == z1, "候選的歸區轉給目標"
     assert got.get(str(t_zoned.id)) == z2, "目標已有歸區就保留目標的"
     assert a["id"] not in got and b["id"] not in got
@@ -359,11 +355,11 @@ async def test_merge_moves_object_zone_and_keeps_target_zone(client, db_session)
 
 
 async def test_zone_rejects_candidate_of_other_sku(client, db_session):
-    _ws, _rs, sku = await _seed_ws(db_session)
+    ws, _rs, sku = await _seed_ws(db_session)
     _ws2, _rs2, sku2 = await _seed_ws(db_session)
-    z = await _zone(db_session, sku.id, _uniq("Z"))
+    (z,) = await _zones(db_session, sku.id, _uniq("Z"))
     other = await _candidate(client, sku2.id, _uniq("別人"))
-    r = await client.put(f"/api/v2/skus/{sku.id}/object-zones", json={"items": [{"vocab_item_id": other["id"], "zone_id": z}]})
+    r = await client.put(f"/api/v2/worksheets/{ws.id}/object-zones", json={"items": [{"vocab_item_id": other["id"], "zone_id": z}]})
     assert r.status_code == 404, r.text
 
 
@@ -476,3 +472,31 @@ async def test_poc006_from_sentence_links_locations_component_and_inferred(clien
         assert (vc.kind, vc.candidate_source) == ("component", "ai")
     finally:
         rt.reset_for_tests()
+
+
+async def test_merge_moves_the_candidates_assignment_in_every_layout_version(client, db_session):
+    """歸區按設置版本記：SKU 有兩個版本時，候選在兩版裡的歸區都轉給目標（目標在該版已有歸區就保留目標的）。"""
+    from ddm_v2.models.v2.zone import SkuObjectZone
+
+    ws, _rs, sku = await _seed_ws(db_session)
+    v1, zs1 = await make_layout(db_session, sku.id, [("A", "pick", (1, 1, 1)), ("B", "pick", (2, 2, 2))])
+    v2, zs2 = await make_layout(db_session, sku.id, [("A", "pick", (1, 1, 1)), ("B", "pick", (2, 2, 2))])
+    ids = {"v1": v1.id, "v2": v2.id, "a1": zs1["A"].id, "b1": zs1["B"].id, "a2": zs2["A"].id, "b2": zs2["B"].id}
+    target = await _active(db_session, "object", _uniq("正式"))
+    target_id = target.id
+    cand = await _candidate(client, sku.id, _uniq("候"))
+    cand_id = uuid.UUID(cand["id"])
+    db_session.add_all([
+        SkuObjectZone(layout_version_id=ids["v1"], vocab_item_id=cand_id, zone_id=ids["a1"], assigned_by="t"),
+        SkuObjectZone(layout_version_id=ids["v2"], vocab_item_id=cand_id, zone_id=ids["a2"], assigned_by="t"),
+        SkuObjectZone(layout_version_id=ids["v2"], vocab_item_id=target_id, zone_id=ids["b2"], assigned_by="t"),
+    ])
+    await db_session.commit()
+    r = await client.post(f"/api/v2/vocab/{cand['id']}/merge", json={"into_vocab_id": str(target_id)})
+    assert r.status_code == 200, r.text
+    db_session.expire_all()
+    rows = (await db_session.execute(select(SkuObjectZone).where(
+        SkuObjectZone.vocab_item_id.in_([cand_id, target_id])))).scalars().all()
+    got = {(x.layout_version_id, x.vocab_item_id): x.zone_id for x in rows}
+    assert got == {(ids["v1"], target_id): ids["a1"], (ids["v2"], target_id): ids["b2"]}, "v1 轉過去；v2 保留目標原本的"
+    _ = ws

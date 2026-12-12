@@ -69,6 +69,7 @@ from ddm_v2.api.routes.v2.dsx import router as v2_dsx_router
 from ddm_v2.api.routes.v2.export import router as v2_export_router
 from ddm_v2.api.routes.v2.i18n import router as v2_i18n_router
 from ddm_v2.api.routes.v2.import_excel import router as v2_import_router
+from ddm_v2.api.routes.v2.layout import router as v2_layout_router
 from ddm_v2.api.routes.v2.lb_writeback import router as v2_lb_writeback_router
 from ddm_v2.api.routes.v2.motion_module import router as v2_motion_module_router
 from ddm_v2.api.routes.v2.motion_template import router as v2_motion_template_router
@@ -136,6 +137,7 @@ V2_ROUTERS: tuple[tuple[str, APIRouter], ...] = (
     ("lb_writeback", v2_lb_writeback_router),
     ("dsx", v2_dsx_router),
     ("zone", v2_zone_router),
+    ("layout", v2_layout_router),
     ("distance", v2_distance_router),
 )
 

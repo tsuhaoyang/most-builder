@@ -718,6 +718,8 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
                            allowance_percent=ws.allowance_percent, status="draft",
                            revision_no=1, content_hash=None,
                            distance_check_required=ws.distance_check_required,
+                           # 另存新檔沿用同一版 SKU 設置（距離與歸區的依據不變）
+                           layout_version_id=ws.layout_version_id,
                            last_edited_by=actor, last_edited_at=datetime.now(timezone.utc))
     session.add(new_pv)
     session.add(new_ws)

@@ -1,9 +1,8 @@
-"""SKU 標準工作站的區域、DSX 座標快照、物件歸區（ADR-038 D5.1–D5.5；migration v2_0054；ADR-041 §3.5／v2_0059）。
+"""區域類型、設置版本裡的區域、物件歸區（ADR-038 D5；ADR-041 §3.5 修訂／migration v2_0060）。
 
-ADR-041 §3.5：區域由 DSX 同步建立（DSX 編號 `dsx_zone_code`），類型固定五種（`ZONE_TYPES`），不提供手動新增。
-
-MOST 沒有工位：一個 SKU 一個標準工作站（D5.1），所以全部按 `skus.id` 保存，不按工序版本。
-座標是站內局部座標（公分，原點＝作業員站位），只來自使用者按「同步」時拉到的 DSX 快照（D5.4、I6）。
+一個 SKU 一個標準工作站（D5.1）；工作站的設置是**版本**（`layout.SkuLayoutVersion`，不可變）。區域屬於版本，
+編號是 DSX 的區域編號，類型固定五種（`ZONE_TYPES`），不提供手動新增。座標是站內局部座標（公分，原點＝作業員站位），
+只來自 DSX 回報、使用者按「擷取目前設置」存成的版本（I6）。物件歸區按版本記，可編輯。
 """
 from __future__ import annotations
 
@@ -58,64 +57,41 @@ class ZoneCategory(Base):
     )
 
 
-class SkuPlacementSnapshot(Base):
-    __tablename__ = "sku_placement_snapshots"
-
-    id: Mapped[UUID] = uuid_pk()
-    sku_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("skus.id", ondelete="CASCADE"), nullable=False)
-    dsx_station_id: Mapped[str] = mapped_column(Text, nullable=False)
-    placement_revision: Mapped[int] = mapped_column(Integer, nullable=False)
-    # [{object_id, x, y, z, point_source}]；point_source＝anchor｜station_local
-    placements: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
-    # [{code, name, type, x, y, z}]：DSX 回的區域原樣（ADR-041 §3.5）
-    zones: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
-    # {code, x, y, z}：作業員身體中心；DSX 沒給為 null
-    operator: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    placement_count: Mapped[int] = mapped_column(Integer, nullable=False)
-    synced_by: Mapped[str] = mapped_column(Text, nullable=False)
-    synced_at: Mapped[datetime] = _now_col()
-
-    __table_args__ = (Index("ix_sku_placement_snapshots_sku_synced", "sku_id", "synced_at"),)
-
-
 class SkuZone(Base):
+    """某個設置版本裡的一個區域（不可變：DB trigger 擋 UPDATE、直接 DELETE）。"""
+
     __tablename__ = "sku_zones"
 
     id: Mapped[UUID] = uuid_pk()
-    sku_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("skus.id", ondelete="CASCADE"), nullable=False)
+    layout_version_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("sku_layout_versions.id", ondelete="CASCADE"), nullable=False
+    )
     category_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("zone_categories.id", ondelete="RESTRICT"), nullable=False
     )
-    # DSX 顯示名稱（同步時覆寫）
+    # DSX 顯示名稱
     name: Mapped[str] = mapped_column(Text, nullable=False)
     dsx_zone_code: Mapped[str] = mapped_column(Text, nullable=False)
-    # 最近一次同步 DSX 已無這個區域（仍有物件歸在它底下，所以留著；中心座標已清空）
-    dsx_missing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    center_x: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
-    center_y: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
-    center_z: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
-    center_snapshot_id: Mapped[UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey("sku_placement_snapshots.id", ondelete="SET NULL")
-    )
-    created_by: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = _now_col()
-    updated_by: Mapped[str | None] = mapped_column(Text)
-    updated_at: Mapped[datetime] = _now_col()
+    center_x: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    center_y: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    center_z: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    # DSX 列出的、放在這個區域的物件 [{code, label_zh}]；盡力而為（沒 3D 模型的物件不會出現），只用於建議歸區
+    dsx_objects: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
 
     __table_args__ = (
-        UniqueConstraint("sku_id", "dsx_zone_code", name="uq_sku_zones_sku_code"),
-        UniqueConstraint("id", "sku_id", name="uq_sku_zones_id_sku"),
-        CheckConstraint(
-            "(center_x IS NULL) = (center_y IS NULL) AND (center_y IS NULL) = (center_z IS NULL)",
-            name="center_complete",
-        ),
+        UniqueConstraint("layout_version_id", "dsx_zone_code", name="uq_sku_zones_version_code"),
+        UniqueConstraint("id", "layout_version_id", name="uq_sku_zones_id_version"),
     )
 
 
 class SkuObjectZone(Base):
+    """物件歸到哪個區域，按設置版本記（可編輯：這是 MOST 使用者資料，不是 DSX 的歷史定義）。"""
+
     __tablename__ = "sku_object_zones"
 
-    sku_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("skus.id", ondelete="CASCADE"), primary_key=True)
+    layout_version_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("sku_layout_versions.id", ondelete="CASCADE"), primary_key=True
+    )
     vocab_item_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("work_vocab_items.id", ondelete="CASCADE"), primary_key=True
     )
@@ -128,9 +104,10 @@ class SkuObjectZone(Base):
     assigned_at: Mapped[datetime] = _now_col()
 
     __table_args__ = (
+        # 區域必須是同一個版本的（NO ACTION：版本被刪時區域與歸區在同一個 statement 一起 CASCADE）
         ForeignKeyConstraint(
-            ["zone_id", "sku_id"], ["sku_zones.id", "sku_zones.sku_id"],
-            name="fk_sku_object_zones_zone_same_sku", ondelete="RESTRICT",
+            ["zone_id", "layout_version_id"], ["sku_zones.id", "sku_zones.layout_version_id"],
+            name="fk_sku_object_zones_zone_same_version",
         ),
         CheckConstraint(
             "(object_x IS NULL) = (object_y IS NULL) AND (object_y IS NULL) = (object_z IS NULL)",

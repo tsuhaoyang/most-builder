@@ -24,6 +24,7 @@ from ddm_v2.models.v2.distance import ModelingPolicyDefault, WiRowDistanceSugges
 from ddm_v2.models.v2.dsx_suggestion import WiRowDsxSuggestion
 from ddm_v2.models.v2.i18n import I18nReviewState
 from ddm_v2.models.v2.import_staging import ExcelImport, ImportProfile, ImportRow
+from ddm_v2.models.v2.layout import LayoutSession, SkuLayoutVersion
 from ddm_v2.models.v2.lb_writeback import LbRowPlacement, LbWritebackSnapshot
 from ddm_v2.models.v2.level_validation import LevelValidationRun
 from ddm_v2.models.v2.motion_module import MotionModule, MotionModuleVersion
@@ -59,7 +60,7 @@ from ddm_v2.models.v2.worksheet import (
     ProcessVersion,
     WiRow,
 )
-from ddm_v2.models.v2.zone import SkuObjectZone, SkuPlacementSnapshot, SkuZone, ZoneCategory
+from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone, ZoneCategory
 
 __all__ = [
     "Base",
@@ -69,7 +70,8 @@ __all__ = [
     "ModelingPolicyDefault",
     "WiRowDistanceSuggestion",
     "SkuObjectZone",
-    "SkuPlacementSnapshot",
+    "LayoutSession",
+    "SkuLayoutVersion",
     "SkuZone",
     "ZoneCategory",
     "TimestampMixin",

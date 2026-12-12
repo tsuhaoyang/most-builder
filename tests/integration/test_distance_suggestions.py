@@ -16,10 +16,10 @@ from __future__ import annotations
 import importlib.util
 import pathlib
 import uuid
-from decimal import Decimal
 
 import pytest
-from sqlalchemy import select, text
+from _layout_builders import assign, make_layout
+from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
 
@@ -39,11 +39,10 @@ MIG = _load_migration()
 class Station:
     """一個 SKU、一份草稿工時表、三個區域（座標已同步）與歸區好的物件。"""
 
-    async def build(self, db_session, *, status: str = "draft"):
+    async def build(self, db_session, *, status: str = "draft", operator=None):
         from ddm_v2.models.v2.org import Product, Site, Sku
         from ddm_v2.models.v2.vocab import WorkVocabItem
         from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
-        from ddm_v2.models.v2.zone import SkuObjectZone, SkuPlacementSnapshot, SkuZone, ZoneCategory
         from ddm_v2.services.v2.policy_service import LEVEL_FACTORY_V1_ID, MODELING_FACTORY_V1_ID
         from ddm_v2.services.v2.rule_set_service import get_active_rule_set
 
@@ -65,40 +64,22 @@ class Station:
         )
         db_session.add_all([pv, self.ws])
         await db_session.flush()
-        self.snap = SkuPlacementSnapshot(
-            id=uuid.uuid4(), sku_id=self.sku.id, dsx_station_id="st", placement_revision=1, placement_count=3,
-            placements=[{"object_id": "bin", "x": 0, "y": 40, "z": 110, "point_source": "anchor"},
-                        {"object_id": "fixture", "x": 0, "y": 20, "z": 100, "point_source": "anchor"},
-                        {"object_id": "cart", "x": 0, "y": 150, "z": 100, "point_source": "station_local"}],
-            synced_by="t",
-        )
-        db_session.add(self.snap)
-        await db_session.flush()
-        cat = (await db_session.execute(select(ZoneCategory).where(ZoneCategory.code == "pick"))).scalar_one()
-
-        def zone(name, obj, xyz):
-            return SkuZone(id=uuid.uuid4(), sku_id=self.sku.id, category_id=cat.id, name=name, dsx_zone_code=obj,
-                           center_x=Decimal(str(xyz[0])), center_y=Decimal(str(xyz[1])), center_z=Decimal(str(xyz[2])),
-                           center_snapshot_id=self.snap.id, created_by="t")
-
-        self.z_bin = zone("料盒", "bin", (0, 40, 110))
-        self.z_fixture = zone("治具", "fixture", (0, 20, 100))
-        self.z_cart = zone("料車", "cart", (0, 150, 100))
-        self.z_unsynced = SkuZone(id=uuid.uuid4(), sku_id=self.sku.id, category_id=cat.id, name="沒同步", dsx_zone_code="gone",
-                                  created_by="t")
-        db_session.add_all([self.z_bin, self.z_fixture, self.z_cart, self.z_unsynced])
-        await db_session.flush()
+        self.layout, zs = await make_layout(
+            db_session, self.sku.id,
+            [("bin", "pick", (0, 40, 110)), ("fixture", "fixture", (0, 20, 100)), ("cart", "pick", (0, 150, 100))],
+            operator=operator, commit=False)
+        self.z_bin, self.z_fixture, self.z_cart = zs["bin"], zs["fixture"], zs["cart"]
 
         def vocab(kind, name):
             return WorkVocabItem(id=uuid.uuid4(), kind=kind, name_zh=f"{name}{uuid.uuid4().hex[:4]}")
 
         self.v_bin, self.v_fixture, self.v_cart = vocab("from", "料盒"), vocab("to", "治具"), vocab("to", "料車")
-        self.v_part, self.v_loose, self.v_unsynced = vocab("object", "零件"), vocab("to", "沒歸區"), vocab("to", "沒同步")
-        db_session.add_all([self.v_bin, self.v_fixture, self.v_cart, self.v_part, self.v_loose, self.v_unsynced])
+        self.v_part, self.v_loose = vocab("object", "零件"), vocab("to", "沒歸區")
+        db_session.add_all([self.v_bin, self.v_fixture, self.v_cart, self.v_part, self.v_loose])
         await db_session.flush()
         for v, z in ((self.v_bin, self.z_bin), (self.v_fixture, self.z_fixture), (self.v_cart, self.z_cart),
-                     (self.v_part, self.z_bin), (self.v_unsynced, self.z_unsynced)):
-            db_session.add(SkuObjectZone(sku_id=self.sku.id, vocab_item_id=v.id, zone_id=z.id, assigned_by="t"))
+                     (self.v_part, self.z_bin)):
+            assign(db_session, self.layout.id, v.id, z.id)
         await db_session.commit()
         return self
 
@@ -160,9 +141,7 @@ async def _user(client, role: str | None) -> dict:
 
 async def test_person_is_the_dsx_operator_when_the_latest_sync_has_one(client, db_session):
     """ADR-041 §3.5：最近一次同步有作業員身體中心 → 「人」用它（不用建模政策的人端偏移）。"""
-    st = await Station().build(db_session)
-    st.snap.operator = {"code": "OP-1", "x": 0.0, "y": 0.0, "z": 110.0}
-    await db_session.commit()
+    st = await Station().build(db_session, operator=(0.0, 0.0, 110.0))
     near = st.gm(1, frm=st.v_bin, to=st.v_fixture)
     await _save(client, st.ws.id, [near], 1)
     a0 = (await _compute(client, st.ws.id))[(near["id"], "a0")]
@@ -176,9 +155,8 @@ async def test_compute_endpoints_fields_and_provenance(client, db_session):
     far = st.gm(2, frm=st.v_bin, to=st.v_cart)            # 料盒→料車 110.5 → foot；料車→人 158.1 → a6 需 IE
     by_obj = st.gm(3, obj=st.v_part, to=st.v_fixture)     # 沒有 from → a0 用 object（也在料盒）
     loose = st.gm(4, frm=st.v_bin, to=st.v_loose)         # 到哪裡沒歸區
-    unsynced = st.gm(5, frm=st.v_bin, to=st.v_unsynced)   # 區域沒同步
     cm = st.cm(6, frm=st.v_bin, to=st.v_fixture)
-    await _save(client, st.ws.id, [near, far, by_obj, loose, unsynced, cm], 1)
+    await _save(client, st.ws.id, [near, far, by_obj, loose, cm], 1)
     s = await _compute(client, st.ws.id)
 
     a0 = s[(near["id"], "a0")]
@@ -186,7 +164,7 @@ async def test_compute_endpoints_fields_and_provenance(client, db_session):
     assert a0["endpoints"]["from"]["source"] == "person_offset"
     assert a0["endpoints"]["to"]["source"] == "zone_center" and a0["endpoints"]["to"]["point_source"] == "dsx_zone"
     assert a0["endpoints"]["to"]["zone_id"] == str(st.z_bin.id)
-    assert a0["snapshot_id"] == str(st.snap.id) and a0["threshold_cm"] == 70.0
+    assert a0["layout_version_id"] == str(st.layout.id) and a0["threshold_cm"] == 70.0
     assert a0["person_offset_cm"] == [0.0, 0.0, 140.0]
     assert s[(near["id"], "a3")]["distance_cm"] == 22.4 and s[(near["id"], "a6")]["distance_cm"] == 44.7
 
@@ -197,13 +175,12 @@ async def test_compute_endpoints_fields_and_provenance(client, db_session):
     assert s[(by_obj["id"], "a0")]["distance_cm"] == 50.0
 
     assert (s[(loose["id"], "a3")]["status"], s[(loose["id"], "a3")]["reason"]) == ("unavailable", "not_assigned")
-    assert s[(unsynced["id"], "a6")]["reason"] == "zone_not_synced"
 
     assert (s[(cm["id"], "m3")]["field"], s[(cm["id"], "m3")]["distance_cm"]) == ("distance_cm", 22.4)
     assert (cm["id"], "a3") not in s
 
     listed = (await client.get(f"/api/v2/worksheets/{st.ws.id}/distance-suggestions")).json()["items"]
-    assert len(listed) == 18
+    assert len(listed) == 15
 
 
 # ═════════ 套用 ═════════
@@ -240,13 +217,20 @@ async def test_apply_writes_distances_confirms_and_recomputes_tmu(client, db_ses
     assert stage == "compute"
 
 
+async def _move_bin_to_fixture_zone(db_session, st):
+    """距離的輸入變了：版本裡的區域座標不可變，所以改成把料盒歸到另一個區域。"""
+    await db_session.execute(text(
+        "UPDATE sku_object_zones SET zone_id = :z WHERE layout_version_id = :v AND vocab_item_id = :o"),
+        {"z": st.z_fixture.id, "v": st.layout.id, "o": st.v_bin.id})
+    await db_session.commit()
+
+
 async def test_apply_refuses_when_inputs_changed_since_compute(client, db_session):
     st = await Station().build(db_session)
     near = st.gm(1, frm=st.v_bin, to=st.v_fixture)
     saved = await _save(client, st.ws.id, [near], 1)
     await _compute(client, st.ws.id)
-    await db_session.execute(text("UPDATE sku_zones SET center_y = 45 WHERE id = :i"), {"i": st.z_bin.id})
-    await db_session.commit()
+    await _move_bin_to_fixture_zone(db_session, st)
     r = await _apply(client, st.ws.id, [near["id"]], saved["revision_no"])
     assert r.status_code == 409 and _err(r)["code"] == "DISTANCE_SUGGESTION_CHANGED", r.text
     assert _err(r)["detail"]["wi_row_ids"] == [near["id"]]
@@ -374,7 +358,7 @@ async def test_migration_constraints_and_downgrade_count(client, db_session):
     names = set((await db_session.execute(text(
         "SELECT conname FROM pg_constraint WHERE conrelid::regclass::text IN "
         "('zone_categories','sku_zones','sku_object_zones','wi_row_distance_suggestions')"))).scalars())
-    assert {"ck_zone_categories_code_format", "ck_sku_zones_center_complete", "ck_sku_object_zones_object_complete",
+    assert {"ck_zone_categories_code_format", "ck_sku_object_zones_object_complete",
             "ck_wi_row_distance_suggestions_slot"} <= names, "約束名與 ORM 一致（v2_0055 修正 v2_0054）"
     n = (await db_session.execute(text(MIG.SQL_COUNT_BLOCKERS), {"v1": MIG.MODELING_FACTORY_V1_ID})).scalar_one()
     assert n >= 1
@@ -387,8 +371,7 @@ async def test_apply_refuses_values_the_user_has_not_seen(client, db_session):
     saved = await _save(client, st.ws.id, [near], 1)
     await _compute(client, st.ws.id)
     seen = await _seen(client, st.ws.id)
-    await db_session.execute(text("UPDATE sku_zones SET center_y = 45 WHERE id = :i"), {"i": st.z_bin.id})
-    await db_session.commit()
+    await _move_bin_to_fixture_zone(db_session, st)
     await _compute(client, st.ws.id)
     r = await _apply(client, st.ws.id, [near["id"]], saved["revision_no"], computed_at=seen)
     assert r.status_code == 409 and _err(r)["code"] == "DISTANCE_SUGGESTION_CHANGED", r.text

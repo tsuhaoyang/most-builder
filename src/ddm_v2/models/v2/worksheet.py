@@ -90,6 +90,11 @@ class MostWorksheet(Base, TimestampMixin):
     )
     content_hash: Mapped[str | None] = mapped_column(Text)
     # ADR-038 D6（v2_0052）：經新工作區寫入後為 true，核准需每列都有距離狀態
+    # 釘住的 SKU 設置版本（ADR-041 §3.5 修訂）：第一次需要時釘當時的最新版，之後 SKU 出新版也不自動變；
+    # 草稿版本可按「改用新版」。NULL＝還沒釘（SKU 還沒有任何設置，或還沒用到）。服務層驗證與工時表同 SKU
+    layout_version_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("sku_layout_versions.id", ondelete="SET NULL")
+    )
     distance_check_required: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     last_edited_by: Mapped[str | None] = mapped_column(Text)
     last_edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

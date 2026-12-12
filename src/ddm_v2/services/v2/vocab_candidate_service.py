@@ -224,13 +224,19 @@ async def merge_into(session: AsyncSession, cand: WorkVocabItem, target: WorkVoc
         touched |= set(hit)
     await _repoint_drafts(session, ws_ids, cand.id, target.id)
     if cand.candidate_sku_id is not None:
-        oz = await session.get(SkuObjectZone, (cand.candidate_sku_id, cand.id))
-        if oz is not None:
-            mine = await session.get(SkuObjectZone, (cand.candidate_sku_id, target.id))
+        # 歸區按設置版本記：這個 SKU 每一版裡候選的歸區都轉給目標（目標在該版已有歸區就保留目標的）
+        from ddm_v2.models.v2.layout import SkuLayoutVersion
+
+        sku_versions = select(SkuLayoutVersion.id).where(SkuLayoutVersion.sku_id == cand.candidate_sku_id)
+        for oz in (await session.execute(
+            select(SkuObjectZone).where(SkuObjectZone.vocab_item_id == cand.id,
+                                        SkuObjectZone.layout_version_id.in_(sku_versions))
+        )).scalars().all():
+            mine = await session.get(SkuObjectZone, (oz.layout_version_id, target.id))
             if mine is None:
-                session.add(SkuObjectZone(sku_id=oz.sku_id, vocab_item_id=target.id, zone_id=oz.zone_id,
-                                          object_x=oz.object_x, object_y=oz.object_y, object_z=oz.object_z,
-                                          assigned_by=oz.assigned_by))
+                session.add(SkuObjectZone(layout_version_id=oz.layout_version_id, vocab_item_id=target.id,
+                                          zone_id=oz.zone_id, object_x=oz.object_x, object_y=oz.object_y,
+                                          object_z=oz.object_z, assigned_by=oz.assigned_by))
             await session.delete(oz)
     names = names_of(target)
     new_aliases = [n for n in (clean_name(cand.name_zh), clean_name(cand.name_en or "")) if n]
