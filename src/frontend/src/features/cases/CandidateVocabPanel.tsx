@@ -90,7 +90,7 @@ export function CandidateVocabPanel({ worksheetId, editable }: { worksheetId: st
     },
   })
 
-  const items = list.data ?? []
+  const items = Array.isArray(list.data) ? list.data : []
   // 工具不翻（LB 匯出用英文名產生工具 ID，未覆核的機器譯名不能進去）
   const missing = items.filter((c) => c.name_en_state === 'missing' && c.kind !== 'tool').map((c) => c.id)
   return (
