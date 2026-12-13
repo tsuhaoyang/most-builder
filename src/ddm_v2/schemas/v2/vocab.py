@@ -14,10 +14,13 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
 
 VocabKind = Literal["object", "component", "tool", "from", "to", "hand"]
 CandidateSource = Literal["ai", "ai_inferred", "rule", "manual", "import"]
+# 英文名的狀態（ADR-040 D4、ADR-032 D5／D6）：missing＝待翻譯；machine＝機器翻譯、待覆核；
+# unverified＝有英文名但沒有覆核紀錄（人填或匯入），未覆核；stale＝覆核後中文或譯文又改了；reviewed＝已覆核
+NameEnState = Literal["missing", "machine", "unverified", "stale", "reviewed"]
 
 
 def _blank_to_none(v: str | None) -> str | None:
@@ -58,6 +61,7 @@ class VocabItemOut(BaseModel):
     is_active: bool
     status: Literal["active", "candidate"] = "active"  # ADR-040 D2
     candidate_source: CandidateSource | None = None  # ai｜ai_inferred｜rule｜manual｜import；升格後保留
+    name_en_state: NameEnState | None = None  # V5；None＝這個回應沒有算
 
 
 class CandidateSimilar(BaseModel):
@@ -74,6 +78,7 @@ class CandidateVocabOut(BaseModel):
     name_zh: str
     name_en: str | None
     candidate_source: CandidateSource | None
+    name_en_state: NameEnState | None = None
     row_count: int        # 工時表列（核准時升格）
     draft_row_count: int  # 未寫入的編輯區草稿（寫入工時表後才算）
     similar: list[CandidateSimilar]
@@ -81,3 +86,35 @@ class CandidateVocabOut(BaseModel):
 
 class CandidateMergeIn(BaseModel):
     into_vocab_id: uuid.UUID
+
+
+class VocabTranslateIn(BaseModel):
+    """補翻譯英文名：`ids` 指定這幾筆；`sku_id` ＝ 這個 SKU 的候選物件；都不給 ＝ 正式詞彙。兩者不可同時給。"""
+
+    ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=200)] | None = None
+    sku_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _one_scope(self) -> "VocabTranslateIn":
+        if self.ids is not None and self.sku_id is not None:
+            raise ValueError("ids 與 sku_id 只能給一個")
+        return self
+
+
+class VocabTranslatedOut(BaseModel):
+    id: uuid.UUID
+    name_en: str
+
+
+class VocabTranslateSkippedOut(BaseModel):
+    id: uuid.UUID
+    reason: Literal["changed", "invalid", "failed", "no_cjk", "excluded"]
+
+
+class VocabTranslateOut(BaseModel):
+    """降級時 HTTP 仍是 200：`ai_error` 有值代表沒有（或只有部分）翻譯，資料維持待翻譯。"""
+
+    translated: list[VocabTranslatedOut]
+    skipped: list[VocabTranslateSkippedOut]
+    remaining: int  # 還沒處理的筆數；大於 0 就再呼叫一次
+    ai_error: str | None = None

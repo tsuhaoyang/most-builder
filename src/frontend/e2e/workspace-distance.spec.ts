@@ -486,6 +486,38 @@ test('步驟 4 列出候選物件，合併到相近的正式詞彙（ADR-040 D2�
   await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
 })
 
+test('步驟 4 候選物件補英文名稱：待翻譯 → 機器翻譯待覆核；翻譯服務不可用時維持待翻譯（ADR-040 D4）', async ({ page }) => {
+  const fake = new FakeDistance()
+  fake.rows.forEach((r) => { r.distance_status = 'manual' })
+  await install(page, fake)
+  let state: 'missing' | 'machine' = 'missing'
+  let down = true
+  const calls: unknown[] = []
+  await page.route(`**/api/v2/worksheets/${WS}/candidate-vocab`, (route) => route.fulfill({ json: [{
+    id: 'c-1', kind: 'object', name_zh: '機箱', name_en: state === 'machine' ? 'Chassis' : null, name_en_state: state,
+    candidate_source: 'manual', row_count: 1, draft_row_count: 0, similar: [] }] }))
+  await page.route('**/api/v2/vocab/translate-names', (route) => {
+    calls.push(JSON.parse(route.request().postData() ?? '{}'))
+    if (down) return route.fulfill({ json: { translated: [], skipped: [], remaining: 1, ai_error: 'unreachable' } })
+    state = 'machine'
+    return route.fulfill({ json: { translated: [{ id: 'c-1', name_en: 'Chassis' }], skipped: [], remaining: 0, ai_error: null } })
+  })
+  await enterWorkspace(page)
+  await page.getByTestId('ws-step-4').click()
+  const panel = page.getByTestId('candidate-vocab')
+  await expect(panel.getByTestId('candidate-state-c-1')).toHaveText('待翻譯')
+  await panel.getByTestId('candidate-translate').click()
+  await expect(panel.getByTestId('candidate-translate-note')).toContainText('連不到翻譯服務')
+  await expect(panel.getByTestId('candidate-state-c-1')).toHaveText('待翻譯')
+  down = false
+  await panel.getByTestId('candidate-translate').click()
+  await expect(panel.getByTestId('candidate-state-c-1')).toHaveText('機器翻譯、待覆核')
+  await expect(panel.getByTestId('candidate-c-1')).toContainText('Chassis')
+  await expect(panel.getByTestId('candidate-translate-note')).toContainText('已翻譯 1 個')
+  await expect(panel.getByTestId('candidate-translate')).toHaveCount(0)
+  expect(calls).toEqual([{ ids: ['c-1'] }, { ids: ['c-1'] }])
+})
+
 test('步驟 1 子步驟：解析標 AI 推定 → 物件複選歸區 → 計算 A、B → 前往審核（ADR-040 V3）', async ({ page }) => {
   const fake = new FakeDistance()
   fake.addVersion([{ code: 'Z-PICK-1', name: '料盒區', center: { x: 0, y: 40, z: 30 } }])

@@ -303,6 +303,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/vocab/translate-names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Translate Vocab Names
+         * @description 把 `name_en` 為空的詞彙，經 ai_service 譯成英文（標「機器翻譯、待覆核」，覆核走英文覆核分頁）。
+         *
+         *     一次最多 40 筆；`remaining` > 0 就再呼叫一次。ai_service 不可用、開關關閉或額度用完時 HTTP 仍是 200，
+         *     `ai_error` 帶分類，資料維持「待翻譯」（降級，ADR-037 D2）。不覆蓋已有的英文名。
+         */
+        post: operations["translate_vocab_names_api_v2_vocab_translate_names_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/motion-templates": {
         parameters: {
             query?: never;
@@ -2596,6 +2619,8 @@ export interface components {
             name_en: string | null;
             /** Candidate Source */
             candidate_source: ("ai" | "ai_inferred" | "rule" | "manual" | "import") | null;
+            /** Name En State */
+            name_en_state?: ("missing" | "machine" | "unverified" | "stale" | "reviewed") | null;
             /** Row Count */
             row_count: number;
             /** Draft Row Count */
@@ -4515,6 +4540,8 @@ export interface components {
             status: "active" | "candidate";
             /** Candidate Source */
             candidate_source?: ("ai" | "ai_inferred" | "rule" | "manual" | "import") | null;
+            /** Name En State */
+            name_en_state?: ("missing" | "machine" | "unverified" | "stale" | "reviewed") | null;
         };
         /** VocabPatchIn */
         VocabPatchIn: {
@@ -4526,6 +4553,53 @@ export interface components {
             external_code?: string | null;
             /** Is Active */
             is_active?: boolean | null;
+        };
+        /**
+         * VocabTranslateIn
+         * @description 補翻譯英文名：`ids` 指定這幾筆；`sku_id` ＝ 這個 SKU 的候選物件；都不給 ＝ 正式詞彙。兩者不可同時給。
+         */
+        VocabTranslateIn: {
+            /** Ids */
+            ids?: string[] | null;
+            /** Sku Id */
+            sku_id?: string | null;
+        };
+        /**
+         * VocabTranslateOut
+         * @description 降級時 HTTP 仍是 200：`ai_error` 有值代表沒有（或只有部分）翻譯，資料維持待翻譯。
+         */
+        VocabTranslateOut: {
+            /** Translated */
+            translated: components["schemas"]["VocabTranslatedOut"][];
+            /** Skipped */
+            skipped: components["schemas"]["VocabTranslateSkippedOut"][];
+            /** Remaining */
+            remaining: number;
+            /** Ai Error */
+            ai_error?: string | null;
+        };
+        /** VocabTranslateSkippedOut */
+        VocabTranslateSkippedOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "changed" | "invalid" | "failed" | "no_cjk" | "excluded";
+        };
+        /** VocabTranslatedOut */
+        VocabTranslatedOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name En */
+            name_en: string;
         };
         /** WiAiStatusOut */
         WiAiStatusOut: {
@@ -5872,6 +5946,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VocabItemOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translate_vocab_names_api_v2_vocab_translate_names_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VocabTranslateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabTranslateOut"];
                 };
             };
             /** @description Validation Error */

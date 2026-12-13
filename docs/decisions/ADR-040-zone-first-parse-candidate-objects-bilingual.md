@@ -134,7 +134,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 | V2 ✅ | 候選物件（資料、比對同義詞、核准時升格）；解析結果寫入物件文字（2026-12-11 完成，見下方「V2 完成狀態」） |
 | V3 ✅ | 步驟 1 子步驟：解析 → 物件歸區（複選）→ 計算（A、B 填入草稿）→ 審核；步驟 2 移除區域設定（2026-12-11 完成，見下方「V3 完成狀態」） |
 | V4 | 手填改回交錯句型列 |
-| V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力）。第一刀 client 層已完成（2026-12-12，見下方「V5 第一刀完成狀態」），其餘未做 |
+| V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力）。第一刀 client 層已完成（2026-12-12，見下方「V5 第一刀完成狀態」）；第二刀詞彙名稱 `name_en` 翻譯已接線（2026-12-13，見「V5 第二刀完成狀態」），其餘未做 |
 | V6 ✅ | 接 ai_service 新 bundle（from／to 欄位）（2026-12-11 完成，接 poc006，見下方「V6 完成狀態」） |
 
 **V1 完成狀態**（2026-12-10，ADR-040 V1，依審查建議，Howard 授權）：
@@ -199,6 +199,21 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - **外送範圍變更**：翻譯外送任意短文字（≤ 2000 字）與 MOST 術語表（物件譯名、同義詞），不只是 WI 語句。譯文與術語表會進 ai_service 的 provenance 與 job 列，保留期機制尚未提供（ai_service `consumer-contract-most.md` §10.13）。ADR-037 D7 已追記此例外。
 - **實跑**（2026-12-12，常駐 ai_service `172.17.0.1:8610`，`qwen2.5:7b`，`scripts/smoke_translate.py`）：單筆 3 句都成功。批次 8 筆（中→英 5、英→中 3）ok=8、failed=0，輪詢 7 次，約 6.2 秒。批次有 1 筆回報 `simplified_chars`（英→中譯出「传输」），同一句在單筆看不到，因為單筆沒有規則回報。已建議 ai_service 單筆也提供規則回報（ADR-013 N3）。
 - **未做**：沒有消費者、端點、資料庫欄位與前端。後續項目：runtime 單例、翻譯服務、「待翻譯／機器翻譯待覆核／已覆核」狀態欄位（與 ADR-032 英文覆核分頁對齊）、術語表組裝、前端。術語表長度限制：MOST 詞彙名稱上限 200 字、ai_service 術語上限 48 字，超長詞彙不送，處理方式於接線時決定。
+
+**V5 第二刀完成狀態**（2026-12-13，詞彙名稱 `name_en` 翻譯串接，依審查建議，Howard 授權）：
+- **已做**：
+  - 端點 `POST /api/v2/vocab/translate-names`（analyst）。body 三擇一：`ids`（1–200）、`sku_id`（該 SKU 的候選物件）、都不給（正式詞彙）；`ids` 與 `sku_id` 不可同給。一次最多翻 40 筆，`remaining` > 0 再呼叫。只翻 `name_en IS NULL`，寫入前鎖列重查名稱與英文名，不覆蓋。
+  - 降級：開關關、設定不合格、ai_service 錯誤、額度用完時 HTTP 仍 200，`ai_error` 帶分類，資料維持待翻譯。外送前先 commit 結束讀取交易。
+  - 狀態不新增 DB 欄位，沿用 ADR-032 D5 側表 `i18n_review_state`（`vocab_item`／`name`）：機器翻譯寫 `source='machine'`、`translated_by=ai_service:模型:prompt`，有規則回報時寫 `note`；稽核 `name_en_machine_translate`；覆核走既有英文覆核分頁。`name_en_state`（`VocabItemOut`、`CandidateVocabOut` 的加法欄位）五態：`missing`、`machine`、`unverified`、`stale`、`reviewed`，判準只用 `i18n_service.classify`。
+  - 術語表：只取正式詞彙且狀態為 `reviewed` 或 `unverified`（排除 `machine`、`stale`），名稱出現在這批文字裡，每詞 ≤ 48 字、最多 100 條、衝突略過，`zh_aliases` 只送含漢字的同義詞。人在覆核分頁標已覆核後，改過的譯名才進術語表。超長詞彙（> 48 字）略過，第一刀的待決項就此關閉。
+  - 譯名驗證（外部回應當不可信）：過長不截斷直接拒、含漢字拒、只收拉丁字母／數字／標點、開頭 `=` `+` `@` 拒、去句尾標點。
+  - 額度與開關：`TranslateGuard` 每人每分鐘與每日（UTC）外送筆數，值沿用 `DDM_AI_SERVICE_PER_USER_PER_MINUTE`／`DAILY_BUDGET`、計數獨立、只在本程序內，失敗退額度。須同時開 `DDM_AI_SERVICE_ENABLED` 與 `DDM_AI_TRANSLATE_ENABLED`（預設關）；bundle 由 `DDM_AI_TRANSLATE_BUNDLE_CODE` 指定。
+  - 工具（`kind=tool`）不翻：LB 匯出以 `name_en` 產生 tool_id（`lb_projection/tools.py`），未覆核的機器譯名不能進 LB。前端也排除。待 lb-projection 領域決定「只信已覆核譯名」再放開。
+  - 候選合併（`merge_into`）：候選的英文名若是機器譯文且尚未覆核，不記成正式詞彙的同義詞。
+  - 前端：候選物件面板「補英文名稱」按鈕。
+- **實跑**（2026-12-13，常駐 ai_service，`qwen2.5:7b`，測試庫）：4 個詞彙名稱批次 4/4 成功，術語表帶入人填詞彙。品質不保證：「電動起子頭」譯成 electric screwdriver（漏掉 head），沒有術語表時「機箱」譯成 case。所以一律標待覆核，必須人覆核。
+- **未做**：機器譯名在 LB 投影的使用；WI 句子、`sub_activity`、`wi_group` 的英文；寫入時自動翻（目前由按鈕觸發）；ai_service 契約 §10.13 的保留期機制尚未提供，上線前須確認。
+- **已知限制（記錄，不改行為）**：(1) `names_of` 仍把 `name_en` 納入比對，機器譯名在覆核前也能讓之後的文字命中該詞彙（同類、只比正式詞彙）。(2) `ids` 路徑不限 SKU 與狀態，analyst 可翻任意 id，與現有 PATCH 權限一致。(3) 失敗項目沒有負面快取，會被重送。(4) 額度只在程序內計數，多 worker 各自計。
 
 **V6 完成狀態**（2026-12-11，接 poc006，依審查建議，Howard 授權）：
 - **上線**：ai_service 2026-12-11 通知 `most-wi-motion-parse-poc006` 上線（`qwen2.5:7b`，shadow）。ai_service 只載 `qwen2.5:7b`，`poc005` 不再使用。
