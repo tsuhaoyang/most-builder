@@ -241,6 +241,7 @@ domains:
       - 列上的候選物件只能屬於該工時表的 SKU（別 SKU 的候選 422 `VOCAB_CANDIDATE_OTHER_SKU`）；核准只升格工時表列上用到的候選，只在草稿裡的要先寫入工時表；升格期間出現同名正式詞彙改走合併，核准稽核 payload 記 `{promoted, merged}`（ADR-040 D2，V2，2026-12-11，依審查建議，Howard 授權）
       - 候選合併（`POST /vocab/{id}/merge`）只改該 SKU 草稿版本的列與草稿，已核准／退役版本不動；歸區跟著改指，目標已有歸區時保留目標的；候選軟刪並記 `merged_into`，舊 id 存檔自動改指；被改的工時表重算 `content_hash`、不動 `revision`；鎖順序先工時表、後詞彙（ADR-040 D2，V2，2026-12-11）
       - 元件欄 `component_vocab_id` 只在有值時進 `content_hash`（沒有元件的既有工時表 hash 不變）；存檔、讀回、另存新檔、草稿都要帶；CM 沒有「哪裡」欄，只有從哪裡／到哪裡（ADR-040 V2，2026-12-11，Howard）
+      - '候選物件面板（`CandidateVocabPanel`）的「補英文名稱」按鈕對沒有英文名的候選（不含 `kind=tool`）呼叫 `POST /vocab/translate-names`（`ids`，一輪 ≤ 40 筆、`remaining` > 0 再送）；譯名標「機器翻譯待覆核」，寫入工時表與升格不等覆核，覆核走英文覆核分頁。合併時候選若是機器譯名，不記成正式詞彙的同義詞（ADR-040 V5 第二刀，2026-12-13，依審查建議，Howard 授權）'
       - 每列的處理紀錄一律經 `row_records.record()`／`record_deleted()` 寫入，不在各處直接寫 row_stages／row_events（ADR-041 §3，Howard 2026-12-12 核可）
       - row_stages／row_events 不對 wi_rows／wi_draft_rows 設 FK（存檔整批重寫 wi_rows），只跟著工時表 CASCADE；row_events 只追加由 DB trigger 強制（UPDATE、直接 DELETE 都拒絕，只放行刪工時表的 CASCADE）（ADR-041 §3 D3，2026-12-12）
       - 一列一生一個 id：草稿寫入工時表時 wi_rows.id＝草稿 id。存檔時新列的 id（前端產生）不得已屬於別張工時表的紀錄或草稿（409 `ROW_ID_TAKEN`）；upsert 只更新同工時表的紀錄（ADR-041 §3 D1，2026-12-12）
@@ -291,6 +292,7 @@ domains:
       - "src/ddm_v2/most_compiler/**"
       - "src/ddm_v2/nlp/**"
       - "src/ddm_v2/services/v2/wi_ai_service.py"
+      - "src/ddm_v2/services/v2/vocab_translation_service.py"
       - "src/ddm_v2/services/v2/ai_review_service.py"
       - "src/ddm_v2/services/v2/parse_job_service.py"
       - "src/ddm_v2/services/v2/parse_job_worker.py"
@@ -328,7 +330,8 @@ domains:
       - 凍結列舉不得收窄，舊 ai_parse_runs 列須讀得回（ADR-037 D1）
       - 候選物件只屬於該 SKU；核准工時表時才升格為主數據，升格前先比對既有詞彙與同義詞（ADR-040 D2，2026-12-10，ADR-040，Howard 核可）；AI 推定的 from／to（`from_inferred`／`to_inferred`）在編輯區與歸區清單標「AI 推定」、仍是候選要人確認，只由推定產生的候選升格規則同其他候選但保留「來源：推定」，推定的是位置名稱、距離仍由 MOST 依區域座標算（ADR-040 D1 追記，2026-12-11，Howard 2026-12-10 決定）
       - 【規劃中，ADR-037 實作後生效】外送只含 WI 語句與白名單 context（ADR-037 D6／D7）。翻譯路徑例外，見下一條（2026-12-12，依審查建議，Howard 授權）
-      - '翻譯能力（ADR-040 D4 V5 第一刀，`ai_integration/translate.py` 的 `TranslateClient`，bundle `most-text-translate-poc001`；對接契約 ai_service 的 `docs/specs/consumer-contract-most.md` §10，該文件在 ai_service repo）：(1) 譯文一律是機器翻譯待覆核，結果型別固定 `semantics=machine_unreviewed`；譯文不進 TMU，zh-TW 是權威語言。(2) ai_service 的輸出當不可信輸入：批次逐筆須對得上送出的 items（同序、同 id、同方向），`translation_semantics` 必為 `machine_unreviewed`，計數一致，ok 筆的七個規則回報欄位都要有；譯文與回報剝除 C0／C1／bidi／零寬字元；`run_id`／`job_id`／`request_id` 須英數開頭。(3) 輸入在 MOST 端先驗，上限與 ai_service 相同（200 筆、text 2000 字、術語表 100 條、每詞 48 字、同義詞 5 個），一批原文總字數 ≤ 100,000；item_id 或術語含控制字元整筆拒絕。(4) 外送範圍例外：翻譯外送任意短文字（≤ 2000 字）與 MOST 術語表（物件譯名、同義詞），不限於 WI 語句；譯文與術語表會進 ai_service 的 provenance 與 job 列，保留期機制尚未提供（契約 §10.13）（ADR-037 D7 追記）。(5) 批次同時只送一個（client 實例內的鎖，一個程序只放一個實例，排隊上限 120 秒）；`idempotency_key` 由命名空間加內容雜湊產生，呼叫端不得自選。(6) `validate_config(kind=)` 擋翻譯 bundle 設成解析 bundle。(7) 目前只有 client 層，沒有消費者、端點、資料庫欄位與前端；接線時超長詞彙（MOST 200 字、ai_service 術語 48 字）的處理待決（ADR-040 V5 第一刀完成狀態，2026-12-12，依審查建議，Howard 授權）'
+      - '翻譯能力（ADR-040 D4 V5 第一刀，`ai_integration/translate.py` 的 `TranslateClient`，bundle `most-text-translate-poc001`；對接契約 ai_service 的 `docs/specs/consumer-contract-most.md` §10，該文件在 ai_service repo）：(1) 譯文一律是機器翻譯待覆核，結果型別固定 `semantics=machine_unreviewed`；譯文不進 TMU，zh-TW 是權威語言。(2) ai_service 的輸出當不可信輸入：批次逐筆須對得上送出的 items（同序、同 id、同方向），`translation_semantics` 必為 `machine_unreviewed`，計數一致，ok 筆的七個規則回報欄位都要有；譯文與回報剝除 C0／C1／bidi／零寬字元；`run_id`／`job_id`／`request_id` 須英數開頭。(3) 輸入在 MOST 端先驗，上限與 ai_service 相同（200 筆、text 2000 字、術語表 100 條、每詞 48 字、同義詞 5 個），一批原文總字數 ≤ 100,000；item_id 或術語含控制字元整筆拒絕。(4) 外送範圍例外：翻譯外送任意短文字（≤ 2000 字）與 MOST 術語表（物件譯名、同義詞），不限於 WI 語句；譯文與術語表會進 ai_service 的 provenance 與 job 列，保留期機制尚未提供（契約 §10.13）（ADR-037 D7 追記）。(5) 批次同時只送一個（client 實例內的鎖，一個程序只放一個實例，排隊上限 120 秒）；`idempotency_key` 由命名空間加內容雜湊產生，呼叫端不得自選。(6) `validate_config(kind=)` 擋翻譯 bundle 設成解析 bundle。(7) 【第二刀已接線】消費者是 `vocab_translation_service`（詞彙名稱 `name_en`），端點 `POST /vocab/translate-names`（analyst）；超長詞彙的處理已定：術語表只收 ≤ 48 字的名稱，超過的略過、不讓一個壞詞彙害整份術語表被拒（ADR-040 V5 第一刀完成狀態，2026-12-12，依審查建議，Howard 授權；第二刀 2026-12-13，依審查建議，Howard 授權）。(8) 外送要同時開 `DDM_AI_SERVICE_ENABLED` 與 `DDM_AI_TRANSLATE_ENABLED`（預設關）；bundle 由 `DDM_AI_TRANSLATE_BUNDLE_CODE` 指定（預設 `most-text-translate-poc001`）。(9) 額度 `TranslateGuard`：每人每分鐘與每日（UTC）外送筆數，值沿用 `DDM_AI_SERVICE_PER_USER_PER_MINUTE`／`DAILY_BUDGET`、計數與解析各自獨立、只在本程序內計（多 worker 各自計）；失敗退額度。(10) 外送前先 commit 結束讀取交易，不在等 ai_service 時佔連線；降級（開關關、設定不合格、ai_service 錯誤、額度）HTTP 仍 200，`ai_error` 帶分類，資料維持待翻譯（2026-12-13，V5 第二刀，依審查建議，Howard 授權）'
+      - '詞彙名稱翻譯（`vocab_translation_service`，ADR-040 V5 第二刀）：(1) 一次最多 40 筆，`remaining` > 0 再呼叫；只翻 `name_en IS NULL`，寫入前鎖列重查名稱與英文名，不覆蓋人填的值。(2) 譯名當不可信輸入：過長不截斷直接拒、含漢字拒、只收拉丁字母／數字／標點（擋同形字、組合記號、私用區）、開頭 `=` `+` `@` 拒（試算表公式注入）、去句尾標點。(3) 工具（`kind=tool`）不翻（見 lb-projection）。(4) 術語表只取正式詞彙且 `name_en_state` 為 `reviewed` 或 `unverified`（排除 `machine`／`stale`），名稱或同義詞出現在這批文字裡、每詞 ≤ 48 字、最多 100 條、衝突略過；`zh_aliases` 只送含漢字的同義詞。(5) 已知限制（記錄，不改行為）：`names_of` 仍把 `name_en` 納入比對，機器譯名在覆核前也能讓之後的文字命中該詞彙（同類、只比正式詞彙）；`ids` 路徑不限 SKU 與狀態（analyst 可翻任意 id，與現有 PATCH 權限一致）；失敗項目沒有負面快取，會被重送；額度只在程序內計數（2026-12-13，V5 第二刀，依審查建議，Howard 授權）'
       - poc006 的 from／to／component 只是語意文字，只進 provenance `motion_labels` 與候選物件，不進 TMU；`*_inferred` 由模型自報、不可靠，只用於標示「AI 推定」與候選來源 `ai_inferred`，不得當自動採用依據；文字取自規則解析時不採用推定旗標；只適用路徑 A（單句），整份上傳不用（ADR-040 D1／V6，2026-12-11，接 poc006，依審查建議，Howard 授權）
 
   - id: lb-projection
@@ -357,6 +360,7 @@ domains:
       - CSV 24 欄名與順序凍結；任何變動＝contract_version 升版＋LB 契約同步（Spec §6/§7.8）
       - 黃金 fixture 投影後與 server_node_tasks.expected.csv 逐位元相等（tasks_out=34）
       - E_TOOL_ID_SHARED_ACROSS_LOT 維持 E（擋匯出），降級條件＝LB feature/most-integration-phase2 合入 master 後
+      - '工具（`kind=tool`）詞彙的英文名不由機器翻譯補：LB 匯出以 `name_en` 產生 tool_id（`lb_projection/tools.py`），未覆核的機器譯名不能進 LB。待本領域決定「只信已覆核譯名」再放開（ADR-040 V5 第二刀，2026-12-13，依審查建議，Howard 授權）'
       - SIMO 從屬列不輸出、p2 恆空、complexity_level 恆空（ADR-035 D9 過渡守衛；SIMO 為定案，其餘為過渡）
       - repeat_counts 由 slot_inputs 推導（不得硬寫空 dict）；clone 保留全部 9 個 LB tag 欄
       - 回寫（ADR-036）只回流 offline，且必走 MOST 組內傳染與 R1–R9 驗證；其餘欄位（workers/station/units/line）唯讀；結構欄不回流。general 判定用 MOST 自己的 is_general，不從 LB payload 猜
@@ -393,6 +397,7 @@ domains:
     anchors: [registry, i18n_service, useRowNarr, pickNarrative, LOCALE_STORAGE_KEY, error_handlers]
     paths:
       - "src/ddm_v2/services/v2/i18n_service.py"
+      - "src/ddm_v2/services/v2/vocab_translation_service.py"
       - "src/ddm_v2/api/routes/v2/i18n.py"
       - "src/ddm_v2/locale.py"
       - "src/ddm_v2/errors/**"
@@ -418,6 +423,7 @@ domains:
       - 語系碼↔資源鍵對照（locale.py 與前端 i18n.ts）前後端值域必須逐字相同，改一邊必須改另一邊（ADR-032 I6）
       - schema 一律加法演進；改名／刪欄走加新欄→雙寫→廢舊欄（ADR-011）
       - 所有使用者可見資料欄位中英皆可用；機器翻譯標「待覆核」，不進 TMU（ADR-040 D4、ADR-032，2026-12-10，ADR-040，Howard 核可）
+      - '詞彙名稱英文（`name_en_state`，加法欄位，`VocabItemOut`／`CandidateVocabOut`）五態：`missing`（待翻譯）、`machine`（機器翻譯待覆核）、`unverified`（有英文名但沒有側表列：人填或匯入）、`stale`、`reviewed`；判準只用 `i18n_service.classify`，不另寫。狀態不新增 DB 欄位，沿用 ADR-032 D5 側表 `i18n_review_state`（`entity_type=vocab_item`、`field=name`）：機器翻譯寫 `source=machine`、`translated_by=ai_service:模型:prompt`、有規則回報時寫 `note`，稽核 `name_en_machine_translate`；覆核走既有英文覆核分頁（`mark_reviewed`）。`unverified` 在 ADR-032 D6 歸 `unreviewed`，這裡獨立命名，不標成機器翻譯。機器譯名（`source=machine`）覆核前不當術語；人在覆核分頁標已覆核後才進術語表，人填未覆核的 `unverified` 也進（ADR-032 D5／D6、ADR-040 V5 第二刀，2026-12-13，依審查建議，Howard 授權）'
 
   - id: spatial-distance
     title: SKU 設置版本、區域、物件歸區與自動算距離（ADR-038 D5；ADR-041 §3.5 版本制）

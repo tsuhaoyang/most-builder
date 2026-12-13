@@ -269,6 +269,8 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
 - 前端以純文字渲染 AI 文字欄位。匯出 Excel／CSV 時，以 `=`、`+`、`-`、`@`、Tab、CR 開頭的字串加以轉義，Excel 儲存格設為文字型別，防 formula injection。
 - `GET /wi-ai/status` 只回啟用與可用狀態（viewer 可見），不含金鑰、內部 URL 與 bundle 細節。
 
+  > **2026-12-13，V5 第二刀，依審查建議，Howard 授權（翻譯路徑的開關與額度）**：翻譯有第一個消費者（詞彙名稱 `name_en`，`POST /vocab/translate-names`，analyst）。外送須同時開 `DDM_AI_SERVICE_ENABLED` 與 `DDM_AI_TRANSLATE_ENABLED`（預設關）；bundle 由 `DDM_AI_TRANSLATE_BUNDLE_CODE` 指定。MOST 端額度 `TranslateGuard`：每人每分鐘與每日（UTC）外送筆數，值沿用 `DDM_AI_SERVICE_PER_USER_PER_MINUTE`／`DAILY_BUDGET`，計數與解析各自獨立、只在本程序內（多 worker 各自計），失敗退額度。降級回 HTTP 200 加 `ai_error`。外送欄位為詞彙中文名與術語表；ai_service 契約 §10.13 的保留期機制尚未提供，上線前須確認。
+
 ### D8 並行、逾時、背壓與成本
 
 - 單句用 ai_service 的 `lane=interactive`，批量用 `lane=batch`，兩者各有並行上限，批量不得卡住單句。

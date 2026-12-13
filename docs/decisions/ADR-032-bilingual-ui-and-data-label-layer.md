@@ -280,6 +280,8 @@ i18n_review_state
 | IE 改過並確認 | `source='human'` ＋ `reviewed_by/at` | 已覆核 |
 | `motion_templates` 既有 16 筆 | `source='legacy_seed'` | **有值但出處不明，等同未覆核**（1.2c） |
 
+> **2026-12-13，V5 第二刀，依審查建議，Howard 授權（D5 補記：詞彙名稱的機器翻譯寫入路徑）**：`vocab_item`／`name` 的機器翻譯由 `vocab_translation_service` 寫入：`name_en` 寫在原欄，側表寫 `source='machine'`、`translated_by=ai_service:模型:prompt`，有規則回報時寫 `note`，稽核動作 `name_en_machine_translate`。不新增欄位、不另做覆核流程，覆核走既有英文覆核分頁（`mark_reviewed`，轉 `source='human'`）。`source='machine'` 的譯名在覆核前不當術語表來源。權威見 ADR-040 V5 第二刀。
+
 ### D6 待審清單：查詢定義、角色、來源集合
 
 **清單 = 下列三種列的聯集**（單一查詢）：
@@ -466,6 +468,8 @@ mutation 端點與「標記已覆核」UI 留給下一輪。**不要把 Phase B 
 而是「**覆核進度是可見且可下降的數字**」——字典／主數據頁標頭顯示 `英文覆核 n/126`
 （原文寫 `n/63`，2026-08-20 隨句面進入清單一併更新，理由見上方「分母修正」），
 點進去是待審清單，每條可指派、可標記完成。本 ADR **不設期限**（期限屬 User 的排程權）。
+
+> **2026-12-13，V5 第二刀，依審查建議，Howard 授權（D6 補記：`unverified` 的定位）**：D6 把「有譯文但沒有側表列」歸 `unreviewed`。詞彙名稱的 `name_en_state` 把這一類獨立叫 `unverified`（人填或匯入，沒有覆核紀錄），不標成「機器翻譯」；`machine` 只留給側表標了機器、舊灌值或未翻譯的。五態為 `missing`、`machine`、`unverified`、`stale`、`reviewed`，判準只用 `i18n_service.classify`（公開別名，不另寫第二份）。D6 的待審清單查詢定義不變。術語表可取 `reviewed` 與 `unverified`，不取 `machine`、`stale`。
 
 ### D7 敘事英文化：平行樣板系統，不是翻譯管道
 

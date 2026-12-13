@@ -60,6 +60,7 @@ MOST：① 讀 header 取身分(員工編號)  ② 查本地 app_users 取 MOST 
 | 發布（worksheet publish、rule-set publish）、另存新檔 | **approver+** |
 | 使用者角色管理（授予/停用） | **admin** |
 | Rule-set 建立草稿(clone) | analyst+（可調） |
+| `POST /vocab/translate-names`（詞彙名稱機器翻譯，ADR-040 V5 第二刀，2026-12-13，依審查建議，Howard 授權）；外送另需 `DDM_AI_TRANSLATE_ENABLED` | **analyst+**（viewer 403） |
 
 **`/api/v2/wi-ai/*`（外部 ai_service 整合；單句與 status 已實作，審核佇列、批量外送、啟用／停用仍規劃中）**——權威在 [ADR-037](../decisions/ADR-037-ai-service-integration.md) D7，下表只列最低角色，不重抄規則；與 D7 不一致時以 D7 為準：
 
