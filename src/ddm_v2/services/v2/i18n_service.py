@@ -65,6 +65,7 @@ __all__ = [
     "TranslatableRow",
     "UnknownReviewScopeKey",
     "assign_review",
+    "classify",
     "find_translatable_row",
     "get_review_state",
     "list_translatable_rows",
@@ -518,6 +519,9 @@ def _classify(
     if _target_changed(target_en, review_target_sha256):
         return "stale"
     return None
+
+
+classify = _classify  # 其他服務（例：詞彙翻譯）讀「這條譯文是什麼狀態」用的公開名稱，判準只有這一份
 
 
 # 「有側表列但尚未經人覆核」的 source 值域。`untranslated`（v2_0043）＝側表列只為

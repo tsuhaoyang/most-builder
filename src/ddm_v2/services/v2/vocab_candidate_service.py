@@ -12,7 +12,9 @@
 - 升格前再比一次：其間有人建了同名正式詞彙 → 改指到正式詞彙（同 SKU 其他還指著這個候選的列也一起改），候選刪除；
 - 否則候選直接轉正式（`status='active'`，清掉 SKU 範圍，保留 `candidate_source` 並記升格時間與人）。
 
-英文名稱的補齊（翻譯）在 V5；這裡只處理中文名，`name_en` 保留呼叫端給的值。
+英文名稱的補齊（翻譯）由 `vocab_translation_service` 做（V5，標「機器翻譯、待覆核」）；這裡只處理中文名，`name_en` 保留呼叫端給的值。
+`names_of` 會把 `name_en` 納入比對，所以機器譯名在覆核前也能讓之後的文字命中這個詞彙（已知，見 ADR-040 V5）；
+合併時機器譯名不記成同義詞（`merge_into`）。
 """
 from __future__ import annotations
 
@@ -239,7 +241,12 @@ async def merge_into(session: AsyncSession, cand: WorkVocabItem, target: WorkVoc
                                           object_z=oz.object_z, assigned_by=oz.assigned_by))
             await session.delete(oz)
     names = names_of(target)
-    new_aliases = [n for n in (clean_name(cand.name_zh), clean_name(cand.name_en or "")) if n]
+    # 候選的英文名若是機器翻譯、尚未覆核，不記成正式詞彙的同義詞（同義詞會參與比對，也會被帶進術語表）
+    from ddm_v2.services.v2 import i18n_service
+
+    st = await i18n_service.get_review_state(session, "vocab_item", str(cand.id), "name")
+    en_alias = "" if (st is not None and st.source in ("machine", "legacy_seed", "untranslated")) else (cand.name_en or "")
+    new_aliases = [n for n in (clean_name(cand.name_zh), clean_name(en_alias)) if n]
     attrs = dict(target.attributes or {})
     aliases = [a for a in (attrs.get("aliases") or []) if isinstance(a, str)]
     for n in new_aliases:

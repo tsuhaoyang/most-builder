@@ -24,6 +24,10 @@ from ddm_v2.schemas.v2.vocab import (
     VocabItemIn,
     VocabItemOut,
     VocabPatchIn,
+    VocabTranslatedOut,
+    VocabTranslateIn,
+    VocabTranslateOut,
+    VocabTranslateSkippedOut,
 )
 
 router = APIRouter(prefix="/api/v2", tags=["v2-vocab"])
@@ -35,10 +39,16 @@ def _vocab_not_found(item_id: uuid.UUID) -> NotFoundError:
     return NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "vocab", "id": str(item_id)})
 
 
-def _out(v: WorkVocabItem) -> VocabItemOut:
+def _out(v: WorkVocabItem, state: str | None = None) -> VocabItemOut:
     return VocabItemOut(id=v.id, kind=v.kind, name_zh=v.name_zh, name_en=v.name_en,
                         external_code=v.external_code, source_system=v.source_system, is_active=v.is_active,
-                        status=v.status or "active", candidate_source=v.candidate_source)
+                        status=v.status or "active", candidate_source=v.candidate_source, name_en_state=state)  # type: ignore[arg-type]
+
+
+async def _out_with_state(session: AsyncSession, v: WorkVocabItem) -> VocabItemOut:
+    from ddm_v2.services.v2.vocab_translation_service import states_for
+
+    return _out(v, (await states_for(session, [v])).get(v.id))
 
 
 @router.get("/vocab", response_model=list[VocabItemOut])
@@ -68,7 +78,10 @@ async def list_vocab(
     if limit is not None:
         stmt = stmt.limit(limit)
     rows = (await session.execute(stmt)).scalars().all()
-    return [_out(v) for v in rows]
+    from ddm_v2.services.v2.vocab_translation_service import states_for
+
+    states = await states_for(session, list(rows))
+    return [_out(v, states.get(v.id)) for v in rows]
 
 
 @router.post("/vocab", response_model=VocabItemOut, status_code=201)
@@ -88,12 +101,12 @@ async def create_vocab(payload: VocabItemIn, session: AsyncSession = Depends(get
                             source="manual", name_en=payload.name_en)
         if hit is None:  # 正規化後是空字串（例：只有全形空白）
             raise ValidationError("名稱不能是空白", detail={"code": ErrorCode.VALIDATION_ERROR, "field": "name_zh"})
-        return _out(hit)
+        return await _out_with_state(session, hit)
     v = WorkVocabItem(id=uuid.uuid4(), kind=payload.kind, name_zh=payload.name_zh, name_en=payload.name_en,
                       external_code=payload.external_code or None, source_system=payload.source_system, site_id=payload.site_id)
     session.add(v)
     await session.flush()
-    return _out(v)
+    return await _out_with_state(session, v)
 
 
 @router.patch("/vocab/{item_id}", response_model=VocabItemOut)
@@ -126,7 +139,7 @@ async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncS
     if payload.is_active is not None:
         v.is_active = payload.is_active
     await session.flush()
-    return _out(v)
+    return await _out_with_state(session, v)
 
 
 @router.delete("/vocab/{item_id}", status_code=204)
@@ -168,11 +181,16 @@ async def list_candidate_vocab(
     if await session.get(MostWorksheet, worksheet_id) is None:
         raise NotFoundError("工時表不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet",
                                                   "id": str(worksheet_id)})
+    from ddm_v2.services.v2.vocab_translation_service import states_for
+
+    listed = await cand.list_for_worksheet(session, worksheet_id)
+    states = await states_for(session, [c for c, _n, _nd in listed])
     out: list[CandidateVocabOut] = []
-    for c, n, nd in await cand.list_for_worksheet(session, worksheet_id):
+    for c, n, nd in listed:
         sim = await cand.similar_active(session, c)
         out.append(CandidateVocabOut(
             id=c.id, kind=c.kind, name_zh=c.name_zh, name_en=c.name_en, candidate_source=c.candidate_source,
+            name_en_state=states.get(c.id),  # type: ignore[arg-type]
             row_count=n, draft_row_count=nd, similar=[CandidateSimilar(id=s.id, name_zh=s.name_zh, name_en=s.name_en) for s in sim],
         ))
     return out
@@ -211,4 +229,33 @@ async def merge_candidate_vocab(
     await log_audit(session, entity_type="vocab_item", entity_id=src.id, action="merge", from_status="candidate",
                     to_status="merged", actor=user.employee_no,
                     payload={"into_vocab_id": str(dst.id), "name_zh": src.name_zh, **stats})
-    return _out(dst)
+    return await _out_with_state(session, dst)
+
+
+# ════════ 英文名稱翻譯（ADR-040 D4，V5）════════
+
+
+@router.post("/vocab/translate-names", response_model=VocabTranslateOut)
+async def translate_vocab_names(
+    payload: VocabTranslateIn,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    user: CurrentUser = Depends(require_role("analyst")),
+) -> VocabTranslateOut:
+    """把 `name_en` 為空的詞彙，經 ai_service 譯成英文（標「機器翻譯、待覆核」，覆核走英文覆核分頁）。
+
+    一次最多 40 筆；`remaining` > 0 就再呼叫一次。ai_service 不可用、開關關閉或額度用完時 HTTP 仍是 200，
+    `ai_error` 帶分類，資料維持「待翻譯」（降級，ADR-037 D2）。不覆蓋已有的英文名。
+    """
+    from ddm_v2.services.v2.vocab_translation_service import translate_missing_names
+
+    if payload.sku_id is not None:
+        from ddm_v2.models.v2.org import Sku
+
+        if await session.get(Sku, payload.sku_id) is None:
+            raise NotFoundError("SKU 不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "sku",
+                                                     "id": str(payload.sku_id)})
+    res = await translate_missing_names(session, actor=user.employee_no, ids=payload.ids, sku_id=payload.sku_id)
+    return VocabTranslateOut(
+        translated=[VocabTranslatedOut(id=t.id, name_en=t.name_en) for t in res.translated],
+        skipped=[VocabTranslateSkippedOut(id=k.id, reason=k.reason) for k in res.skipped],  # type: ignore[arg-type]
+        remaining=res.remaining, ai_error=res.ai_error)
