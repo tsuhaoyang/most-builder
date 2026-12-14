@@ -275,13 +275,23 @@ class _Result:
     note: str | None  # 規則回報（批次才有）
 
 
+def _report_note(reports: dict[str, list[str]] | None) -> str | None:
+    flagged = [k for k, v in (reports or {}).items() if v]
+    return ("規則回報：" + "、".join(flagged)) if flagged else None
+
+
 async def _call(rt: TranslateRuntime, todo: list[tuple[uuid.UUID, str]],
                 glossary: list[GlossaryEntry]) -> list[_Result | None]:
     client = rt.client
     assert client is not None
-    if len(todo) == 1:  # 單筆較快（不用輪詢）
-        tr = await client.translate(todo[0][1], source="zh", target="en", glossary=glossary)
-        return [_Result(tr.text, tr.model_served, tr.prompt_version, tr.run_id, "單筆翻譯，沒有規則檢查")]
+    if len(todo) == 1:  # 單筆較快（同步 flow，不用輪詢；一樣附規則回報）
+        try:
+            tr = await client.translate(todo[0][1], source="zh", target="en", glossary=glossary)
+        except AiServiceError as err:
+            if err.kind is AiServiceErrorKind.MODEL_OUTPUT_INVALID:
+                return [None]  # 只有這一筆輸出格式不合規：和批次的 failed 筆同樣處理
+            raise
+        return [_Result(tr.text, tr.model_served, tr.prompt_version, tr.run_id, _report_note(tr.reports))]
     batch = await client.translate_batch(
         [TranslateItem(str(i), n, "zh", "en") for i, n in todo], glossary=glossary, key_namespace="vocab-name",
         max_wait_s=BATCH_MAX_WAIT_S, lock_wait_s=BATCH_LOCK_WAIT_S)
@@ -290,9 +300,7 @@ async def _call(rt: TranslateRuntime, todo: list[tuple[uuid.UUID, str]],
         if r.status != "ok" or r.translation is None:
             out.append(None)
             continue
-        flagged = [k for k, v in r.reports.items() if v]
-        out.append(_Result(r.translation, r.model_served, r.prompt_version, r.provenance_id,
-                           ("規則回報：" + "、".join(flagged)) if flagged else None))
+        out.append(_Result(r.translation, r.model_served, r.prompt_version, r.provenance_id, _report_note(r.reports)))
     return out
 
 
