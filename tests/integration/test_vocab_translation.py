@@ -36,6 +36,8 @@ class FakeClient:
         self.error = error
         self.hook = hook
         self.calls: list[tuple[str, list[str], list]] = []
+        self.single_fails = False
+        self.single_reports: dict[str, list[str]] | None = None
 
     async def translate(self, text, *, source, target, glossary=(), **kw):
         self.calls.append(("single", [text], list(glossary)))
@@ -43,8 +45,10 @@ class FakeClient:
             raise AiServiceError(self.error)
         if self.hook:
             await self.hook()
+        if self.single_fails:
+            raise AiServiceError(AiServiceErrorKind.MODEL_OUTPUT_INVALID, upstream_code="SCHEMA_VALIDATION_FAILED")
         return Translation(text=self.mapping.get(text, "Thing"), prompt_variant="zh2en", prompt_version="zh2en",
-                           model_served="qwen2.5:7b", run_id="run-1")
+                           model_served="qwen2.5:7b", run_id="run-1", reports=self.single_reports)
 
     async def translate_batch(self, items, *, glossary=(), **kw):
         self.calls.append(("batch", [i.text for i in items], list(glossary)))
@@ -397,3 +401,17 @@ async def test_merge_does_not_turn_an_unreviewed_machine_name_into_an_alias(db_s
     await db_session.refresh(target)
     aliases = (target.attributes or {}).get("aliases") or []
     assert cand.name_zh in aliases and "Housing" not in aliases
+
+
+async def test_single_item_keeps_the_rule_report_in_the_note_and_a_failed_item_is_skipped(db_session):
+    a = await _vocab(db_session, _u("機箱"))
+    fake = FakeClient({a.name_zh: "Chassis"})
+    fake.single_reports = {"unit_mapping_missing": ["3秒"], "simplified_chars": []}
+    await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id], runtime=_rt(fake))
+    row = await i18n_service.get_review_state(db_session, "vocab_item", str(a.id), "name")
+    assert row is not None and row.note == "規則回報：unit_mapping_missing"
+    b = await _vocab(db_session, _u("料盤"))
+    bad = FakeClient()
+    bad.single_fails = True
+    out = await svc.translate_missing_names(db_session, actor="IE1", ids=[b.id], runtime=_rt(bad))
+    assert [s.reason for s in out.skipped] == ["failed"] and out.ai_error is None

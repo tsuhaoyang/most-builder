@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 
 from ddm_v2.ai_integration.config import load_config, validate_config
 from ddm_v2.ai_integration.schema import TEXT_TRANSLATE
@@ -55,14 +56,18 @@ async def main(args: argparse.Namespace) -> int:
     rc = 0
     if not args.batch_only:
         print("== 單筆 ==")
-        for text, (s, t) in [(ZH[0], ("zh", "en")), (EN[0], ("en", "zh")), (ZH[2], ("zh", "en"))]:
+        for text, (s, t) in [(ZH[0], ("zh", "en")), (EN[0], ("en", "zh")), (ZH[2], ("zh", "en")),
+                             ("拿取16條DIMM插入主板，按壓3秒並確認2次", ("zh", "en"))]:
             r = await client.translate(text, source=s, target=t, glossary=GLOSSARY)
-            print(f"{s}→{t} [{r.model_served} {r.prompt_variant}/{r.prompt_version}] {text!r} -> {r.text!r}")
+            flagged = {k: v for k, v in (r.reports or {}).items() if v}
+            print(f"{s}→{t} [{r.model_served} {r.prompt_variant}/{r.prompt_version}] {text!r} -> {r.text!r} 回報={flagged}")
     if not args.single_only:
         print("== 批次 ==")
         items = [TranslateItem(f"z{i}", t, "zh", "en") for i, t in enumerate(ZH)]
         items += [TranslateItem(f"e{i}", t, "en", "zh") for i, t in enumerate(EN)]
-        res = await client.translate_batch(items, glossary=GLOSSARY, poll_interval_s=1.0)
+        # 命名空間帶時間：idempotency_key 由內容決定，同內容在 24 小時窗口內會拿到同一個 run（不是新的實跑）
+        ns = "smoke-" + time.strftime("%Y%m%d%H%M%S")
+        res = await client.translate_batch(items, glossary=GLOSSARY, poll_interval_s=1.0, key_namespace=ns)
         print(f"run={res.run_id} ok={res.ok_count} failed={res.failed_count} polls={res.polls} {res.latency_ms} ms")
         flagged = 0
         for r in res.items:

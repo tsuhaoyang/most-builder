@@ -45,10 +45,13 @@ from ddm_v2.ai_integration.schema import SCHEMAS, TEXT_TRANSLATE, bundle_kind, b
 DEFAULT_TRANSLATE_BUNDLE = "most-text-translate-poc001"
 FLOW_NAME = "translate_text"
 BATCH_CONTRACT_VERSION = "text-translate-v1"
+SYNC_CONTRACT_VERSION = "text-translate-sync-v1"
 RUN_CONTRACT_VERSION = "ai-flow-run-v1"
 JOB_PATH = "/v1/jobs/{job_id}"
-RUN_PATH = "/v1/flows/runs/{run_id}"
+# 批次結果不帶 checkpoints（內容與 output 重複）：回應約小一半；失敗前已完成步驟的部分結果我們用不到
+RUN_PATH = "/v1/flows/runs/{run_id}?include_checkpoints=false"
 SUBMIT_PATH = "/v1/flows/translate_text/runs"
+SYNC_PATH = "/v1/flows/translate_text_sync/runs"
 CANCEL_PATH = "/v1/jobs/{job_id}/cancel"
 
 Lang = Literal["zh", "en"]
@@ -63,10 +66,11 @@ MAX_GLOSSARY = 100
 MAX_TERM_CHARS = 48
 MAX_ALIASES = 5
 MAX_TRANSLATION_CHARS = 8000
-# 批次回應含 `checkpoints`（重複 output 一份）：典型 200 筆約 250 KB，所以不用解析端點的 256 KB 上限。
+# 批次結果以 `include_checkpoints=false` 讀（不含重複的 checkpoints），典型 200 筆仍可能超過解析端點的 256 KB 上限。
 # 最壞情況（200 筆×2000 字、譯文數倍長）會更大，所以另限一批的原文總字數（`MAX_BATCH_CHARS`），呼叫端自行分批。
 MAX_RUN_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_BATCH_CHARS = 100_000
+MAX_SYNC_RESPONSE_BYTES = 256 * 1024
 # 等批次鎖的上限：契約 §10.11 要求同時只送一個，其餘排隊，但不無限排
 MAX_LOCK_WAIT_S = 120.0
 MIN_POLL_INTERVAL_S, MAX_POLL_INTERVAL_S = 0.2, 30.0
@@ -125,6 +129,8 @@ class Translation:
     prompt_version: str | None
     model_served: str
     run_id: str
+    # 七個規則回報欄位（同步單筆 flow 才有；路徑 A 單筆為 None）。只回報，空清單不代表譯文正確
+    reports: dict[str, list[str]] | None = None
     # 譯文永遠是機器翻譯、未覆核（ADR-040 D4、契約 §10.1）；寫入資料時必須帶著這個標記
     semantics: str = SEMANTICS
 
@@ -272,6 +278,39 @@ def _reports(raw: dict[str, Any]) -> dict[str, list[str]]:
     return out
 
 
+def _parse_item(sent: dict[str, Any], got: object) -> BatchItemResult:
+    """一筆結果（批次 `items[]` 或同步單筆的 `output`）對照送出的那筆；對不上丟 ValueError。"""
+    if not isinstance(got, dict) or got.get("item_id") != sent["item_id"]:
+        raise ValueError("item order")
+    variant = variant_for(sent["source_lang"], sent["target_lang"])
+    if got.get("prompt_variant") != variant:
+        raise ValueError("variant")
+    status = got.get("status")
+    if status == "ok":
+        translation = _clean_translation(got.get("translation"))
+        if got.get("error") is not None:
+            raise ValueError("ok with error")
+        err = None
+    elif status == "failed":
+        translation = None
+        e = got.get("error")
+        if not isinstance(e, dict):
+            raise ValueError("error")
+        err = _safe_text(e.get("code"), required=True)
+        if got.get("translation") is not None:
+            raise ValueError("failed with translation")
+    else:
+        raise ValueError("status")
+    return BatchItemResult(
+        item_id=sent["item_id"], status=status, translation=translation, error_code=err,
+        prompt_variant=variant,
+        prompt_version=_safe_text(got.get("prompt_version"), required=False),
+        model_served=_safe_text(got.get("model_served"), required=False),
+        provenance_id=_safe_text(got.get("provenance_id"), required=False),
+        reports=_reports(got) if status == "ok" else {f: [] for f in REPORT_FIELDS},
+    )
+
+
 def parse_run_output(output: object, items: Sequence[dict[str, Any]]) -> tuple[list[BatchItemResult], int, int]:
     """批次輸出 → 逐筆結果。和送出的 items 逐筆對得上（同序、同 id、同方向）、計數一致，否則整批當契約不符。"""
     try:
@@ -280,43 +319,27 @@ def parse_run_output(output: object, items: Sequence[dict[str, Any]]) -> tuple[l
         raw_items = output["items"]
         if not isinstance(raw_items, list) or len(raw_items) != len(items):
             raise ValueError("items")
-        results: list[BatchItemResult] = []
-        for sent, got in zip(items, raw_items, strict=True):
-            if not isinstance(got, dict) or got.get("item_id") != sent["item_id"]:
-                raise ValueError("item order")
-            variant = variant_for(sent["source_lang"], sent["target_lang"])
-            if got.get("prompt_variant") != variant:
-                raise ValueError("variant")
-            status = got.get("status")
-            if status == "ok":
-                translation = _clean_translation(got.get("translation"))
-                if got.get("error") is not None:
-                    raise ValueError("ok with error")
-                err = None
-            elif status == "failed":
-                translation = None
-                e = got.get("error")
-                if not isinstance(e, dict):
-                    raise ValueError("error")
-                err = _safe_text(e.get("code"), required=True)
-                if got.get("translation") is not None:
-                    raise ValueError("failed with translation")
-            else:
-                raise ValueError("status")
-            results.append(BatchItemResult(
-                item_id=sent["item_id"], status=status, translation=translation, error_code=err,
-                prompt_variant=variant,
-                prompt_version=_safe_text(got.get("prompt_version"), required=False),
-                model_served=_safe_text(got.get("model_served"), required=False),
-                provenance_id=_safe_text(got.get("provenance_id"), required=False),
-                reports=_reports(got) if status == "ok" else {f: [] for f in REPORT_FIELDS},
-            ))
+        results = [_parse_item(sent, got) for sent, got in zip(items, raw_items, strict=True)]
         ok = sum(1 for r in results if r.status == "ok")
         if output.get("ok_count") != ok or output.get("failed_count") != len(results) - ok:
             raise ValueError("counts")
         return results, ok, len(results) - ok
     except (ValueError, KeyError, TypeError, TranslateInputError) as exc:
         raise _mismatch("BATCH_OUTPUT_MISMATCH") from exc
+
+
+def parse_sync_output(data: dict[str, Any], sent: dict[str, Any]) -> tuple[BatchItemResult, str]:
+    """同步單筆的 200 回應 → (結果, run_id)。信封與 output 都要對得上，否則當契約不符。"""
+    try:
+        run_id = data.get("run_id")
+        out = data.get("output")
+        if (data.get("contract_version") != SYNC_CONTRACT_VERSION or data.get("status") != "done"
+                or not (isinstance(run_id, str) and _ID_RE.fullmatch(run_id))
+                or not isinstance(out, dict) or out.get("translation_semantics") != SEMANTICS):
+            raise ValueError("envelope")
+        return _parse_item(sent, out), run_id
+    except (ValueError, KeyError, TypeError, TranslateInputError) as exc:
+        raise _mismatch("SYNC_OUTPUT_MISMATCH") from exc
 
 
 # ── client ──────────────────────────────────────────────────────────────────
@@ -327,7 +350,7 @@ def translate_config(cfg: AiServiceConfig, bundle_code: str = DEFAULT_TRANSLATE_
 
 
 def batch_idempotency_key(namespace: str, bundle_code: str, items: list[dict[str, Any]],
-                          glossary: list[dict[str, Any]]) -> str:
+                          glossary: list[dict[str, Any]], *, day: str | None = None) -> str:
     """批次的 idempotency_key ＝ 命名空間 ＋ 內容雜湊。
 
     key 綁住內容（bundle、逐筆原文與方向、術語表）：同一份內容重送會命中同一個 job（不重複執行、不重複計費），
@@ -335,8 +358,14 @@ def batch_idempotency_key(namespace: str, bundle_code: str, items: list[dict[str
     舊 run 的譯文可能被配到新原文。同內容在 24 小時窗口內再送會拿到同一個 run（要重新翻譯就改命名空間）。"""
     if not _KEY_PREFIX_RE.fullmatch(namespace):
         raise TranslateInputError("bad idempotency namespace")
+    # key 帶 UTC 日期：ai_service 2026-12-14 實測，同一個 key 超過 24 小時窗口再送會回 500
+    # （UniqueViolation uq_ai_jobs_idempotency_scope；契約寫「窗口外視為新 job」）。帶日期讓隔天一定是新 key；
+    # 同一天內重送仍命中同一個 run。跨午夜的重送會變成新的 job（多跑一次，不會出錯）。
+    d = day or time.strftime("%Y%m%d", time.gmtime())
+    if not re.fullmatch(r"\d{8}", d):
+        raise TranslateInputError("bad day")
     canon = json.dumps([bundle_code, items, glossary], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return f"{namespace}-{hashlib.sha256(canon.encode('utf-8')).hexdigest()[:48]}"
+    return f"{namespace}-{d}-{hashlib.sha256(canon.encode('utf-8')).hexdigest()[:48]}"
 
 
 def _request_id(v: str | None) -> str:
@@ -359,10 +388,37 @@ class TranslateClient(AiServiceClient):
 
     async def translate(
         self, text: str, *, source: Lang, target: Lang, glossary: Sequence[GlossaryEntry] = (),
+        request_id: str | None = None,
+    ) -> Translation:
+        """單筆即時翻譯：同步 flow `translate_text_sync`（契約 §10.4.1），附七個規則回報欄位。
+
+        只有輸出格式不合規時對方回 200 且 `status=failed`：這裡丟 `AiServiceError(MODEL_OUTPUT_INVALID)`。
+        同步 flow 沒有 idempotency_key：5xx 重送可能重複計費（和路徑 A 單筆相同）。"""
+        variant_for(source, target)
+        sent = {"item_id": uuid.uuid4().hex, "text": clean_text(text), "source_lang": source, "target_lang": target}
+        body = {"contract_version": SYNC_CONTRACT_VERSION, "bundle_code": self.bundle_code,
+                "input": {**sent, "glossary": validate_glossary(glossary)}}
+        rid = _request_id(request_id)
+        if not self._breaker.allow():
+            raise AiServiceError(AiServiceErrorKind.CIRCUIT_OPEN)
+        try:
+            _status, data = await self._call("POST", SYNC_PATH, body, rid, max_bytes=MAX_SYNC_RESPONSE_BYTES)
+            item, run_id = parse_sync_output(data, sent)
+        except BaseException:
+            self._breaker.record_neutral()  # 子請求自己記了成敗；這裡只收「沒有結論」的結尾（取消、契約不符）
+            raise
+        if item.status != "ok" or item.translation is None:
+            raise AiServiceError(AiServiceErrorKind.MODEL_OUTPUT_INVALID, upstream_code=item.error_code)
+        return Translation(text=item.translation, prompt_variant=item.prompt_variant,
+                           prompt_version=item.prompt_version, model_served=item.model_served or "",
+                           run_id=run_id, reports=item.reports)
+
+    async def translate_plain(
+        self, text: str, *, source: Lang, target: Lang, glossary: Sequence[GlossaryEntry] = (),
         lane: str = "interactive", request_id: str | None = None,
     ) -> Translation:
-        """單筆即時翻譯。**沒有規則回報欄位**：單筆看不出「3 秒」被譯成 3 seconds、也看不出簡體字
-        （2026-12-12 實測 en→zh 出現「传输」）；要這類回報用批次。"""
+        """路徑 A 單筆（`structured-completion`）：**沒有規則回報欄位**（看不出「3 秒」被譯成 3 seconds、也看不出簡體字）。
+        保留給不需要回報的呼叫；一般請用 `translate`。"""
         variant = variant_for(source, target)
         variables = {"text": clean_text(text), "glossary": validate_glossary(glossary)}
         res = await self.structured_completion(

@@ -134,7 +134,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 | V2 ✅ | 候選物件（資料、比對同義詞、核准時升格）；解析結果寫入物件文字（2026-12-11 完成，見下方「V2 完成狀態」） |
 | V3 ✅ | 步驟 1 子步驟：解析 → 物件歸區（複選）→ 計算（A、B 填入草稿）→ 審核；步驟 2 移除區域設定（2026-12-11 完成，見下方「V3 完成狀態」） |
 | V4 | 手填改回交錯句型列 |
-| V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力）。第一刀 client 層已完成（2026-12-12，見下方「V5 第一刀完成狀態」）；第二刀詞彙名稱 `name_en` 翻譯已接線（2026-12-13，見「V5 第二刀完成狀態」），其餘未做 |
+| V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力）。第一刀 client 層已完成（2026-12-12，見下方「V5 第一刀完成狀態」）；第二刀詞彙名稱 `name_en` 翻譯已接線（2026-12-13，見「V5 第二刀完成狀態」），其餘未做；2026-12-14 單筆改走同步 flow，見「V5 同步單筆與 checkpoints 追記」 |
 | V6 ✅ | 接 ai_service 新 bundle（from／to 欄位）（2026-12-11 完成，接 poc006，見下方「V6 完成狀態」） |
 
 **V1 完成狀態**（2026-12-10，ADR-040 V1，依審查建議，Howard 授權）：
@@ -195,9 +195,9 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - **已做（只有 client 層）**：新增 `ai_integration/translate.py`，`TranslateClient`（單筆 `translate`、批次 `translate_batch`），bundle `most-text-translate-poc001`（shadow，`qwen2.5:7b`）。schema 複本 `schemas/text-translate.constrained.schema.json`，sha256 `a5efa6f1dab1e964f0e5003fd9df6cfd59ed8e1f9c007ad7597d2b0a5654e3ed`，來源 ai_service main `064e88c`。`VendoredSchema.kind` 區分解析與翻譯，`validate_config(kind=)` 擋「翻譯 bundle 設成解析 bundle」。
 - **輸入在 MOST 端先驗**（與 ai_service 同一套上限）：200 筆、text 2000 字、術語表 100 條、每詞 48 字、同義詞 5 個、衝突檢查。text 的控制字元剝除；item_id 或術語含控制字元整筆拒絕。一批原文總字數上限 100,000（回應大小）。
 - **輸出當不可信輸入**：批次逐筆須對得上送出的 items（同序、同 id、同方向）；`translation_semantics` 必為 `machine_unreviewed`；計數一致；ok 筆的七個規則回報欄位都要有。譯文與回報剝除 C0／C1／bidi／零寬字元，回報過長只截斷該筆。`run_id`／`job_id`／`request_id` 須英數開頭（擋 `.`、`..` 路徑正規化）。結果型別帶固定欄位 `semantics=machine_unreviewed`。譯文不進 TMU，zh-TW 是權威語言。
-- **批次**：同時只送一個（client 實例內的鎖，一個程序只放一個實例，排隊上限 120 秒）。`idempotency_key` 是命名空間加內容雜湊，不讓呼叫端自選，避免舊 run 的譯文配到新原文。輪詢參數有範圍；呼叫端被取消時盡力取消遠端 job；job 失敗與等太久分別分類為 UPSTREAM、TIMEOUT。單筆沒有規則回報欄位。
+- **批次**：同時只送一個（client 實例內的鎖，一個程序只放一個實例，排隊上限 120 秒）。`idempotency_key` 是命名空間加內容雜湊，不讓呼叫端自選，避免舊 run 的譯文配到新原文。輪詢參數有範圍；呼叫端被取消時盡力取消遠端 job；job 失敗與等太久分別分類為 UPSTREAM、TIMEOUT。單筆沒有規則回報欄位（~~已由同步 flow 取代~~：見「V5 同步單筆與 checkpoints 追記」，2026-12-14，依審查建議，Howard 授權）。`idempotency_key` 另加 UTC 日期，見同一追記。
 - **外送範圍變更**：翻譯外送任意短文字（≤ 2000 字）與 MOST 術語表（物件譯名、同義詞），不只是 WI 語句。譯文與術語表會進 ai_service 的 provenance 與 job 列，保留期機制尚未提供（ai_service `consumer-contract-most.md` §10.13）。ADR-037 D7 已追記此例外。
-- **實跑**（2026-12-12，常駐 ai_service `172.17.0.1:8610`，`qwen2.5:7b`，`scripts/smoke_translate.py`）：單筆 3 句都成功。批次 8 筆（中→英 5、英→中 3）ok=8、failed=0，輪詢 7 次，約 6.2 秒。批次有 1 筆回報 `simplified_chars`（英→中譯出「传输」），同一句在單筆看不到，因為單筆沒有規則回報。已建議 ai_service 單筆也提供規則回報（ADR-013 N3）。
+- **實跑**（2026-12-12，常駐 ai_service `172.17.0.1:8610`，`qwen2.5:7b`，`scripts/smoke_translate.py`）：單筆 3 句都成功。批次 8 筆（中→英 5、英→中 3）ok=8、failed=0，輪詢 7 次，約 6.2 秒。批次有 1 筆回報 `simplified_chars`（英→中譯出「传输」），同一句在單筆看不到，因為單筆沒有規則回報。已建議 ai_service 單筆也提供規則回報（ADR-013 N3）。（~~單筆看不到回報~~：ai_service 2026-12-13 已上線同步單筆 flow，MOST 單筆現在附回報，見「V5 同步單筆與 checkpoints 追記」，2026-12-14，依審查建議，Howard 授權。）
 - **未做**：沒有消費者、端點、資料庫欄位與前端。後續項目：runtime 單例、翻譯服務、「待翻譯／機器翻譯待覆核／已覆核」狀態欄位（與 ADR-032 英文覆核分頁對齊）、術語表組裝、前端。術語表長度限制：MOST 詞彙名稱上限 200 字、ai_service 術語上限 48 字，超長詞彙不送，處理方式於接線時決定。
 
 **V5 第二刀完成狀態**（2026-12-13，詞彙名稱 `name_en` 翻譯串接，依審查建議，Howard 授權）：
@@ -214,6 +214,17 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - **實跑**（2026-12-13，常駐 ai_service，`qwen2.5:7b`，測試庫）：4 個詞彙名稱批次 4/4 成功，術語表帶入人填詞彙。品質不保證：「電動起子頭」譯成 electric screwdriver（漏掉 head），沒有術語表時「機箱」譯成 case。所以一律標待覆核，必須人覆核。
 - **未做**：機器譯名在 LB 投影的使用；WI 句子、`sub_activity`、`wi_group` 的英文；寫入時自動翻（目前由按鈕觸發）；ai_service 契約 §10.13 的保留期機制尚未提供，上線前須確認。
 - **已知限制（記錄，不改行為）**：(1) `names_of` 仍把 `name_en` 納入比對，機器譯名在覆核前也能讓之後的文字命中該詞彙（同類、只比正式詞彙）。(2) `ids` 路徑不限 SKU 與狀態，analyst 可翻任意 id，與現有 PATCH 權限一致。(3) 失敗項目沒有負面快取，會被重送。(4) 額度只在程序內計數，多 worker 各自計。
+
+**V5 同步單筆與 checkpoints 追記**（2026-12-14，依審查建議，Howard 授權；取代第一刀「單筆沒有規則回報欄位」）：
+- **ai_service 上線**（2026-12-13）：同步單筆 flow `translate_text_sync`（契約 §10.4.1，`contract_version=text-translate-sync-v1`，扁平 input，直接回 200，附七個規則回報），以及批次讀結果參數 `include_checkpoints=false`。
+- **單筆改走同步 flow**：`TranslateClient.translate` 呼叫 `translate_text_sync`，結果帶 `reports`（七個規則回報）。路徑 A 原本的單筆保留為 `translate_plain`，沒有規則回報。
+- **同步與批次共用逐筆解析**：同步回應與批次結果走同一個逐筆解析（對照 item_id 與方向、`translation_semantics` 必為 `machine_unreviewed`、ok 筆的七個回報欄位必備），信封另驗 `contract_version`、`status`、`run_id`。輸出仍當不可信輸入。
+- **該筆失敗**：同步回應 `status=failed`（輸出格式不合規，HTTP 仍 200）→ `AiServiceError(MODEL_OUTPUT_INVALID)`。`vocab_translation_service` 把它視為該筆 failed，不降級整次。
+- **重送風險**：同步 flow 沒有 `idempotency_key`，5xx 重送可能重複計費，與路徑 A 相同。
+- **批次讀結果**：`GET /v1/flows/runs/{run_id}?include_checkpoints=false`，不含重複的 checkpoints。
+- **詞彙單筆翻譯**：規則回報現在也寫進側表 `i18n_review_state.note`（第二刀原只有批次有回報）。
+- **批次 `idempotency_key` 改為「命名空間-UTC日期-內容雜湊」**：2026-12-14 實測，ai_service 對超過 24 小時窗口的同一個 key 再送回 500（後端 log：UniqueViolation `uq_ai_jobs_idempotency_scope`），與契約 §3.3.4「窗口外同 key 視為新 job」不符；同 key 同 payload 在窗口內重送正常（202、同 run）。帶日期是 MOST 端的暫時解法，已回報 ai_service；代價是跨午夜重送會多跑一次。ai_service 修正後可回收。內容雜湊仍使呼叫端不能自選 key。
+- **實跑**（2026-12-14，常駐 ai_service，`qwen2.5:7b`）：同步單筆 4 句都成功。英→中「用兩手從传输帶取下機箱」回報 `simplified_chars=[传, 输]`（單筆現在看得到）。「拿取16條DIMM插入主板，按壓3秒並確認2次」→「Insert 16 DIMMs into the motherboard, press for 3 s and confirm 2 times.」，這次沒有回報（有照規則譯 3 s）。批次 8 筆全成功，輪詢 8 次、約 7.4 秒，1 筆回報 `simplified_chars`。
 
 **V6 完成狀態**（2026-12-11，接 poc006，依審查建議，Howard 授權）：
 - **上線**：ai_service 2026-12-11 通知 `most-wi-motion-parse-poc006` 上線（`qwen2.5:7b`，shadow）。ai_service 只載 `qwen2.5:7b`，`poc005` 不再使用。

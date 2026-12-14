@@ -54,6 +54,7 @@ class Fake:
         self.items_in: list[dict] = []
         self.submit_status = 202
         self.single_status = 200
+        self.sync_mutate = None
 
     def provenance(self) -> dict:
         return {"run_id": "r1", "bundle_code": BUNDLE, "bundle_status": "shadow", "model_requested": "qwen2.5:7b",
@@ -77,6 +78,16 @@ class Fake:
             return httpx.Response(200, json={"contract_version": "ai-structured-completion-v1",
                                              "content": {"translation": self.single_translation},
                                              "provenance": self.provenance()})
+        if req.url.path == "/v1/flows/translate_text_sync/runs":
+            inp = body["input"]
+            v = "zh2en" if inp["source_lang"] == "zh" else "en2zh"
+            item = {"item_id": inp["item_id"], "status": "ok", "translation": self.single_translation, "error": None,
+                    "prompt_variant": v, "prompt_version": v, "model_served": "qwen2.5:7b", "provenance_id": "p1",
+                    "translation_semantics": "machine_unreviewed", **{f: [] for f in REPORT_FIELDS}}
+            if self.sync_mutate:
+                self.sync_mutate(item)
+            return httpx.Response(self.single_status, json={
+                "contract_version": "text-translate-sync-v1", "run_id": "sync1", "status": "done", "output": item})
         if req.url.path == "/v1/flows/translate_text/runs":
             self.items_in = body["input"]["items"]
             return httpx.Response(self.submit_status, json={"contract_version": "text-translate-v1",
@@ -87,6 +98,7 @@ class Fake:
         if req.url.path == "/v1/jobs/job1/cancel":
             return httpx.Response(200, json={"status": "cancelled"})
         if req.url.path == "/v1/flows/runs/run1":
+            assert req.url.query == b"include_checkpoints=false"  # 批次結果不帶 checkpoints
             run = {"contract_version": "ai-flow-run-v1", "run_id": "run1", "flow_name": "translate_text",
                    "bundle_code": BUNDLE, "status": "done", "output": self.output()}
             return httpx.Response(200, json=self.run_override or run)
@@ -148,17 +160,20 @@ def test_translate_bundle_is_pinned():
         validate_translate_bundle("nope")
 
 
-# ── 單筆 ──
-async def test_single_sends_variant_glossary_and_schema():
+# ── 單筆（同步 flow translate_text_sync，附規則回報）──
+async def test_single_uses_the_sync_flow_with_variant_glossary_and_reports():
     fake = Fake()
+    fake.sync_mutate = lambda it: it.update(unit_mapping_missing=["3秒"])
     tr = await _client(fake).translate("拿起機箱", source="zh", target="en",
                                        glossary=[GlossaryEntry("chassis", "機箱", ("機殼",))])
-    assert tr.text == "Hello" and tr.model_served == "qwen2.5:7b"
+    assert tr.text == "Hello" and tr.model_served == "qwen2.5:7b" and tr.run_id == "sync1"
+    assert tr.reports and tr.reports["unit_mapping_missing"] == ["3秒"] and tr.semantics == "machine_unreviewed"
     _m, path, body = fake.calls[0]
-    assert path == "/v1/llm/structured-completion"
-    assert body["bundle_code"] == BUNDLE and body["prompt_variant"] == "zh2en"
-    assert body["variables"] == {"text": "拿起機箱", "glossary": [{"en": "chassis", "zh": "機箱", "zh_aliases": ["機殼"]}]}
-    assert body["json_schema"]["required"] == ["translation"]
+    assert path == "/v1/flows/translate_text_sync/runs"
+    assert body["contract_version"] == "text-translate-sync-v1" and body["bundle_code"] == BUNDLE
+    inp = body["input"]
+    assert inp["text"] == "拿起機箱" and inp["source_lang"] == "zh" and inp["target_lang"] == "en"
+    assert inp["glossary"] == [{"en": "chassis", "zh": "機箱", "zh_aliases": ["機殼"]}] and inp["item_id"]
 
 
 @pytest.mark.parametrize("bad", ["", "   ", 5, None, "x" * 8001, "\u202e\x9b"])
@@ -168,6 +183,29 @@ async def test_single_rejects_invalid_translation(bad):
     with pytest.raises(AiServiceError) as e:
         await _client(fake).translate("拿起機箱", source="zh", target="en")
     assert e.value.kind is AiServiceErrorKind.CONTRACT_MISMATCH
+
+
+@pytest.mark.parametrize("mut", [
+    lambda it: it.update(translation_semantics="human"),
+    lambda it: it.update(item_id="other"),
+    lambda it: it.update(prompt_variant="en2zh"),
+    lambda it: it.pop("simplified_chars"),
+    lambda it: it.update(glossary_missing="x"),
+])
+async def test_single_output_that_does_not_match_is_rejected(mut):
+    fake = Fake()
+    fake.sync_mutate = mut
+    with pytest.raises(AiServiceError) as e:
+        await _client(fake).translate("拿起機箱", source="zh", target="en")
+    assert e.value.kind is AiServiceErrorKind.CONTRACT_MISMATCH
+
+
+async def test_single_failed_item_is_model_output_invalid():
+    fake = Fake()
+    fake.sync_mutate = lambda it: it.update(status="failed", translation=None, error={"code": "SCHEMA_VALIDATION_FAILED"})
+    with pytest.raises(AiServiceError) as e:
+        await _client(fake).translate("拿起機箱", source="zh", target="en")
+    assert e.value.kind is AiServiceErrorKind.MODEL_OUTPUT_INVALID and e.value.upstream_code == "SCHEMA_VALIDATION_FAILED"
 
 
 async def test_single_strips_control_chars_in_translation():
@@ -180,7 +218,15 @@ async def test_single_input_errors_do_not_reach_the_service():
     fake = Fake()
     with pytest.raises(TranslateInputError):
         await _client(fake).translate("x", source="zh", target="zh")  # type: ignore[arg-type]
+    with pytest.raises(TranslateInputError):
+        await _client(fake).translate("x", source="zh", target="en", request_id="a\nb")
     assert fake.calls == []
+
+
+async def test_plain_single_path_a_still_works_without_reports():
+    fake = Fake()
+    tr = await _client(fake).translate_plain("拿起機箱", source="zh", target="en")
+    assert fake.calls[0][1] == "/v1/llm/structured-completion" and tr.reports is None
 
 
 # ── 批次 ──
@@ -407,6 +453,7 @@ async def test_every_batch_item_and_translation_carries_the_unreviewed_mark():
     res = await _client(fake).translate_batch(ITEMS)
     assert all(r.semantics == "machine_unreviewed" for r in res.items)
     assert (await _client(Fake()).translate("拿起", source="zh", target="en")).semantics == "machine_unreviewed"
+    assert (await _client(Fake()).translate_plain("拿起", source="zh", target="en")).semantics == "machine_unreviewed"
 
 
 async def test_output_is_stripped_of_display_spoofing_characters():
@@ -473,3 +520,56 @@ def test_validate_config_blocks_a_bundle_of_the_wrong_kind():
         validate_config(translate_config(_cfg(), "most-wi-motion-parse-poc006"), kind=TEXT_TRANSLATE,
                         resolver=lambda h, p: ["10.0.0.9"])
     assert e2.value.upstream_code == "bundle_kind_mismatch"
+
+
+def test_idempotency_key_changes_with_the_utc_day():
+    """ai_service 對超過 24 小時窗口的同 key 回 500（2026-12-14 實測）：隔天必須是新 key。"""
+    from ddm_v2.ai_integration.translate import batch_idempotency_key
+
+    items = validate_items(ITEMS)
+    k1 = batch_idempotency_key("most", BUNDLE, items, [], day="20261214")
+    assert k1 == batch_idempotency_key("most", BUNDLE, items, [], day="20261214")
+    assert k1 != batch_idempotency_key("most", BUNDLE, items, [], day="20261215")
+    assert k1.startswith("most-20261214-") and len(k1) <= 255
+
+
+@pytest.mark.parametrize("env", [
+    {"contract_version": "text-translate-v1"},
+    {"status": "running"},
+    {"run_id": ".."},
+    {"run_id": None},
+    {"output": None},
+])
+async def test_sync_envelope_that_does_not_match_is_rejected(env):
+    fake = Fake()
+    orig = fake.handler
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        r = orig(req)
+        if req.url.path.endswith("translate_text_sync/runs"):
+            body = json.loads(r.content)
+            body.update(env)
+            return httpx.Response(200, json=body)
+        return r
+    c = TranslateClient(_cfg(), transport=httpx.MockTransport(handler), resolver=lambda h, p: ["10.0.0.9"],
+                        sleep=_no_sleep, jitter=lambda: 0.0)
+    with pytest.raises(AiServiceError) as e:
+        await c.translate("拿起", source="zh", target="en")
+    assert e.value.kind is AiServiceErrorKind.CONTRACT_MISMATCH
+
+
+@pytest.mark.parametrize(("status", "kind"), [(422, AiServiceErrorKind.REQUEST_REJECTED),
+                                              (503, AiServiceErrorKind.UPSTREAM)])
+async def test_sync_http_errors_are_classified(status, kind):
+    fake = Fake()
+    fake.single_status = status
+    with pytest.raises(AiServiceError) as e:
+        await _client(fake).translate("拿起", source="zh", target="en")
+    assert e.value.kind is kind
+
+
+def test_idempotency_day_must_be_eight_digits():
+    from ddm_v2.ai_integration.translate import batch_idempotency_key
+
+    with pytest.raises(TranslateInputError):
+        batch_idempotency_key("most", BUNDLE, validate_items(ITEMS), [], day="2026-12-14")
