@@ -197,6 +197,12 @@ function install(page: Page, fake: FakeDrafts) {
       ] : [] })
     }
     if (path === '/api/v2/wi-ai/status') return json(route, { enabled: false, available: false })
+    const events = path.match(/^\/api\/v2\/worksheets\/[^/]+\/rows\/([^/]+)\/events$/)
+    if (events) return json(route, { row_id: events[1], items: [
+      { stage: 'human_edit', outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-15T10:00:00Z', detail: {},
+        changes: { wi_group: ['a', 'b'] } },
+      { stage: 'input', outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-15T09:00:00Z', detail: {}, changes: null },
+    ] })
     if (path === `/api/v2/worksheets/${WS}` && method === 'PUT') {
       // 整份存檔：前端不送 distance_status；後端（這裡模擬）把改了距離輸入的 confirmed 退回 null
       fake.saves.push(body())
@@ -313,13 +319,17 @@ test('不完整與過期的標示；確認不完整的草稿 → 409 DRAFT_INCOM
   await expect(page.getByTestId('draft-msg')).toContainText('解析不完整')
   await expect(incomplete).toHaveAttribute('data-status', 'pending')
 
+  // ADR-041 F3：編輯在右側抽屜；列表不動
   await incomplete.getByTestId('draft-edit').click()
-  await expect(page.getByTestId('editing-draft')).toBeVisible()
-  await waitAddable(page)
-  await page.getByTestId('editor-add').click()
-  await expect(page.getByTestId('editor-msg')).toContainText('草稿已更新')
+  const drawer = page.getByTestId('row-drawer')
+  await expect(drawer).toBeVisible()
+  await expect(page.getByTestId('draft-area')).toBeVisible()
+  await expect(drawer.getByTestId('drawer-original')).toHaveText('缺格位')
+  await drawer.getByTestId('drawer-wi-group').fill('補作業名')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('草稿已更新')
   expect(fake.patches).toHaveLength(1)
-  expect(fake.patches[0].content).toMatchObject({ narrative: '缺格位' })
+  expect(fake.patches[0].content).toMatchObject({ narrative: '缺格位', wi_group: '補作業名' })
 })
 
 test('表上有未存檔的修改時擋「寫入工時表」', async ({ page }) => {
@@ -374,11 +384,13 @@ test('編輯草稿不改格位就存：原 cycle 原封保留（含編輯器放�
   await install(page, fake)
   await enterWorkspace(page)
   await page.getByTestId('draft-edit').click()
-  await expect(page.getByTestId('editing-simplify')).toBeVisible()
-  await waitAddable(page)
-  await page.getByTestId('editor-add').click()
-  await expect(page.getByTestId('editor-msg')).toContainText('草稿已更新')
-  expect(fake.patches[0].content).toMatchObject({ cycle: cm, narrative: 'AI 兩段推' })
+  const drawer = page.getByTestId('row-drawer')
+  await expect(drawer.getByTestId('drawer-simplify')).toBeVisible()
+  // 只改距離狀態、不動格位：cycle 原封保留
+  await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('草稿已更新')
+  expect(fake.patches[0].content).toMatchObject({ cycle: cm, narrative: 'AI 兩段推', distance_status: 'not_applicable' })
 })
 
 test('整份上傳：上傳（綁工時表）→ 欄位對應 → 開始解析 → 進度 → 草稿出現 → 沒草稿的列建空白草稿 → 確認 → 寫入', async ({ page }) => {
@@ -523,4 +535,55 @@ test('草稿用到詞彙清單裡沒有的候選物件：重讀詞彙一次，�
   await enterWorkspace(page)
   await expect(page.getByTestId('draft-narr').first()).toContainText('新物件甲')
   await expect.poll(() => vocabCalls).toBe(2)
+})
+
+
+test('右側抽屜：上一列／下一列切換、未套用的修改要先確認、處理紀錄分頁、Esc 關閉（ADR-041 F3）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '第一列' })
+  fake.add({ cycle: GM, narrative: '第二列' })
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('draft-edit').first().click()
+  const drawer = page.getByTestId('row-drawer')
+  await expect(drawer.getByTestId('row-drawer-title')).toContainText('第 1 列')
+  await expect(drawer.getByTestId('row-drawer-prev')).toBeDisabled()
+  await drawer.getByTestId('row-drawer-next').click()
+  await expect(drawer.getByTestId('drawer-original')).toHaveText('第二列')
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()  // 沒改東西不能套用
+  // 改了沒套用就切換：先問；按取消留在這一列
+  await drawer.getByTestId('drawer-wi-group').fill('改了')
+  page.once('dialog', d => d.dismiss())
+  await drawer.getByTestId('row-drawer-prev').click()
+  await expect(drawer.getByTestId('drawer-original')).toHaveText('第二列')
+  // 處理紀錄
+  await drawer.getByTestId('row-drawer-tab-history').click()
+  await expect(drawer.getByTestId('row-history-item')).toHaveCount(2)
+  await expect(drawer.getByTestId('row-history-item').first()).toContainText('人工修改')
+  await expect(drawer.getByTestId('row-history-item').first()).toContainText('作業名稱')
+  // Esc 關閉（有未套用的修改：確認放棄）
+  page.once('dialog', d => d.accept())
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+  expect(fake.patches).toHaveLength(0)
+})
+
+
+test('抽屜裡開格位視窗時按 Esc 只關格位視窗；草稿在抽屜開著時被刪 → 顯示已不在', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '只有一列' })
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('draft-edit').first().click()
+  const drawer = page.getByTestId('row-drawer')
+  await drawer.getByTestId('flow-item-G').getByTitle('G 取得').click()
+  await expect(page.getByRole('heading', { name: 'G 取得' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('heading', { name: 'G 取得' })).toHaveCount(0)
+  await expect(drawer).toBeVisible()
+  // 列表上刪掉這一列（抽屜不動；畫面夠寬時列表右側的按鈕不被抽屜蓋住）
+  await page.setViewportSize({ width: 2200, height: 900 })
+  page.once('dialog', d => d.accept())
+  await page.getByTestId('draft-row').first().getByTestId('draft-delete').click()
+  await expect(drawer.getByTestId('drawer-gone')).toBeVisible()
 })

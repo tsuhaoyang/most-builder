@@ -48,7 +48,8 @@ export function DraftArea({
   worksheetId: string
   editable: boolean
   editingId: string | null
-  onEdit: (d: WiDraft) => void
+  /** 打開右側抽屜：這一列與畫面上可切換的順序（ADR-041 F3） */
+  onEdit: (d: WiDraft, order: string[]) => void
   onCommitted: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -173,7 +174,7 @@ export function DraftArea({
                     {d.status !== 'committed' && (
                       <>
                         <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={busy}
-                          data-testid="draft-edit" onClick={() => onEdit(d)}>{t('workbench.drafts.edit')}</button>
+                          data-testid="draft-edit" onClick={() => onEdit(d, visible.filter(x => x.status !== 'committed').map(x => x.id))}>{t('workbench.drafts.edit')}</button>
                         {d.status === 'pending' && (
                           <button type="button" className="text-xs px-2 py-0.5 border rounded hover:bg-emerald-50" disabled={busy}
                             data-testid="draft-confirm" onClick={() => run(() => confirm.mutateAsync({ draft_ids: [d.id] }))}>

@@ -17,6 +17,8 @@ src/
 │  └─ types/api.d.ts     由後端 OpenAPI 產（npm run gen:api）
 ├─ features/<feature>/   每個 tab：api.ts(Query/mutation) + store.ts(Zustand Model) + <Feature>.tsx(View/Controller)
 │  └─ wi-workbench/      ✅ 已遷移（垂直切片：快速編輯→計算→列表）
+│     ├─ editor/CycleEditor.tsx   唯一的格位編輯器元件（步驟 1 手填與抽屜共用）
+│     └─ drawer/                  右側抽屜：RowDrawer（外殼）、DraftDrawer（草稿）、RowHistory（處理紀錄）
 └─ App.tsx               分頁殼
 ```
 
