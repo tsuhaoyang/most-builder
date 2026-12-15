@@ -11,7 +11,7 @@ import { RuleSetUnavailable } from '../../shared/ui/RuleSetUnavailable'
 import { apiPost } from '../../shared/api/client'
 import { defaultCycle, buildPayload, type CycleState } from './cycle'
 import { DraftArea } from './drafts/DraftArea'
-import { ComputeStep, ParsedStep, SubstepBar, ZoningStep, type Substep } from './drafts/Substeps'
+import { ComputeStep, ParsedStep, StationStep, ZoningStep } from './drafts/Substeps'
 import { SentenceInput } from './drafts/SentenceInput'
 import { UploadInput } from './drafts/UploadInput'
 import { DistancePanel } from './distance/DistancePanel'
@@ -60,8 +60,8 @@ function RetiredRuleSetBadge({ drs }: { drs: DefaultRuleSetInfo | null | undefin
 
 // ─── Main component ────────────────────────────────────────────────────────────
 /**
- * ADR-039 D5：工時表頁的步驟 1（輸入與審核）與步驟 2（動作與距離）。步驟 3、4 時仍掛著（step 為 3／4，什麼都不畫），
- * 表上的未存檔修改、編輯器內容才不會因切換步驟而消失。
+ * ADR-041 §1：工時表頁的步驟 1–4（工作站、輸入、物件歸區、草稿與工時表）。步驟 5、6 時仍掛著（什麼都不畫），
+ * 表上的未存檔修改、編輯器內容與右側抽屜才不會因切換步驟而消失。
  */
 export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const { t, i18n } = useTranslation()
@@ -88,8 +88,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const editable = canEdit(me)
   // ── [ADR-038] 工作區：輸入方式、正在編輯的草稿 ───────────────────────────────
   const [inputMode, setInputMode] = useState<InputMode>('manual')
-  // ADR-040 V3：步驟 1 的子步驟（輸入 → 解析 → 物件歸區 → 計算 → 審核），可自由切換
-  const [substep, setSubstep] = useState<Substep>('input')
+  const setStep = useWorkspace(s => s.setWorksheetStep)
   // ADR-041 F3：編輯草稿改在右側抽屜（列表不動）；記下正在看的草稿與可切換的順序
   const [drawer, setDrawer] = useState<{ id: string; order: string[] } | null>(null)
   // 換工時表時關掉抽屜（避免 PATCH 到上一份工時表的草稿）
@@ -283,18 +282,24 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
     <div className={`space-y-4 ${drawer ? 'xl:pr-[42rem]' : ''}`}>
 
       {/* ═══ [ADR-023 §3.4-4] 下架規則版本警示（工序表情境頂部）═══ */}
-      {step <= 2 && <RetiredRuleSetBadge drs={wsData?.default_rule_set} />}
+      {step <= 4 && <RetiredRuleSetBadge drs={wsData?.default_rule_set} />}
 
-      {/* ═══ ADR-039 步驟 1：輸入與審核（三種輸入、編輯器、編輯區）═══ */}
-      {step === 1 && (<>
-      <SubstepBar value={substep} onChange={setSubstep} />
-      {substep === 'parse' && activeWs && <ParsedStep worksheetId={activeWs} />}
-      {substep === 'zoning' && activeWs && <ZoningStep worksheetId={activeWs} editable={editable} />}
-      {substep === 'compute' && activeWs && (
-        <ComputeStep worksheetId={activeWs} editable={editable} onDone={() => setSubstep('review')} />
+      {/* 右側抽屜不隨步驟卸載：切步驟不會悄悄丟掉沒套用的修改（關閉、切列時才問） */}
+      {activeWs && drawer && (
+        <DraftDrawer worksheetId={activeWs} order={drawer.order} draftId={drawer.id} editable={editable}
+          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={() => setDrawer(null)} />
       )}
-      {/* ═══ Editor section（子步驟「輸入」）═══ */}
-      <div className={`bg-white rounded-xl border p-4 space-y-3 ${substep === 'input' ? '' : 'hidden'}`} data-testid="substep-input-panel">
+      {/* ═══ ADR-041 步驟 1：工作站（DSX 調整畫面、擷取設置、歷史版本）═══ */}
+      {step === 1 && activeWs && <StationStep worksheetId={activeWs} editable={editable} />}
+
+      {/* ═══ ADR-041 步驟 3：物件歸區（歸區後自動算 A、B）═══ */}
+      {step === 3 && activeWs && (<>
+        <ZoningStep worksheetId={activeWs} editable={editable} onGoStation={() => setStep(1)} />
+        <ComputeStep worksheetId={activeWs} editable={editable} onDone={() => setStep(4)} />
+      </>)}
+
+      {/* ═══ ADR-041 步驟 2：輸入（手填／單句／整份上傳）；編輯器一直掛著，切步驟不遺失內容 ═══ */}
+      <div className={`bg-white rounded-xl border p-4 space-y-3 ${step === 2 ? '' : 'hidden'}`} data-testid="step-input-panel">
 
         {/* [ADR-038 D2] 三種輸入：手動（下方編輯器）／單句／整份上傳；產出都進編輯區 */}
         {editable && (
@@ -355,10 +360,13 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
         )}
         {!editable && <p className="text-xs text-amber-600">{t('workbench.wiEditor.noEditPermission')}</p>}
       </div>
+      {/* 步驟 2 下方只顯示這次輸入產生的列與解析結果（ADR-041 §2.4），整張表在步驟 4 */}
+      {step === 2 && activeWs && <ParsedStep worksheetId={activeWs} />}
 
+      {/* ═══ ADR-041 步驟 4：草稿與工時表 ═══ */}
+      {step === 4 && (<>
       {/* ═══ [ADR-038 D3] 編輯區：確認後寫入工時表 ═══ */}
-      {/* 「輸入」也顯示編輯區：剛加入的草稿看得到、可以就地編輯；「審核」是確認與寫入的主畫面 */}
-      {activeWs && (substep === 'review' || substep === 'input') && (
+      {activeWs && (
         <DraftArea
           worksheetId={activeWs}
           editable={editable}
@@ -367,14 +375,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           onCommitted={() => setDrawer(null)}
         />
       )}
-      {activeWs && drawer && (
-        <DraftDrawer worksheetId={activeWs} order={drawer.order} draftId={drawer.id} editable={editable}
-          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={() => setDrawer(null)} />
-      )}
-      </>)}
 
-      {/* ═══ ADR-039 步驟 2：動作與距離（標準工作站與距離、工時表、作業大綱）═══ */}
-      {step === 2 && (<>
+
       {/* ═══ [ADR-038 D5] 區域與距離：設區域、同步、物件歸區、算距離、確認套用、逐列標示 ═══ */}
       {activeWs && <DistancePanel key={activeWs} worksheetId={activeWs} editable={editable} admin={isAdmin(me)}
         checkRequired={!!wsData?.distance_check_required} />}

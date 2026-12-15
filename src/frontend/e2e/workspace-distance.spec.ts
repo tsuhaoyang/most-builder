@@ -240,14 +240,13 @@ async function enterWorkspace(page: Page) {
   await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
   await page.getByText('距離測試').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
-  await page.getByTestId('ws-step-2').click()  // ADR-039：距離在步驟 2
+  await page.getByTestId('ws-step-4').click()  // ADR-041：工時表與距離在步驟 4
   await expect(page.getByTestId('distance-panel')).toBeVisible()
 }
 
-/** ADR-040 V3：區域設定在步驟 1 的「物件歸區」子步驟。 */
+/** ADR-041：工作站設置在步驟 1「工作站」。 */
 async function gotoZoning(page: Page) {
   await page.getByTestId('ws-step-1').click()
-  await page.getByTestId('substep-zoning').click()
   await expect(page.getByTestId('layout-block')).toBeVisible()
 }
 
@@ -278,7 +277,7 @@ test('調整並擷取設置 → 歸區 → 算距離 → 套用 → 標無距離
   expect(fake.sessions).toEqual([{ mode: 'edit', layout_version_id: null }])
   expect(fake.captures).toEqual([{ session_id: 's1' }])
   expect(fake.closed).toEqual(['s1'])
-  await page.getByTestId('ws-step-2').click()
+  await page.getByTestId('ws-step-4').click()
   await expect(page.getByTestId('zones-moved')).toBeVisible()
 
   await page.getByTestId('object-zone').selectOption('lv-1-Z-PICK-1')
@@ -303,10 +302,10 @@ test('調整並擷取設置 → 歸區 → 算距離 → 套用 → 標無距離
   await rows.nth(1).getByTestId('distance-mark-na').click()
   await expect(rows.nth(1).getByTestId('distance-status')).toContainText('此動作無距離（未儲存）')
   // 未存檔時步驟 4 不能核准（核准的是已存檔的版本）
-  await page.getByTestId('ws-step-4').click()
+  await page.getByTestId('ws-step-6').click()
   await expect(page.getByTestId('step4-save-first')).toBeVisible()
   await expect(page.getByTestId('step4-approve')).toBeDisabled()
-  await page.getByTestId('ws-step-2').click()
+  await page.getByTestId('ws-step-4').click()
   await page.getByRole('button', { name: '儲存', exact: true }).click()
   await expect(rows.nth(1).getByTestId('distance-status')).not.toContainText('未儲存')
   // 只帶改過的列的距離狀態（r1 沒帶 → 後端保留 confirmed）
@@ -316,7 +315,7 @@ test('調整並擷取設置 → 歸區 → 算距離 → 套用 → 標無距離
   expect(fake.rows.map(r => r.distance_status)).toEqual(['confirmed', 'not_applicable'])
 
   // ADR-039 U4：核准在工時表頁步驟 4
-  await page.getByTestId('ws-step-4').click()
+  await page.getByTestId('ws-step-6').click()
   await expect(page.getByTestId('check-distance')).toHaveAttribute('data-ok', 'true')
   await page.getByTestId('step4-approve').click()
   await expect.poll(() => fake.status).toBe('approved')
@@ -333,14 +332,14 @@ test('缺距離狀態時核准被擋，並指出是哪一列', async ({ page }) 
   await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
   await page.getByText('距離測試').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
-  await page.getByTestId('ws-step-4').click()
+  await page.getByTestId('ws-step-6').click()
   await expect(page.getByTestId('check-distance')).toHaveAttribute('data-ok', 'false')
   await page.getByTestId('step4-approve').click()
   await expect(page.getByTestId('approve-error')).toContainText('共 1 列還沒標距離狀態：#2')
   expect(fake.status).toBe('draft')
   // 指回步驟 2
   await page.getByTestId('approve-error-go').click()
-  await expect(page.getByTestId('ws-step-2')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('ws-step-4')).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByTestId('distance-panel')).toBeVisible()
   // 指到該列：r1 有標 manual，r2 缺 → 第 2 列被標出
   await expect(page.locator('[data-testid="distance-row"][data-focus="true"]')).toHaveCount(1)
@@ -388,7 +387,7 @@ test('SKU 出新版：舊工時表不變、可改用新版、可唯讀檢視歷�
   await expect(page.getByTestId('zone-row')).toHaveCount(2)
   expect(fake.repins).toEqual(['lv-2'])
 
-  await page.getByTestId('ws-step-2').click()
+  await page.getByTestId('ws-step-4').click()
   await page.getByTestId('distance-compute').click()
   fake.applyFail = { code: 'DISTANCE_NOT_APPLICABLE', detail: { row_count: 1, rows: [{ wi_row_id: 'r1', reason: 'zone_not_synced' }] } }
   await page.getByTestId('distance-row').nth(0).getByTestId('distance-pick').check()
@@ -438,7 +437,7 @@ test('不需距離檢查的舊工時表：區域與距離預設收起，可展�
   await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
   await page.getByText('距離測試').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
-  await page.getByTestId('ws-step-2').click()
+  await page.getByTestId('ws-step-4').click()
   await expect(page.getByTestId('distance-unmarked')).toHaveText('2 列未標距離狀態')
   await expect(page.getByTestId('distance-row')).toHaveCount(0)
   await page.getByTestId('distance-toggle').click()
@@ -452,11 +451,11 @@ test('在步驟 3（Level）按儲存後，「未存檔」標示會清掉，步�
   await enterWorkspace(page)
   await page.getByTestId('distance-row').nth(0).getByTestId('distance-mark-na').click()
   await expect(page.getByTestId('ws-unsaved')).toBeVisible()
-  await page.getByTestId('ws-step-3').click()
+  await page.getByTestId('ws-step-5').click()
   await page.getByTestId('jobs-save').click()
   await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
   expect(fake.saves).toHaveLength(1)
-  await page.getByTestId('ws-step-4').click()
+  await page.getByTestId('ws-step-6').click()
   await expect(page.getByTestId('step4-approve')).toBeEnabled()
 })
 
@@ -475,7 +474,7 @@ test('步驟 4 列出候選物件，合併到相近的正式詞彙（ADR-040 D2�
       source_system: 'local', is_active: true, status: 'active', candidate_source: null } })
   })
   await enterWorkspace(page)
-  await page.getByTestId('ws-step-4').click()
+  await page.getByTestId('ws-step-6').click()
   const panel = page.getByTestId('candidate-vocab')
   await expect(panel.getByTestId('candidate-c-1')).toContainText('螺絲M3')
   await expect(panel.getByTestId('candidate-c-1')).toContainText('AI 推定')
@@ -503,7 +502,7 @@ test('步驟 4 候選物件補英文名稱：待翻譯 → 機器翻譯待覆核
     return route.fulfill({ json: { translated: [{ id: 'c-1', name_en: 'Chassis' }], skipped: [], remaining: 0, ai_error: null } })
   })
   await enterWorkspace(page)
-  await page.getByTestId('ws-step-4').click()
+  await page.getByTestId('ws-step-6').click()
   const panel = page.getByTestId('candidate-vocab')
   await expect(panel.getByTestId('candidate-state-c-1')).toHaveText('待翻譯')
   await panel.getByTestId('candidate-translate').click()
@@ -518,7 +517,7 @@ test('步驟 4 候選物件補英文名稱：待翻譯 → 機器翻譯待覆核
   expect(calls).toEqual([{ ids: ['c-1'] }, { ids: ['c-1'] }])
 })
 
-test('步驟 1 子步驟：解析標 AI 推定 → 物件複選歸區 → 計算 A、B → 前往審核（ADR-040 V3）', async ({ page }) => {
+test('步驟 2 解析標 AI 推定 → 步驟 3 物件複選歸區、自動算 A、B → 前往步驟 4（ADR-040 V3、ADR-041）', async ({ page }) => {
   const fake = new FakeDistance()
   fake.addVersion([{ code: 'Z-PICK-1', name: '料盒區', center: { x: 0, y: 40, z: 30 } }])
   const draft = (id: string, text: string, inferred: boolean) => ({
@@ -560,24 +559,26 @@ test('步驟 1 子步驟：解析標 AI 推定 → 物件複選歸區 → 計算
   await page.getByText('距離測試').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
 
-  await page.getByTestId('substep-parse').click()
+  await page.getByTestId('ws-step-2').click()  // 輸入步驟下方顯示解析結果
   const parsed = page.getByTestId('parse-row')
   await expect(parsed).toHaveCount(2)
   await expect(parsed.nth(0).getByTestId('parse-from')).toContainText('料盒')
   await expect(parsed.nth(0).getByTestId('parse-inferred')).toBeVisible()
   await expect(parsed.nth(1).getByTestId('parse-inferred')).toHaveCount(0)
 
-  await page.getByTestId('substep-zoning').click()
-  await expect(page.getByTestId('layout-block')).toBeVisible()
+  // 步驟名後的數字＝還有幾件事要處理（ADR-041 §2.1）：2 個物件未歸區
+  await expect(page.getByTestId('ws-step-3-todo')).toHaveText('2')
+  await page.getByTestId('ws-step-3').click()
   await expect(page.getByTestId('zoning-no-object')).toContainText('1 列沒有物件')
   await expect(page.getByTestId('zoning-object').nth(0).getByTestId('zoning-inferred')).toBeVisible()
   for (const cb of await page.getByTestId('zoning-pick').all()) await cb.check()
   await page.getByTestId('zoning-zone').selectOption('lv-1-Z-PICK-1')
   await page.getByTestId('zoning-assign').click()
-  await expect(page.getByTestId('zoning-msg')).toContainText('已設定 2 個物件的區域')
+  await expect(page.getByTestId('zoning-msg')).toContainText('已設定 2 個物件的區域，並重算待確認的列')
   expect(fake.assignments).toMatchObject({ 'v-bin': 'lv-1-Z-PICK-1', [VOCAB]: 'lv-1-Z-PICK-1' })
 
-  await page.getByTestId('substep-compute').click()
+  expect(computes).toEqual([{}])  // 歸區後自動重算（ADR-041 §2.5）
+  await expect(page.getByTestId('ws-step-3-todo')).toHaveCount(0)
   await page.getByTestId('compute-run').click()
   await expect(page.getByTestId('compute-msg')).toContainText('已計算 2 列，其中 1 列距離全部算出')
   const rows = page.getByTestId('compute-row')
@@ -587,8 +588,8 @@ test('步驟 1 子步驟：解析標 AI 推定 → 物件複選歸區 → 計算
   await expect(rows.nth(0).getByTestId('compute-b4')).toContainText('需 IE 裁決')
   await expect(rows.nth(1).getByTestId('compute-a0')).toContainText('物件還沒歸區')
   await expect(rows.nth(0)).toHaveAttribute('data-status', 'confirmed')
-  expect(computes).toEqual([{}])
+  expect(computes).toEqual([{}, {}])
   await page.getByTestId('compute-to-review').click()
-  await expect(page.getByTestId('substep-review')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('ws-step-4')).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByTestId('draft-area')).toBeVisible()
 })

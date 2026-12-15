@@ -92,7 +92,7 @@ function WorksheetListCard({ title, testid, query, step, empty }: {
   title: string
   testid: string
   query: ReturnType<typeof useCases>
-  /** 點一筆後打開的步驟（待我核准 → 步驟 4） */
+  /** 點一筆後打開的步驟（待我核准 → 步驟 6 審核發布） */
   step?: WorksheetStep
   empty: string
 }) {
@@ -160,7 +160,7 @@ export function DashboardPage() {
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         <WorksheetListCard title={t('dashboard.myDrafts')} testid="home-my-drafts" query={myDrafts} empty={t('dashboard.noMyDrafts')} />
         {approver && (
-          <WorksheetListCard title={t('dashboard.pendingApproval')} testid="home-pending" query={pending} step={4}
+          <WorksheetListCard title={t('dashboard.pendingApproval')} testid="home-pending" query={pending} step={6}
             empty={t('dashboard.noPending')} />
         )}
         <WorksheetListCard title={t('dashboard.recentEdits')} testid="home-recent" query={recent} empty={t('dashboard.noCases')} />

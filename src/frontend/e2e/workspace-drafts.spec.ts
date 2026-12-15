@@ -229,6 +229,18 @@ async function enterWorkspace(page: Page) {
   await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
   await page.getByText('工作區測試').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
+  // ADR-041：步驟 4「草稿與工時表」是表；輸入在步驟 2
+  await page.getByTestId('ws-step-4').click()
+  await expect(page.getByTestId('draft-area')).toBeVisible()
+}
+
+async function toInput(page: Page) {
+  await page.getByTestId('ws-step-2').click()
+  await expect(page.getByTestId('step-input-panel')).toBeVisible()
+}
+
+async function toDrafts(page: Page) {
+  await page.getByTestId('ws-step-4').click()
   await expect(page.getByTestId('draft-area')).toBeVisible()
 }
 
@@ -243,10 +255,12 @@ test('手動新增進編輯區（不直接進工時表）→ 確認 → 寫入�
   await enterWorkspace(page)
   await expect(page.getByText('採用到編輯器')).toHaveCount(0)
 
+  await toInput(page)
   await page.getByTestId('editor-wi-group').fill('上料')
   await waitAddable(page)
   await page.getByTestId('editor-add').click()
   await expect(page.getByTestId('editor-msg')).toContainText('已加入編輯區')
+  await toDrafts(page)
   const row = page.getByTestId('draft-row')
   await expect(row).toHaveCount(1)
   await expect(row).toHaveAttribute('data-status', 'pending')
@@ -262,8 +276,7 @@ test('手動新增進編輯區（不直接進工時表）→ 確認 → 寫入�
   await expect(page.getByTestId('draft-msg')).toContainText('已寫入 1 列')
   expect(fake.commits).toEqual([{ base_revision: 1 }])
   await expect(page.getByTestId('draft-row')).toHaveCount(0)  // 已寫入的紀錄預設隱藏
-  await page.getByTestId('ws-step-2').click()
-  await expect(page.getByText('已寫入 d1')).toBeVisible()  // 重新讀回工時表（步驟 2）
+  await expect(page.getByText('已寫入 d1')).toBeVisible()  // 重新讀回工時表（同一步驟的表）
 })
 
 test('單句 → 一組草稿 → 整組確認 → 寫入；AI 降級時提示', async ({ page }) => {
@@ -272,11 +285,13 @@ test('單句 → 一組草稿 → 整組確認 → 寫入；AI 降級時提示',
   fake.sentence.reason = { error_kind: 'no_motion' }
   await install(page, fake)
   await enterWorkspace(page)
+  await toInput(page)
   await page.getByTestId('input-mode-sentence').click()
   await expect(page.getByTestId('ai-status')).toContainText('AI 解析未開啟')
   await page.getByTestId('sentence-text').fill('左手拿起螺絲放到治具')
   await page.getByTestId('sentence-submit').click()
   await expect(page.getByTestId('sentence-result')).toContainText('AI 判定這句沒有可建模的動作，已改用規則解析')
+  await toDrafts(page)
   await expect(page.getByTestId('draft-group')).toHaveCount(1)
   await expect(page.getByTestId('draft-row')).toHaveCount(2)
   await expect(page.getByTestId('draft-row').first()).toHaveAttribute('data-source', 'rule_based')
@@ -342,17 +357,18 @@ test('表上有未存檔的修改時擋「寫入工時表」', async ({ page }) 
   fake.add({ cycle: GM, narrative: '甲' }, { status: 'confirmed', confirmed_by: 'x', confirmed_at: 'x' })
   await install(page, fake)
   await enterWorkspace(page)
-  await page.getByTestId('ws-step-2').click()
+  await page.getByTestId('ws-step-4').click()
   await expect(page.getByText('既有列')).toBeVisible()
   // 在表上刪掉既有列（本地修改、尚未存檔）
   page.once('dialog', d => d.accept())
   await page.getByRole('row').filter({ hasText: '既有列' }).getByRole('button').last().click()
   await expect(page.getByTestId('ws-unsaved')).toBeVisible()
   // 經過步驟 3（Level 會再掛載讀工時表的 hook）再回來：未存檔修改不能被伺服器資料蓋掉
-  await page.getByTestId('ws-step-3').click()
-  await page.getByTestId('ws-step-2').click()
+  await page.getByTestId('ws-step-5').click()
+  await page.getByTestId('ws-step-4').click()
   await expect(page.getByText('既有列')).toHaveCount(0)
-  await page.getByTestId('ws-step-1').click()  // 切回步驟 1：未存檔修改仍在
+  await page.getByTestId('ws-step-2').click()  // 切到步驟 2 再回步驟 4：未存檔修改仍在
+  await page.getByTestId('ws-step-4').click()
   await page.getByTestId('draft-commit').click()
   await expect(page.getByTestId('draft-msg')).toContainText('先按「儲存」')
   expect(fake.commits).toHaveLength(0)
@@ -368,7 +384,7 @@ test('整份存檔不送距離狀態；已確認的距離被後端退回時提�
       slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] }, level: null, lb_tags: null })
   await install(page, fake)
   await enterWorkspace(page)
-  await page.getByTestId('ws-step-2').click()
+  await page.getByTestId('ws-step-4').click()
   await expect(page.getByText('既有列')).toBeVisible()
   await page.getByRole('button', { name: '儲存', exact: true }).click()
   await expect(page.getByText('距離狀態已退回未標示')).toBeVisible()
@@ -397,6 +413,7 @@ test('整份上傳：上傳（綁工時表）→ 欄位對應 → 開始解析 �
   const fake = new FakeDrafts()
   await install(page, fake)
   await enterWorkspace(page)
+  await toInput(page)
   await page.getByTestId('input-mode-upload').click()
   await page.getByTestId('upload-open').click()
   await expect(page.getByRole('heading', { name: /匯入 Excel/ })).toBeVisible()
@@ -411,14 +428,14 @@ test('整份上傳：上傳（綁工時表）→ 欄位對應 → 開始解析 �
   await expect(page.getByRole('heading', { name: /匯入 Excel/ })).toHaveCount(0)
 
   await expect(page.getByTestId('upload-counts')).toContainText('已處理 2／2 列', { timeout: 15_000 })
-  await expect(page.getByTestId('draft-row')).toHaveCount(1)
   await expect(page.getByTestId('upload-missing-row')).toHaveCount(1)
   await expect(page.getByTestId('upload-missing-row')).toContainText('描述超過 2000 字')
   await page.getByTestId('upload-blank-all').click()
   await expect(page.getByTestId('upload-msg')).toContainText('已建立 1 列空白草稿')
-  await expect(page.getByTestId('draft-row')).toHaveCount(2)
   expect(fake.blankRequests).toEqual([['ir2']])
   await expect(page.getByTestId('upload-missing-row')).toHaveCount(0)  // 有草稿了：不再列出，也就不會重複建
+  await toDrafts(page)
+  await expect(page.getByTestId('draft-row')).toHaveCount(2)
   await expect(page.getByTestId('draft-row').nth(1).getByTestId('draft-incomplete')).toBeVisible()
 
   await page.getByTestId('draft-row').first().getByTestId('draft-confirm').click()
@@ -446,6 +463,7 @@ test('降級原因不認得或沒給時，顯示通用說明', async ({ page }) 
   fake.sentence.reason = { error_kind: 'contract_mismatch' }
   await install(page, fake)
   await enterWorkspace(page)
+  await toInput(page)
   await page.getByTestId('input-mode-sentence').click()
   await page.getByTestId('sentence-text').fill('右手拿起螺絲')
   await page.getByTestId('sentence-submit').click()
@@ -492,14 +510,14 @@ test('有未存檔修改時返回清單：確認離開後再打開同一份，�
   await install(page, fake)
   await enterWorkspace(page)
   page.on('dialog', d => void d.accept())  // 刪列確認與「放棄修改」確認都接受
-  await page.getByTestId('ws-step-2').click()
+  await page.getByTestId('ws-step-4').click()
   await page.getByRole('row').filter({ hasText: '既有列' }).getByRole('button').last().click()
   await expect(page.getByText('既有列')).toHaveCount(0)
   await page.getByRole('button', { name: '← 返回工時表清單' }).click()
   // 清單會自動選回剛開的那份（右側標題同名）：點清單列本身
   await page.getByTestId('case-row-sku').filter({ hasText: '工作區測試' }).click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
-  await page.getByTestId('ws-step-2').click()
+  await page.getByTestId('ws-step-4').click()
   await expect(page.getByText('既有列')).toBeVisible()
   await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
 })
