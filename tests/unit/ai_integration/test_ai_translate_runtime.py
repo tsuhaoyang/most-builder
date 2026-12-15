@@ -101,3 +101,21 @@ def test_refund_returns_the_quota_once():
     g.charge("a", 5)
     with pytest.raises(AiServiceError):
         g.charge("a", 1)
+
+
+def test_daily_remaining_resets_on_a_new_day():
+    from datetime import datetime, timezone
+
+    day = {"d": datetime(2026, 12, 15, tzinfo=timezone.utc)}
+    g = rt.TranslateGuard(per_user_per_minute=100, daily_budget=10, clock=_Clock(), now=lambda: day["d"])
+    g.charge("a", 4)
+    assert g.daily_remaining() == 6 and g.daily_budget == 10
+    day["d"] = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    assert g.daily_remaining() == 10
+
+
+def test_auto_translate_interval_setting_falls_back_on_bad_values(monkeypatch):
+    from ddm_v2.settings import _parse_float
+
+    assert _parse_float(None, 30.0) == 30.0 and _parse_float("", 30.0) == 30.0
+    assert _parse_float("abc", 30.0) == 30.0 and _parse_float("12", 30.0) == 12.0

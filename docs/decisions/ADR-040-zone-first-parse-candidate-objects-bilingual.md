@@ -134,7 +134,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 | V2 ✅ | 候選物件（資料、比對同義詞、核准時升格）；解析結果寫入物件文字（2026-12-11 完成，見下方「V2 完成狀態」） |
 | V3 ✅ | 步驟 1 子步驟：解析 → 物件歸區（複選）→ 計算（A、B 填入草稿）→ 審核；步驟 2 移除區域設定（2026-12-11 完成，見下方「V3 完成狀態」） |
 | V4 | 手填改回交錯句型列 |
-| V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力）。第一刀 client 層已完成（2026-12-12，見下方「V5 第一刀完成狀態」）；第二刀詞彙名稱 `name_en` 翻譯已接線（2026-12-13，見「V5 第二刀完成狀態」），其餘未做；2026-12-14 單筆改走同步 flow，見「V5 同步單筆與 checkpoints 追記」 |
+| V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力）。第一刀 client 層已完成（2026-12-12，見下方「V5 第一刀完成狀態」）；第二刀詞彙名稱 `name_en` 翻譯已接線（2026-12-13，見「V5 第二刀完成狀態」），其餘未做；2026-12-14 單筆改走同步 flow，見「V5 同步單筆與 checkpoints 追記」；2026-12-15 候選物件英文名自動翻（背景 worker），見「V5 第三刀完成狀態」 |
 | V6 ✅ | 接 ai_service 新 bundle（from／to 欄位）（2026-12-11 完成，接 poc006，見下方「V6 完成狀態」） |
 
 **V1 完成狀態**（2026-12-10，ADR-040 V1，依審查建議，Howard 授權）：
@@ -212,7 +212,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
   - 候選合併（`merge_into`）：候選的英文名若是機器譯文且尚未覆核，不記成正式詞彙的同義詞。
   - 前端：候選物件面板「補英文名稱」按鈕。
 - **實跑**（2026-12-13，常駐 ai_service，`qwen2.5:7b`，測試庫）：4 個詞彙名稱批次 4/4 成功，術語表帶入人填詞彙。品質不保證：「電動起子頭」譯成 electric screwdriver（漏掉 head），沒有術語表時「機箱」譯成 case。所以一律標待覆核，必須人覆核。
-- **未做**：機器譯名在 LB 投影的使用；WI 句子、`sub_activity`、`wi_group` 的英文；寫入時自動翻（目前由按鈕觸發）；ai_service 契約 §10.13 的保留期機制尚未提供，上線前須確認。
+- **未做**：機器譯名在 LB 投影的使用；WI 句子、`sub_activity`、`wi_group` 的英文；寫入時自動翻（目前由按鈕觸發；~~未做~~ 候選物件已由第三刀背景 worker 自動翻，見「V5 第三刀完成狀態」，2026-12-15，依審查建議，Howard 授權；正式詞彙仍只走按鈕）；ai_service 契約 §10.13 的保留期機制尚未提供，上線前須確認。
 - **已知限制（記錄，不改行為）**：(1) `names_of` 仍把 `name_en` 納入比對，機器譯名在覆核前也能讓之後的文字命中該詞彙（同類、只比正式詞彙）。(2) `ids` 路徑不限 SKU 與狀態，analyst 可翻任意 id，與現有 PATCH 權限一致。(3) 失敗項目沒有負面快取，會被重送。(4) 額度只在程序內計數，多 worker 各自計。
 
 **V5 同步單筆與 checkpoints 追記**（2026-12-14，依審查建議，Howard 授權；取代第一刀「單筆沒有規則回報欄位」）：
@@ -226,6 +226,18 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - **批次 `idempotency_key` 改為「命名空間-UTC日期-內容雜湊」**：2026-12-14 實測，ai_service 對超過 24 小時窗口的同一個 key 再送回 500（後端 log：UniqueViolation `uq_ai_jobs_idempotency_scope`），與契約 §3.3.4「窗口外同 key 視為新 job」不符；同 key 同 payload 在窗口內重送正常（202、同 run）。帶日期是 MOST 端的暫時解法，已回報 ai_service；代價是跨午夜重送會多跑一次。ai_service 修正後可回收。內容雜湊仍使呼叫端不能自選 key。
   - **追記（2026-12-15，依審查建議，Howard 授權）：ai_service 已於 2026-12-14 修正並部署，日期保留，不再是暫時解法。** 修正後行為：同 key 超過 24 小時再送回 202 新 job（符合契約 §3.3.4）；窗口內同 key 同 payload 回同一 job；窗口內同 key 不同 payload 回 409 `IDEMPOTENCY_KEY_CONFLICT`；並發同 key 極少數回同碼 409（「being used by a concurrent request; retry later」），可稍後重送；適用所有帶 key 的 job（並發 409 與適用範圍兩點來源是 ai_service 2026-12-14 的通知，契約 §3.3.4 尚未寫入）。MOST 2026-12-15 以 12-12 用過的舊格式 key（不帶日期）實測：第一次 202 新 job、再送 202 同 job、批次 8 筆 ok。保留日期的理由：不依賴對方窗口行為；代價是跨午夜重送多跑一次。同一程序內批次有鎖，並發同 key 只可能來自多個 worker；這種 409 分類為 `request_rejected`（不重試、該次降級、資料維持待翻譯，使用者再按一次即可），不加程式。
 - **實跑**（2026-12-14，常駐 ai_service，`qwen2.5:7b`）：同步單筆 4 句都成功。英→中「用兩手從传输帶取下機箱」回報 `simplified_chars=[传, 输]`（單筆現在看得到）。「拿取16條DIMM插入主板，按壓3秒並確認2次」→「Insert 16 DIMMs into the motherboard, press for 3 s and confirm 2 times.」，這次沒有回報（有照規則譯 3 s）。批次 8 筆全成功，輪詢 8 次、約 7.4 秒，1 筆回報 `simplified_chars`。
+
+**V5 第三刀完成狀態**（2026-12-15，候選物件英文名自動翻譯，實現 D4「寫入時翻譯」，依審查建議，Howard 授權）：
+- **做法**：背景 worker `services/v2/vocab_auto_translate.py`，隨 app lifespan 啟停（與 parse worker 同模式，`main.py`）。不在建立候選當下翻：建立發生在使用者的請求交易裡（解析、存檔、手填），外送要數秒到數十秒，存檔不能等翻譯，翻譯失敗也不能影響存檔。
+- **範圍**：只挑 `status='candidate'`、`name_en` 為空、未刪除、啟用、不是工具（`kind=tool` 不翻，同第二刀）的候選；解析、手填、匯入建立的都算。正式詞彙不自動翻，仍走「補英文名稱」按鈕。
+- **輪詢**：每 `DDM_AI_TRANSLATE_AUTO_INTERVAL_S` 秒（預設 30、下限 5、格式錯回預設）一輪，每輪最多 20 筆；有積壓時不等待直接下一輪。實際翻譯沿用第二刀的 `translate_missing_names`（同樣的譯名驗證、術語表、側表狀態 `machine`，稽核 actor 為 `system:auto-translate`）。
+- **認領與退避**：`FOR UPDATE SKIP LOCKED` 認領，以 `jsonb_set` 原子更新 `attributes.auto_translate={attempts,last}`（只改這個鍵，不覆蓋外送期間寫入的 `merged_into`、`aliases`），commit 後才外送，外送期間不持列鎖。退避 10 分鐘。該筆本身失敗保留嘗試次數，滿 3 次不再自動翻，留給人按「補英文名稱」。整次外送失敗（`ai_error`：連不到、額度、熔斷…）退回嘗試次數、只留退避。翻譯 runtime 不可用時整輪跳過、不認領。多個程序同時跑也安全。
+- **額度**：worker 的 actor 固定 `system:auto-translate`，額度與人工共用 `TranslateGuard` 的同一份每日額度。每日額度剩餘低於一半時 worker 停到隔天，留一半給人工按鈕；非預期例外或被取消時退額度（`translate_missing_names` 補上）。
+- **開關**：`DDM_AI_TRANSLATE_AUTO`（預設開）只決定 worker 是否啟動。實際外送仍須 `DDM_AI_SERVICE_ENABLED` 與 `DDM_AI_TRANSLATE_ENABLED`（預設都關）同時開，所以預設部署不會外送。啟動 log 會說明。測試的 `conftest` 關掉 worker。
+- **紀錄**：每批一行摘要 log（筆數、結果分類，不含名稱）。單輪例外只記例外類型、不記訊息（DB 例外可能帶 SQL 參數）。
+- **與 ADR-037 D4 的關係**：D4「AI 建議逐項人工採用」管的是 motion 與解析結果。自動翻譯只寫「機器翻譯、待覆核」的顯示文字（`name_en_state=machine`），不進 TMU、不影響 `content_hash`，覆核仍由人在英文覆核分頁完成；機器譯名覆核前不當術語，候選合併時也不記成同義詞（第二刀規則不變）。外送範圍屬 ADR-037 D7 的翻譯外送例外。
+- **已知**：(1) 機器譯名寫入後，之後存檔重算的 `narrative_en`（可重生快取）會用未覆核譯名，不影響 TMU 與 `content_hash`。(2) 額度只在程序內計數：多 worker 時上限是倍數，重啟歸零。(3) 第二刀已知限制 (1)(3) 仍在。
+- **實跑**（2026-12-15，測試庫，常駐 ai_service，`qwen2.5:7b`）：解析路徑（resolve）建 3 個候選，一輪全部翻好：散熱片→Heat sink、主機板插槽→Motherboard slot、左側料盒→left side tray。「料盒」譯成 tray，品質仍需人覆核。
 
 **V6 完成狀態**（2026-12-11，接 poc006，依審查建議，Howard 授權）：
 - **上線**：ai_service 2026-12-11 通知 `most-wi-motion-parse-poc006` 上線（`qwen2.5:7b`，shadow）。ai_service 只載 `qwen2.5:7b`，`poc005` 不再使用。

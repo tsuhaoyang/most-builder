@@ -45,6 +45,15 @@ class TranslateGuard:
         self._day: str = ""
         self._spent = 0
 
+    @property
+    def daily_budget(self) -> int:
+        return self._daily
+
+    def daily_remaining(self) -> int:
+        with self._lock:
+            day = self._now().strftime("%Y-%m-%d")
+            return self._daily if day != self._day else max(0, self._daily - self._spent)
+
     def charge(self, actor: str, n: int) -> tuple[str, float, int]:
         """扣額度並回傳收據（給 `refund` 用）。"""
         if not actor:

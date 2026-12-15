@@ -251,6 +251,10 @@ async def translate_missing_names(
         out.ai_error = "internal_error"
         out.remaining = len(todo) + out.remaining
         return out
+    except BaseException:
+        if receipt is not None:
+            rt.guard.refund(receipt)  # 非預期例外或被取消：沒翻成，退額度再往外拋
+        raise
     for (vid, name), res in zip(todo, results, strict=True):
         if res is None:
             out.skipped.append(Skipped(vid, "failed"))

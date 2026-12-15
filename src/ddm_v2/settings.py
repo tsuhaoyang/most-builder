@@ -22,6 +22,14 @@ def _parse_bool(value: str | None, fallback: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _parse_float(value: str | None, fallback: float) -> float:
+    """數字設定：空值或格式錯回預設值（不讓一個打錯的選用設定讓服務起不來）。"""
+    try:
+        return float(value) if value not in (None, "") else fallback
+    except ValueError:
+        return fallback
+
+
 def _parse_lb_headers(multi: str | None, single_name_deprecated: str | None) -> dict[str, str]:
     """DDM_LB_AUTH_HEADERS → 一組身分 header（名稱→值）。ADR-036 D1 追記。
 
@@ -115,6 +123,8 @@ class Settings:
     parse_worker_enabled: bool
     parse_worker_interval_s: float
     parse_worker_batch: int
+    translate_auto_enabled: bool
+    translate_auto_interval_s: float
     dsx_api_base_url: str | None
     dsx_integration_enabled: bool
     dsx_timeout_s: float
@@ -156,6 +166,10 @@ def get_settings() -> Settings:
         # （LEASE_SECONDS=60 vs 批次 LLM 耗時）而封頂。設超過時 worker 啟動會
         # WARNING 並以上限執行，不會靜默照單全收。
         parse_worker_batch=int(os.getenv("DDM_PARSE_WORKER_BATCH", "4")),
+        # 候選物件英文名自動翻譯 worker（services/v2/vocab_auto_translate.py）。預設開，但翻譯 runtime
+        # （DDM_AI_SERVICE_ENABLED＋DDM_AI_TRANSLATE_ENABLED）不可用時每輪直接跳過，不外送。
+        translate_auto_enabled=_parse_bool(os.getenv("DDM_AI_TRANSLATE_AUTO"), True),
+        translate_auto_interval_s=_parse_float(os.getenv("DDM_AI_TRANSLATE_AUTO_INTERVAL_S"), 30.0),
         dsx_api_base_url=os.getenv("DDM_DSX_API_BASE_URL") or None,
         # 預設關閉：兩邊都在內網、MVP 裁決不加認證層（ADR-031 §5.1），這個旗標不是
         # 資安控制，是變更管理——讓部署環境明確知道「這條會打外部系統的路徑」有沒有開。

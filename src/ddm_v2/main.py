@@ -70,9 +70,28 @@ async def lifespan(app: FastAPI):
         worker_task.add_done_callback(_log_worker_task_exit)
         app.state.parse_worker_task = worker_task
 
+    translate_task: asyncio.Task | None = None
+    if settings.translate_auto_enabled:
+        from ddm_v2.services.v2 import vocab_auto_translate
+
+        translate_task = asyncio.create_task(
+            vocab_auto_translate.run_worker_loop(interval_s=settings.translate_auto_interval_s),
+            name="ddm-auto-translate-worker",
+        )
+        translate_task.add_done_callback(_log_worker_task_exit)
+        app.state.translate_worker_task = translate_task
+
     try:
         yield
     finally:
+        if translate_task is not None:
+            translate_task.cancel()
+            try:
+                await translate_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("auto-translate worker 於 shutdown 前已異常終止")
         if not ai_warmup.done():
             ai_warmup.cancel()  # 執行緒本身會跑完；這裡只是不讓 shutdown 等 DNS
         elif not ai_warmup.cancelled() and ai_warmup.exception() is not None:
@@ -98,9 +117,9 @@ def _log_worker_task_exit(task: asyncio.Task) -> None:
         return  # shutdown 的正常路徑
     exc = task.exception()
     if exc is not None:
-        logger.error("parse worker 意外終止（背景 job 已停擺，需重啟服務）", exc_info=exc)
+        logger.error("背景 worker %s 意外終止（已停擺，需重啟服務）", task.get_name(), exc_info=exc)
     else:
-        logger.warning("parse worker 迴圈非預期結束（無例外；背景 job 已停擺）")
+        logger.warning("背景 worker %s 迴圈非預期結束（無例外；已停擺）", task.get_name())
 
 
 def _validate_startup_security(settings) -> None:

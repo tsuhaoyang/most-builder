@@ -31,6 +31,8 @@ import os
 # 直接賦值（不用 setdefault）：保險絲不容許被外部環境變數翻開——殼層恰好帶著
 # DDM_PARSE_WORKER_ENABLED=1 跑測試時，setdefault 會靜默讓 worker 開著。
 os.environ["DDM_PARSE_WORKER_ENABLED"] = "0"
+# 候選物件自動翻譯 worker 同理：測試直接呼叫 run_once，不讓背景迴圈搶資料
+os.environ["DDM_AI_TRANSLATE_AUTO"] = "0"
 
 import httpx
 import pytest
