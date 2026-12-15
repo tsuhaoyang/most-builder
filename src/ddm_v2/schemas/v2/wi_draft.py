@@ -283,3 +283,85 @@ class DraftComputeRowOut(BaseModel):
 class DraftComputeOut(BaseModel):
     worksheet_id: uuid.UUID
     rows: list[DraftComputeRowOut]
+
+
+# ════════ 步驟 4 統一列表（ADR-041 §2.6、§3.4，F2）════════
+
+IssueSeverity = Literal["block", "auto", "hint"]
+IssueCode = Literal["object_not_zoned", "parse_incomplete", "ai_unknown_code", "distance_missing", "compute_stale",
+                    "ai_inferred"]
+WorkRowKind = Literal["draft", "row"]
+WorkRowStatus = Literal["pending", "confirmed", "written"]
+
+
+class RowIssueOut(BaseModel):
+    """讀取時算的檢查結果（不存）。`field`＝抽屜裡要打開的欄位；`detail` 只放 id 與代碼。"""
+
+    code: IssueCode
+    severity: IssueSeverity
+    field: str | None = None
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class RowStageOut(BaseModel):
+    outcome: str
+    actor: str
+    occurred_at: datetime
+
+
+class WorkRowOut(BaseModel):
+    """一列：已寫入的工時表列（kind=row）或未寫入的草稿（kind=draft）。同一個 id 一生不變（ADR-041 §3.2 D1）。"""
+
+    id: uuid.UUID
+    kind: WorkRowKind
+    status: WorkRowStatus
+    position: int
+    hand: str | None = None
+    wi_group: str | None = None
+    narrative: str | None = None
+    narrative_en: str | None = None
+    total_tmu: float | None = None  # 只有已寫入的列（TMU 由引擎在寫入時算）
+    frequency: float | None = None
+    distance_status: str | None = None
+    source: str | None = None
+    stages: dict[str, RowStageOut]
+    stale_reason: str | None = None  # 草稿被退回待確認的原因（ADR-037 D5）
+    issues: list[RowIssueOut]
+
+
+class WorkRowsSummaryOut(BaseModel):
+    total: int
+    written: int
+    unconfirmed: int  # 還沒寫入的草稿（待確認＋已確認）
+    pending: int  # 其中待確認的
+    blocked_rows: int  # 有「擋下」問題的草稿數（已寫入的列不算：確認只檢查草稿）
+    by_code: dict[str, int]
+
+
+class WorkRowsOut(BaseModel):
+    worksheet_id: uuid.UUID
+    revision_no: int
+    layout_version_id: uuid.UUID | None = None
+    items: list[WorkRowOut]
+    summary: WorkRowsSummaryOut
+
+
+class WorkRowsConfirmIn(BaseModel):
+    """確認全部未確認的列並寫入工時表（ADR-041 §1 只確認一次）。必帶 `base_revision`（樂觀鎖）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    base_revision: int = Field(ge=1)
+
+
+class RowEventOut(BaseModel):
+    stage: str
+    outcome: str
+    actor: str
+    occurred_at: datetime
+    detail: dict[str, Any]
+    changes: dict[str, Any] | None = None
+
+
+class RowEventsOut(BaseModel):
+    row_id: uuid.UUID
+    items: list[RowEventOut]

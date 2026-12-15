@@ -87,6 +87,7 @@ const errorsEn: ErrorCatalog = {
   LAYOUT_SESSION_READ_ONLY: 'This is a read-only view and cannot be saved as a new version; open "Adjust" to change the layout',
   // ── Workspace drafts (ADR-038 D3) ───────────────────────────────────────
   DRAFT_INCOMPLETE: 'Some drafts were parsed incompletely; fill them in before confirming',
+  ROWS_BLOCKED: 'Some rows still have problems to fix (objects not zoned, incomplete parse or missing distance); fix them before confirming',
   DRAFT_STALE: 'Some drafts are out of date and were moved back to pending; review and confirm them again',
   // ── Zones and DSX coordinates (ADR-038 D5) ──────────────────────────────
   DSX_DISABLED: 'DSX integration is turned off',

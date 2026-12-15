@@ -35,6 +35,7 @@ from ddm_v2.schemas.v2.wi_draft import (
     DraftComputeRowOut,
     DraftObjectOut,
     DraftObjectsOut,
+    RowEventsOut,
     WiDraftBlankFromImportIn,
     WiDraftCommitIn,
     WiDraftCommitOut,
@@ -47,11 +48,14 @@ from ddm_v2.schemas.v2.wi_draft import (
     WiDraftOut,
     WiDraftParseInfo,
     WiDraftPatchIn,
+    WorkRowsConfirmIn,
+    WorkRowsOut,
 )
 from ddm_v2.services.v2 import draft_distance_service as dd_svc
 from ddm_v2.services.v2 import synonym_service as syn_svc
 from ddm_v2.services.v2 import wi_ai_service
 from ddm_v2.services.v2 import wi_draft_service as svc
+from ddm_v2.services.v2 import work_rows_service as wr
 from ddm_v2.services.v2.worksheet_service import NotEditable, RuleSetNotFound, WorksheetNotFound
 
 logger = logging.getLogger(__name__)
@@ -102,6 +106,62 @@ def _map_common(exc: Exception, worksheet_id: uuid.UUID | str | None = None) -> 
     if isinstance(exc, (NotEditable, svc.DraftStateConflict)):
         return ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT})
     return exc
+
+async def _commit_error(exc: Exception, session: AsyncSession, worksheet_id: uuid.UUID, actor: str) -> Exception:
+    """寫入工時表（commit／確認全部）的例外 → API 錯誤。不認得的回傳原例外（由呼叫端重拋）。"""
+    if isinstance(exc, (WorksheetNotFound, NotEditable)):
+        return _map_common(exc, worksheet_id)
+    if isinstance(exc, svc.NothingToCommit):
+        return ValidationError(
+            "編輯區沒有已確認的列可寫入", detail={"code": ErrorCode.VALIDATION_ERROR, "field": "status"}
+        )
+    if isinstance(exc, svc.DraftIncomplete):
+        return _incomplete(exc)
+    if isinstance(exc, svc.DraftsStale):
+        # 本交易（含 revision 遞增）作廢；另開交易把過期的草稿退回待確認，讓使用者看得到原因
+        await session.rollback()
+        stale = await svc.mark_stale_drafts(session, worksheet_id, actor=actor)
+        await session.commit()
+        if not stale:
+            # 兩次交易之間別人已處理（例：重新確認）：沒有可回報的過期列，請使用者重試
+            return ConflictError("編輯區剛被更新，請重新載入後再寫入", detail={"code": ErrorCode.CONFLICT})
+        items = sorted(stale.items(), key=lambda kv: str(kv[0]))
+        return ConflictError(
+            f"{len(stale)} 列草稿已過期，已退回待確認",
+            detail={
+                "code": ErrorCode.DRAFT_STALE,
+                "stale_count": len(stale),
+                "drafts": [{"draft_id": str(k), "reason": v} for k, v in items[:MAX_REPORTED_DRAFTS]],
+            },
+        )
+    if isinstance(exc, svc.DraftContentInvalid):
+        return ValidationError(str(exc), detail={"code": ErrorCode.VALIDATION_ERROR, "draft_id": str(exc.draft_id)})
+    if isinstance(exc, svc.DraftComputeError):
+        # 引擎的 code 原樣帶出（ADR-034 §3：engine code 動態讀取）；row 定位改用草稿 id
+        cause = exc.cause
+        return ValidationError(
+            str(cause),
+            detail={"code": getattr(cause, "code", ErrorCode.VALIDATION_ERROR), "message": str(cause),
+                    "draft_id": str(exc.draft_id)},
+        )
+    if isinstance(exc, RuleSetNotFound):
+        return NotFoundError(
+            f"rule-set 不存在：{exc}",
+            detail={"code": ErrorCode.NOT_FOUND, "resource": "rule_set", "rule_set_code": str(exc)},
+        )
+    if isinstance(exc, RuleSetIncomplete):
+        return ConflictError(str(exc), detail={"code": ErrorCode.RULE_SET_INCOMPLETE})
+    if isinstance(exc, (svc.DraftNotFound, svc.DraftStateConflict)):
+        return _map_common(exc, worksheet_id)
+    if isinstance(exc, SequenceError):
+        compat: dict = {"code": exc.code, "message": str(exc)}
+        row_id = getattr(exc, "row_id", None)
+        if row_id is not None:
+            compat["seq_no"] = getattr(exc, "seq_no", None)
+            compat["row_id"] = str(row_id)
+        return ValidationError(str(exc), detail={**compat})
+    return exc
+
 
 
 @router.get("/worksheets/{worksheet_id}/drafts", response_model=WiDraftListOut)
@@ -193,59 +253,11 @@ async def commit_drafts(
         out, drafts = await svc.commit_drafts(
             session, worksheet_id, base_revision=payload.base_revision, actor=user.employee_no
         )
-    except (WorksheetNotFound, NotEditable) as exc:
-        raise _map_common(exc, worksheet_id) from None
-    except svc.NothingToCommit:
-        raise ValidationError(
-            "編輯區沒有已確認的列可寫入", detail={"code": ErrorCode.VALIDATION_ERROR, "field": "status"}
-        ) from None
-    except svc.DraftIncomplete as exc:
-        raise _incomplete(exc) from None
-    except svc.DraftsStale:
-        # 本交易（含 revision 遞增）作廢；另開交易把過期的草稿退回待確認，讓使用者看得到原因
-        await session.rollback()
-        stale = await svc.mark_stale_drafts(session, worksheet_id, actor=user.employee_no)
-        await session.commit()
-        if not stale:
-            # 兩次交易之間別人已處理（例：重新確認）：沒有可回報的過期列，請使用者重試
-            raise ConflictError(
-                "編輯區剛被更新，請重新載入後再寫入", detail={"code": ErrorCode.CONFLICT}
-            ) from None
-        items = sorted(stale.items(), key=lambda kv: str(kv[0]))
-        raise ConflictError(
-            f"{len(stale)} 列草稿已過期，已退回待確認",
-            detail={
-                "code": ErrorCode.DRAFT_STALE,
-                "stale_count": len(stale),
-                "drafts": [{"draft_id": str(k), "reason": v} for k, v in items[:MAX_REPORTED_DRAFTS]],
-            },
-        ) from None
-    except svc.DraftContentInvalid as exc:
-        raise ValidationError(
-            str(exc), detail={"code": ErrorCode.VALIDATION_ERROR, "draft_id": str(exc.draft_id)}
-        ) from None
-    except svc.DraftComputeError as exc:
-        # 引擎的 code 原樣帶出（ADR-034 §3：engine code 動態讀取）；row 定位改用草稿 id
-        cause = exc.cause
-        raise ValidationError(
-            str(cause),
-            detail={"code": getattr(cause, "code", ErrorCode.VALIDATION_ERROR), "message": str(cause),
-                    "draft_id": str(exc.draft_id)},
-        ) from None
-    except RuleSetNotFound as exc:
-        raise NotFoundError(
-            f"rule-set 不存在：{exc}",
-            detail={"code": ErrorCode.NOT_FOUND, "resource": "rule_set", "rule_set_code": str(exc)},
-        ) from None
-    except RuleSetIncomplete as exc:
-        raise ConflictError(str(exc), detail={"code": ErrorCode.RULE_SET_INCOMPLETE}) from None
-    except SequenceError as exc:
-        compat: dict = {"code": exc.code, "message": str(exc)}
-        row_id = getattr(exc, "row_id", None)
-        if row_id is not None:
-            compat["seq_no"] = getattr(exc, "seq_no", None)
-            compat["row_id"] = str(row_id)
-        raise ValidationError(str(exc), detail={**compat}) from None
+    except Exception as exc:  # noqa: BLE001  逐類對應見 _commit_error；不認得的原樣往外拋
+        mapped = await _commit_error(exc, session, worksheet_id, user.employee_no)
+        if mapped is exc:
+            raise
+        raise mapped from None
     return WiDraftCommitOut(
         worksheet_id=worksheet_id,
         revision_no=int(out["revision_no"]),
@@ -394,3 +406,67 @@ async def compute_draft_distances(
     except dd_svc.NotEditable as exc:
         raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
     return DraftComputeOut(worksheet_id=worksheet_id, rows=[DraftComputeRowOut(**r) for r in rows])
+
+
+# ════════ 步驟 4 統一列表與一次確認（ADR-041 §2.6、§3.4，F2）════════
+
+
+@router.get("/worksheets/{worksheet_id}/work-rows", response_model=WorkRowsOut)
+async def list_work_rows(
+    worksheet_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    _: CurrentUser = Depends(require_role("analyst")),
+) -> WorkRowsOut:
+    """已寫入的工時表列＋未寫入的草稿（接在表尾），每列帶處理紀錄與檢查（讀取時算，不存）。
+    analyst 以上（含草稿；ADR-038：編輯區對 viewer 不開放）。"""
+    try:
+        out = await wr.list_work_rows(session, worksheet_id)
+    except WorksheetNotFound:
+        raise _not_found_ws(worksheet_id) from None
+    return WorkRowsOut.model_validate(out)
+
+
+@router.post("/worksheets/{worksheet_id}/work-rows/confirm", response_model=WiDraftCommitOut)
+async def confirm_work_rows(
+    worksheet_id: uuid.UUID,
+    payload: WorkRowsConfirmIn,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    user: CurrentUser = Depends(require_role("analyst")),
+) -> WiDraftCommitOut:
+    """確認全部未確認的列並寫入工時表（ADR-041 §1 只確認一次）。計算過期的先自動重算；
+    有「擋下」的檢查 → 409 `ROWS_BLOCKED`（列出列與代碼，整筆不做）。其他錯誤同 `drafts/commit`。"""
+    try:
+        out, drafts = await wr.confirm_all(session, worksheet_id, base_revision=payload.base_revision,
+                                           actor=user.employee_no)
+    except wr.RowsBlocked as exc:
+        raise ConflictError(
+            str(exc),
+            detail={"code": ErrorCode.ROWS_BLOCKED, "blocked_count": len(exc.rows),
+                    "rows": [{"row_id": str(r), "codes": codes} for r, codes in exc.rows[:MAX_REPORTED_DRAFTS]]},
+        ) from None
+    except Exception as exc:  # noqa: BLE001  同 drafts/commit
+        mapped = await _commit_error(exc, session, worksheet_id, user.employee_no)
+        if mapped is exc:
+            raise
+        raise mapped from None
+    return WiDraftCommitOut(
+        worksheet_id=worksheet_id,
+        revision_no=int(out["revision_no"]),
+        committed=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts],
+    )
+
+
+@router.get("/worksheets/{worksheet_id}/rows/{row_id}/events", response_model=RowEventsOut)
+async def list_row_events(
+    worksheet_id: uuid.UUID,
+    row_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    _: CurrentUser = Depends(require_role("analyst")),
+) -> RowEventsOut:
+    """一列的處理紀錄（新的在前，最多 200 筆；抽屜的「處理紀錄」分頁）。"""
+    try:
+        items = await wr.row_events(session, worksheet_id, row_id)
+    except wr.RowNotFound:
+        raise NotFoundError("列不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "row",
+                                               "row_id": str(row_id)}) from None
+    return RowEventsOut.model_validate({"row_id": row_id, "items": items})

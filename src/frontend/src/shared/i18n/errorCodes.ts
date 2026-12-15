@@ -66,6 +66,7 @@ export const ERROR_CODES = [
   'LAYOUT_SESSION_READ_ONLY',
   // 編輯區草稿（ADR-038 D3）
   'DRAFT_INCOMPLETE',
+  'ROWS_BLOCKED',
   'DRAFT_STALE',
   // 區域與 DSX 座標（ADR-038 D5）
   'DSX_DISABLED',

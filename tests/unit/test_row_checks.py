@@ -1,0 +1,117 @@
+"""row_checks：每條 Specification 的判斷（ADR-041 §3.4）。純函式，不連 DB。"""
+from __future__ import annotations
+
+import uuid
+
+import pytest
+
+from ddm_v2.services.v2 import row_checks as rc
+
+pytestmark = pytest.mark.unit
+
+A, B = uuid.uuid4(), uuid.uuid4()
+
+
+def _ctx(zoned=(), required=True, fp=None):
+    ctx = rc.CheckContext(worksheet_id=uuid.uuid4(), layout_version_id=uuid.uuid4(), zoned=set(zoned),
+                          distance_check_required=required)
+    if fp is not None:
+        ctx.current_fingerprint = lambda row: fp  # type: ignore[method-assign]
+    return ctx
+
+
+def _draft(**kw):
+    base = dict(id=uuid.uuid4(), kind="draft", status="pending", content={})
+    base.update(kw)
+    return rc.RowView(**base)
+
+
+def codes(row, ctx):
+    return [(i.code, i.severity) for i in rc.checks(row, ctx)]
+
+
+def test_object_not_zoned_blocks_unless_no_distance():
+    row = _draft(content={"object_vocab_id": str(A), "to_vocab_id": str(B)}, compute_fingerprint="f")
+    issues = rc.checks(row, _ctx(zoned=[A], fp="f"))
+    assert [(i.code, i.field) for i in issues] == [("object_not_zoned", "to_vocab_id")]
+    assert issues[0].detail == {"fields": ["to_vocab_id"], "vocab_ids": [str(B)]}
+    na = _draft(content={"object_vocab_id": str(A), "distance_status": "not_applicable"})
+    assert codes(na, _ctx()) == []
+
+
+def test_distance_missing_only_when_everything_is_zoned():
+    row = _draft(content={"object_vocab_id": str(A)}, compute_fingerprint="f")
+    assert codes(row, _ctx(zoned=[A], fp="f")) == [("distance_missing", "block")]
+    assert codes(row, _ctx(fp="f")) == [("object_not_zoned", "block")]  # 先歸區，不重複報
+    assert codes(_draft(content={}), _ctx()) == [("distance_missing", "block")]  # 沒有物件：要人標此動作無距離
+    assert codes(_draft(content={"distance_status": "manual"}), _ctx()) == []
+
+
+def test_worksheet_rows_skip_distance_and_zoning_when_not_required():
+    row = rc.RowView(id=uuid.uuid4(), kind="row", status="written", content={})
+    assert codes(row, _ctx(required=False)) == []
+    assert codes(row, _ctx(required=True)) == [("distance_missing", "block")]
+    placed = rc.RowView(id=uuid.uuid4(), kind="row", status="written", content={"to_vocab_id": str(A)})
+    assert codes(placed, _ctx(required=False)) == []
+    assert codes(placed, _ctx(required=True)) == [("object_not_zoned", "block")]
+
+
+def test_parse_incomplete_only_for_unfilled_drafts():
+    assert codes(_draft(unfilled_incomplete=True, content={"distance_status": "manual"}), _ctx()) == [
+        ("parse_incomplete", "block")]
+    row = rc.RowView(id=uuid.uuid4(), kind="row", status="written", content={"distance_status": "manual"},
+                     unfilled_incomplete=True)
+    assert codes(row, _ctx()) == []
+
+
+def test_compute_stale_is_auto_and_only_for_pending_drafts():
+    row = _draft(content={"distance_status": "confirmed"}, compute_fingerprint="old")
+    assert codes(row, _ctx(fp="new")) == [("compute_stale", "auto")]
+    assert codes(row, _ctx(fp="old")) == []
+    assert codes(_draft(content={"distance_status": "confirmed"}), _ctx(fp="new")) == []  # 沒算過、沒有位置
+    never = _draft(content={"from_vocab_id": str(A)})
+    assert codes(never, _ctx(zoned=[A])) == [("compute_stale", "auto")]  # 有位置沒算過：確認時一起算，不報距離缺
+    confirmed = _draft(status="confirmed", content={"distance_status": "confirmed"}, compute_fingerprint="old")
+    assert codes(confirmed, _ctx(fp="new")) == []
+
+
+def test_ai_inferred_is_a_hint():
+    row = _draft(content={"from_vocab_id": str(A), "distance_status": "confirmed"}, compute_fingerprint="f",
+                 parse_snapshot={"objects": {"from_vocab_id": {"vocab_id": str(A), "inferred": True}}})
+    issues = rc.checks(row, _ctx(zoned=[A], fp="f"))
+    assert [(i.code, i.severity, i.field) for i in issues] == [("ai_inferred", "hint", "from_vocab_id")]
+    assert rc.blocking(issues) == []
+    # 推定的是別的詞彙（人改過位置）就不算
+    other = _draft(content={"from_vocab_id": str(B), "distance_status": "confirmed"}, compute_fingerprint="f",
+                   parse_snapshot={"objects": {"from_vocab_id": {"vocab_id": str(A), "inferred": True}}})
+    assert codes(other, _ctx(zoned=[B], fp="f")) == []
+
+
+def test_order_is_block_then_auto_then_hint():
+    row = _draft(unfilled_incomplete=True, content={"from_vocab_id": str(A)}, compute_fingerprint="old",
+                 parse_snapshot={"objects": {"from_vocab_id": {"vocab_id": str(A), "inferred": True}}})
+    assert [c for c, _s in codes(row, _ctx(fp="new"))] == ["parse_incomplete", "object_not_zoned", "compute_stale",
+                                                            "ai_inferred"]
+
+
+def test_ai_unknown_code_blocks_until_a_human_edits_the_row():
+    snap = {"issues": ["ai_unknown_code"]}
+    row = _draft(content={"distance_status": "manual"}, parse_snapshot=snap)
+    assert codes(row, _ctx()) == [("ai_unknown_code", "block")]
+    assert codes(_draft(content={"distance_status": "manual"}, parse_snapshot=snap, human_edited=True), _ctx()) == []
+
+
+def test_every_specification_code_is_in_the_api_schema():
+    from typing import get_args
+
+    from ddm_v2.schemas.v2.wi_draft import IssueCode
+
+    assert {s.code for s in rc.SPECIFICATIONS} == set(get_args(IssueCode))
+
+
+def test_issue_detail_only_holds_ids_and_codes():
+    row = _draft(content={"from_vocab_id": str(A), "to_vocab_id": str(B)},
+                 parse_snapshot={"objects": {"from_vocab_id": {"vocab_id": str(A), "inferred": True}}})
+    for i in rc.checks(row, _ctx(fp="x")):
+        for v in i.detail.values():
+            assert isinstance(v, str) or (isinstance(v, list) and all(isinstance(x, str) for x in v))
