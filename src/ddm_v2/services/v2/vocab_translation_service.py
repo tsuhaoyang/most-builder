@@ -83,6 +83,14 @@ class TranslateOutcome:
     ai_error: str | None = None  # 分類（disabled、unreachable、quota_exceeded…）；不含 URL 或上游訊息
 
 
+def clean_text_out(raw: str) -> str:
+    """句子用的清理（同 `clean_name`，但不限 200 字）：NFKC、去格式／控制字元、合併空白、去頭尾。"""
+    t = unicodedata.normalize("NFKC", raw or "")
+    t = "".join(" " if unicodedata.category(c) == "Cc" else c for c in t
+                if unicodedata.category(c) not in {"Cf", "Cs", "Zl", "Zp"})
+    return re.sub(r"\s+", " ", t).strip()
+
+
 def _latin_only(s: str) -> bool:
     """譯名只收拉丁字母、數字、標點、符號與空白：擋西里爾／希臘等同形字、組合記號與私用區字元。"""
     for ch in s:
@@ -95,14 +103,15 @@ def _latin_only(s: str) -> bool:
     return True
 
 
-def _clean_en(raw: str, source_zh: str) -> str | None:
-    """外部譯名 → 要存的英文名；不合格回 None。過長不截斷（不能悄悄截成另一個意思）。"""
-    if len(raw) > MAX_NAME or len(unicodedata.normalize("NFKC", raw)) > MAX_NAME:
+def _clean_en(raw: str, source_zh: str, *, max_len: int = MAX_NAME, sentence: bool = False) -> str | None:
+    """外部譯文 → 要存的英文；不合格回 None。過長不截斷（不能悄悄截成另一個意思）。"""
+    if len(raw) > max_len or len(unicodedata.normalize("NFKC", raw)) > max_len:
         return None
-    s = clean_name(raw)
+    s = clean_text_out(raw) if sentence else clean_name(raw)
     if not source_zh.rstrip().endswith(("。", ".")):
         s = _TRAILING_PUNCT.sub("", s)
-    if not s or _CJK.search(s) or not _latin_only(s) or s[0] in "=+@":  # 開頭 = + @：試算表公式注入
+    if not s or _CJK.search(s) or not _latin_only(s) or s[0] in ("=+-@" if sentence else "=+@"):
+        # 開頭 = + @（句子再加 -）：試算表公式注入。詞彙名稱保留 - 開頭（例：-5V rail）
         return None
     return s
 

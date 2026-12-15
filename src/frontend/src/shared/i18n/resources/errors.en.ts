@@ -113,6 +113,7 @@ const errorsEn: ErrorCatalog = {
   I18N_UNKNOWN_SCOPE_KEY: 'Unknown i18n scope key',
   I18N_REVIEW_ROW_NOT_FOUND: 'Review item not found',
   I18N_REVIEW_TARGET_MISSING: 'The reviewed translation cannot be blank',
+  I18N_REVIEW_TARGET_INVALID: 'The translation may only use Latin letters, digits and punctuation, with no Chinese or control characters, and may not start with = + - @',
   // ── System level ────────────────────────────────────────────────────────
   RATE_LIMITED: 'Too many requests; please try again later',
   SERVICE_UNAVAILABLE: 'The service is temporarily unavailable; please try again later',

@@ -282,6 +282,12 @@ i18n_review_state
 
 > **2026-12-13，V5 第二刀，依審查建議，Howard 授權（D5 補記：詞彙名稱的機器翻譯寫入路徑）**：`vocab_item`／`name` 的機器翻譯由 `vocab_translation_service` 寫入：`name_en` 寫在原欄，側表寫 `source='machine'`、`translated_by=ai_service:模型:prompt`，有規則回報時寫 `note`，稽核動作 `name_en_machine_translate`。不新增欄位、不另做覆核流程，覆核走既有英文覆核分頁（`mark_reviewed`，轉 `source='human'`）。`source='machine'` 的譯名在覆核前不當術語表來源。權威見 ADR-040 V5 第二刀。
 
+> **2026-12-15，V5 第四刀，依審查建議，Howard 授權（D5 補記：WI 文字，`wi_text`／`text`）**：
+> - **值域加法擴充**：`entity_type` 加 `wi_text`，`field` 加 `text`（migration `v2_0061` 擴充兩個 CHECK）。兩者**必須成對**：`wi_text` 只能搭 `text`，`text` 只能搭 `wi_text`；不成對的組合在 `_scope_key_exists` 視為不存在（404 `I18N_UNKNOWN_SCOPE_KEY`）。`workflow_audit_log.entity_type` 同步加 `wi_text`（覆核留痕）。
+> - **`scope_key`＝`wi_text_translations.id`**（翻譯記憶，一句中文原文一列），**落盤欄 `target_text`**（`_EN_COLUMN_BY_FIELD['text']`）；中文來源是同一列的 `source_text`。譯文不在 `wi_rows` 上，所以 clone、存檔、`content_hash` 都不受影響；中文改了就是另一列、另一個 `scope_key`，舊譯文不會被誤判為已覆核。
+> - **人工譯文清理只套用 `wi_text`**（`mark_reviewed` 帶 `target_en` 且 `field=text`）：與自動翻譯同一套（只收拉丁字母／數字／標點、拒含漢字、拒 `=` `+` `-` `@` 開頭、長度不超過原文 6 倍加 40 字；bidi 與控制字元剝除、空白合併後才落盤），不合格 422 `I18N_REVIEW_TARGET_INVALID`。理由：這些句子會跨工時表共用，日後會匯出；`rule_option`／`vocab_item`／`motion_template` 的人工覆核路徑不變，不加這道清理。
+> - 機器翻譯寫入路徑與狀態判準見 ADR-040 V5 第四刀；`classify` 照舊是唯一判準。
+
 ### D6 待審清單：查詢定義、角色、來源集合
 
 **清單 = 下列三種列的聯集**（單一查詢）：
@@ -470,6 +476,8 @@ mutation 端點與「標記已覆核」UI 留給下一輪。**不要把 Phase B 
 點進去是待審清單，每條可指派、可標記完成。本 ADR **不設期限**（期限屬 User 的排程權）。
 
 > **2026-12-13，V5 第二刀，依審查建議，Howard 授權（D6 補記：`unverified` 的定位）**：D6 把「有譯文但沒有側表列」歸 `unreviewed`。詞彙名稱的 `name_en_state` 把這一類獨立叫 `unverified`（人填或匯入，沒有覆核紀錄），不標成「機器翻譯」；`machine` 只留給側表標了機器、舊灌值或未翻譯的。五態為 `missing`、`machine`、`unverified`、`stale`、`reviewed`，判準只用 `i18n_service.classify`（公開別名，不另寫第二份）。D6 的待審清單查詢定義不變。術語表可取 `reviewed` 與 `unverified`，不取 `machine`、`stale`。
+
+> **2026-12-15，V5 第四刀，依審查建議，Howard 授權（D6 補記：第四個來源與分母）**：待審清單的來源集合在 `rule_option`、`vocab_item`、`motion_template` 之外加第四個：`wi_text`（`wi_text_translations`，`field='text'`，每列一筆候選：中文來源 `source_text`、英文 `target_text`）。三態查詢定義不變：`target_text` 為空＝`never_translated`；有機器譯文且未覆核＝`unreviewed`；覆核後中文來源變了＝`stale`（判準照舊用 `classify`）。**分母影響**：`summary()` 的 overall 覆核率分母包含 `wi_text`（依 ADR-040 D4，所有使用者看得到的欄位都要雙語），所以首次上線待審清單會變長。待審清單與摘要的 `entity_type` 查詢參數 pattern 改由 `ENTITY_TYPES` 衍生，新增實體類型不會漏改。英文覆核分頁新增「工時表文字（作業名稱、子動作）」類型與進度卡。
 
 ### D7 敘事英文化：平行樣板系統，不是翻譯管道
 

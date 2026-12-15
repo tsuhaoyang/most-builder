@@ -224,6 +224,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/worksheets/{worksheet_id}/text-translations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Worksheet Text Translations
+         * @description 這份工時表列上的作業名稱與子動作的英文（翻譯記憶，ADR-040 D4 V5）。只讀；翻譯由背景 worker 做，
+         *     覆核在英文覆核分頁。還沒登記的句子不回（worker 下一輪會登記）。
+         */
+        get: operations["worksheet_text_translations_api_v2_worksheets__worksheet_id__text_translations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/vocab": {
         parameters: {
             query?: never;
@@ -3146,14 +3167,14 @@ export interface components {
              * Entity Type
              * @enum {string}
              */
-            entity_type: "rule_option" | "vocab_item" | "motion_template";
+            entity_type: "rule_option" | "vocab_item" | "motion_template" | "wi_text";
             /** Scope Key */
             scope_key: string;
             /**
              * Field
              * @enum {string}
              */
-            field: "label" | "sentence" | "name";
+            field: "label" | "sentence" | "name" | "text";
             /** Rule Set Code */
             rule_set_code?: string | null;
             /** Assigned To */
@@ -3185,14 +3206,14 @@ export interface components {
              * Entity Type
              * @enum {string}
              */
-            entity_type: "rule_option" | "vocab_item" | "motion_template";
+            entity_type: "rule_option" | "vocab_item" | "motion_template" | "wi_text";
             /** Scope Key */
             scope_key: string;
             /**
              * Field
              * @enum {string}
              */
-            field: "label" | "sentence" | "name";
+            field: "label" | "sentence" | "name" | "text";
             /** Rule Set Code */
             rule_set_code?: string | null;
             /** Target En */
@@ -3209,7 +3230,7 @@ export interface components {
              * Entity Type
              * @enum {string}
              */
-            entity_type: "rule_option" | "vocab_item" | "motion_template";
+            entity_type: "rule_option" | "vocab_item" | "motion_template" | "wi_text";
             /** Scope Key */
             scope_key: string;
             /** Field */
@@ -3266,7 +3287,7 @@ export interface components {
              * Entity Type
              * @enum {string}
              */
-            entity_type: "rule_option" | "vocab_item" | "motion_template";
+            entity_type: "rule_option" | "vocab_item" | "motion_template" | "wi_text";
             /** Scope Key */
             scope_key: string;
             /** Field */
@@ -5128,6 +5149,24 @@ export interface components {
             /** Status */
             status?: string | null;
         };
+        /**
+         * WiTextTranslationOut
+         * @description 工時表列的作業名稱／子動作（中文原文）→ 英文（翻譯記憶，ADR-040 D4 V5）。
+         *
+         *     `state`：missing＝待翻譯；machine＝機器翻譯、待覆核；unverified＝有英文但沒有覆核紀錄；stale＝覆核後又改了；
+         *     reviewed＝已覆核。英文只供顯示，權威是中文；不進 TMU。
+         */
+        WiTextTranslationOut: {
+            /** Source Text */
+            source_text: string;
+            /** Target Text */
+            target_text: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "missing" | "machine" | "unverified" | "stale" | "reviewed";
+        };
         /** WorksheetCreateIn */
         WorksheetCreateIn: {
             /** Model Label */
@@ -5746,6 +5785,37 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    worksheet_text_translations_api_v2_worksheets__worksheet_id__text_translations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WiTextTranslationOut"][];
                 };
             };
             /** @description Validation Error */

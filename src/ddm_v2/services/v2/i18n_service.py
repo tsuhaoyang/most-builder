@@ -46,8 +46,9 @@ from datetime import datetime, timezone
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import NotFoundError, ValidationError
-from ddm_v2.models.v2.i18n import ENTITY_TYPES, FIELDS, SOURCES, I18nReviewState
+from ddm_v2.models.v2.i18n import ENTITY_TYPES, FIELDS, SOURCES, I18nReviewState, WiTextTranslation
 from ddm_v2.models.v2.motion_template import MotionTemplate
 from ddm_v2.models.v2.rule_set import RuleSet
 from ddm_v2.models.v2.vocab import WorkVocabItem
@@ -102,6 +103,8 @@ _RULE_OPTION_SPECS_BY_PARAM: dict[str, tuple[OptionSpec, ...]] = {
 # 組合本身就不成立的呼叫；不做這件事以外的用途——本輪拆除寫入前內容比對後，
 # 不再需要知道對應的中文欄位「名稱」是什麼，只需要知道這個 field 合不合法）。
 _RULE_OPTION_FIELDS = frozenset({"label", "sentence"})
+# 以 id 為 scope_key 的實體 → ORM 模型（主數據兩張＋WI 文字翻譯記憶）
+_MASTER_MODELS = {"vocab_item": WorkVocabItem, "motion_template": MotionTemplate, "wi_text": WiTextTranslation}
 
 
 class UnknownReviewScopeKey(NotFoundError):
@@ -166,12 +169,14 @@ async def _scope_key_exists(session: AsyncSession, entity_type: str, scope_key: 
             if found is not None:
                 return True
         return False
-    if entity_type in ("vocab_item", "motion_template"):
+    if entity_type in ("vocab_item", "motion_template", "wi_text"):
+        if (entity_type == "wi_text") != (field == "text"):
+            return False
         try:
             row_id = uuid.UUID(scope_key)
         except ValueError:
             return False
-        model = WorkVocabItem if entity_type == "vocab_item" else MotionTemplate
+        model = _MASTER_MODELS[entity_type]
         found = (await session.execute(select(model.id).where(model.id == row_id))).first()
         return found is not None
     return False
@@ -398,6 +403,14 @@ def _candidates_sql() -> str:
         SELECT 'motion_template', m.id::text, 'name', NULL,
                m.name_zh, m.name_en, false, NULL::boolean
         FROM motion_templates m
+        """
+    )
+    # WI 文字的翻譯記憶（v2_0061；ADR-040 D4 V5）：作業名稱、子動作的中文原文 → 英文
+    parts.append(
+        """
+        SELECT 'wi_text', w.id::text, 'text', NULL,
+               w.source_text, w.target_text, false, NULL::boolean
+        FROM wi_text_translations w
         """
     )
     candidates = " UNION ALL ".join(parts)
@@ -722,9 +735,21 @@ class ReviewTargetMissing(ValidationError):
         )
 
 
+class ReviewTargetInvalid(ValidationError):
+    """WI 文字（`field='text'`）的人工譯文不合格（422）：含中文、非拉丁文字、控制／bidi 字元、
+    以 = + - @ 開頭（試算表公式注入），或長度超過上限。與自動翻譯的清理同一套規則（`_clean_en`）。"""
+
+    def __init__(self, *, entity_type: str, scope_key: str, field: str) -> None:
+        super().__init__(
+            f"{entity_type}/{scope_key}/{field} 的譯文不合格（只能用英文字母、數字與標點）。",
+            detail={"code": ErrorCode.I18N_REVIEW_TARGET_INVALID, "entity_type": entity_type,
+                    "scope_key": scope_key, "field": field},
+        )
+
+
 # `field` → 主數據／選項表上承載英文的欄位。`rule_option` 兩個 field 對到 D4 白名單
 # 的兩欄（`EN_WRITABLE_FIELDS`）；主數據只有一個 `name_en`。
-_EN_COLUMN_BY_FIELD = {"label": "label_en", "sentence": "sentence_text_en", "name": "name_en"}
+_EN_COLUMN_BY_FIELD = {"label": "label_en", "sentence": "sentence_text_en", "name": "name_en", "text": "target_text"}
 
 # 允許空字串當作合法譯文的 field。只有句面，且**還要中文句面本身為空**才放行
 # （`_is_reviewable_target`）——見 `ReviewTargetMissing` 檔頭。
@@ -842,7 +867,7 @@ async def _write_target_en(
     # `i18n_review_mark` 的 payload）：`rule_option` 走上面的 `_en` 閘、有自己的
     # `option_en_update` 稽核記前後值，主數據這條沒有對應的稽核路徑，
     # 若不補就只剩「某人覆核過這條」而還原不了被改成什麼（sec 覆審 2026-08-20）。
-    model = WorkVocabItem if row.entity_type == "vocab_item" else MotionTemplate
+    model = _MASTER_MODELS[row.entity_type]
     obj = await session.get(model, uuid.UUID(row.scope_key))
     if obj is None:  # pragma: no cover - find_translatable_row 已保證存在
         raise ReviewRowNotFound(
@@ -850,6 +875,8 @@ async def _write_target_en(
             rule_set_code=None,
         )
     setattr(obj, column, target_en)
+    if row.entity_type == "wi_text":
+        obj.updated_at = datetime.now(timezone.utc)  # type: ignore[union-attr]  # 與機器寫入路徑一致
     await session.flush()
 
 
@@ -927,6 +954,13 @@ async def mark_reviewed(
     if target_en is not None:
         if not _is_reviewable_target(field, target_en, source_is_fallback=row.source_is_fallback):
             raise ReviewTargetMissing(entity_type=entity_type, scope_key=scope_key, field=field)
+        if field == "text":  # WI 文字：人工譯文走與自動翻譯相同的清理（顯示欺騙、公式注入）
+            from ddm_v2.services.v2.wi_text_translation_service import clean_human_en
+
+            cleaned = clean_human_en(target_en, row.source_zh)
+            if cleaned is None:
+                raise ReviewTargetInvalid(entity_type=entity_type, scope_key=scope_key, field=field)
+            target_en = cleaned
         await _write_target_en(session, row, target_en, actor=reviewed_by)
         # `row.target_en` 是寫入前的值（`find_translatable_row` 在上面就取好了，
         # 與待審清單同一份 SQL），故此處的 before/after 是如實的前後值。

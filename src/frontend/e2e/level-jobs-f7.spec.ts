@@ -15,6 +15,9 @@ async function seeded(request: APIRequestContext): Promise<boolean> {
 
 test('作業 column binds to row.wiGroup + datalist for reuse', async ({ page, request }) => {
   test.skip(!(await seeded(request)), 'demo worksheet 未種')
+  // 作業名稱的英文（翻譯記憶，ADR-040 D4 V5）：機器翻譯待覆核時大綱顯示英文與標示
+  await page.route('**/api/v2/worksheets/*/text-translations', (route) => route.fulfill({
+    json: [{ source_text: '鎖螺絲', target_text: 'Fasten screws', state: 'machine' }] }))
   const wsId = ((await (await request.post(`/api/v2/worksheets/${WS}/clone`, { headers: AUTH })).json()) as { new_worksheet_id: string }).new_worksheet_id
   await page.goto('/')
   const hasHook = await page.evaluate(() => !!(window as unknown as Record<string, unknown>).__ddmTest)
@@ -60,4 +63,7 @@ test('作業 column binds to row.wiGroup + datalist for reuse', async ({ page, r
   // 作業大綱（由 rows.wiGroup 推導）：現在應有兩個作業
   await expect(page.getByTestId('job-outline')).toBeVisible()
   await expect(page.locator('[data-testid="job-outline-row"]')).toHaveCount(2)
+  await expect(page.getByTestId('job-outline-en')).toHaveCount(1)
+  await expect(page.getByTestId('job-outline-en')).toContainText('Fasten screws')
+  await expect(page.getByTestId('job-outline-en')).toContainText('機器翻譯、待覆核')
 })

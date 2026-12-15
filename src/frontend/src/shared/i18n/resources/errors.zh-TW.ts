@@ -117,6 +117,7 @@ const errorsZh: ErrorCatalog = {
   I18N_UNKNOWN_SCOPE_KEY: '未知的 i18n scope key',
   I18N_REVIEW_ROW_NOT_FOUND: '找不到覆核項目',
   I18N_REVIEW_TARGET_MISSING: '覆核譯文不可為空',
+  I18N_REVIEW_TARGET_INVALID: '譯文只能用英文字母、數字與標點，不能含中文或特殊控制字元，也不能以 = + - @ 開頭',
   // ── 系統層級 ───────────────────────────────────────────────────────────
   RATE_LIMITED: '操作過於頻繁，請稍後再試',
   SERVICE_UNAVAILABLE: '服務暫時無法使用，請稍後再試',

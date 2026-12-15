@@ -268,6 +268,8 @@ test.describe('§I18N-02 摘要與清單', () => {
     await expect(page.getByTestId('i18n-summary-rule_option')).toContainText('0/5')
     await expect(page.getByTestId('i18n-summary-vocab_item')).toContainText('0/1')
     await expect(page.getByTestId('i18n-summary-motion_template')).toContainText('0/1')
+    // ADR-040 D4 V5：工時表文字（作業名稱、子動作）的翻譯記憶也有自己的進度卡（這份 mock 沒有資料 → 0/0）
+    await expect(page.getByTestId('i18n-summary-wi_text')).toContainText('工時表文字')
   })
 
   test('I18N-02-2: 清單顯示中文來源、英文譯文與狀態徽章', async ({ page }) => {

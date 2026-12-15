@@ -30,19 +30,19 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, Index, Text, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, DateTime, Index, Integer, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ddm_v2.models.v2.base import Base, uuid_pk
 
-ENTITY_TYPES = ("rule_option", "vocab_item", "motion_template")
-FIELDS = ("label", "sentence", "name")
+ENTITY_TYPES = ("rule_option", "vocab_item", "motion_template", "wi_text")
+FIELDS = ("label", "sentence", "name", "text")
 LOCALES = ("en",)
 # `untranslated`＝側表列只為記指派而存在，尚無譯文（v2_0043；見 migration 檔頭）。
 SOURCES = ("machine", "human", "legacy_seed", "untranslated")
 
-_ENTITY_TYPE_CK = "entity_type IN ('rule_option','vocab_item','motion_template')"
-_FIELD_CK = "field IN ('label','sentence','name')"
+_ENTITY_TYPE_CK = "entity_type IN ('rule_option','vocab_item','motion_template','wi_text')"
+_FIELD_CK = "field IN ('label','sentence','name','text')"
 _LOCALE_CK = "locale IN ('en')"
 _SOURCE_CK = "source IN ('machine','human','legacy_seed','untranslated')"
 # D5：`reviewed_by` 在 `source='human'` 時必填——DB CHECK 承擔（見 v2_0040 檔頭：
@@ -85,4 +85,33 @@ class I18nReviewState(Base):
         CheckConstraint(_SOURCE_CK, name="source"),
         CheckConstraint(_REVIEWED_BY_CK, name="reviewed_by_required_for_human"),
         Index("ix_i18n_review_state_entity_type", "entity_type"),
+    )
+
+
+class WiTextTranslation(Base):
+    """`wi_text_translations`：WI 文字（作業名稱、子動作）的翻譯記憶（v2_0061；ADR-040 D4 V5）。
+
+    一段中文原文一筆；`target_text` 為空＝待翻譯。覆核狀態在 `i18n_review_state`（`entity_type='wi_text'`、
+    `field='text'`、`scope_key`＝本表 id）。原文不可改（改了中文就是另一筆）。"""
+
+    __tablename__ = "wi_text_translations"
+
+    id: Mapped[UUID] = uuid_pk()
+    source_lang: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'zh'"))
+    target_lang: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'en'"))
+    source_text: Mapped[str] = mapped_column(Text, nullable=False)
+    target_text: Mapped[str | None] = mapped_column(Text)
+    auto_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    auto_last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("NOW()"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("NOW()"))
+
+    __table_args__ = (
+        CheckConstraint("source_lang IN ('zh')", name="source_lang"),
+        CheckConstraint("target_lang IN ('en')", name="target_lang"),
+        CheckConstraint("char_length(source_text) BETWEEN 1 AND 2000", name="source_len"),
+        CheckConstraint("target_text IS NULL OR char_length(target_text) BETWEEN 1 AND 4000", name="target_len"),
+        CheckConstraint("auto_attempts >= 0", name="attempts"),
+        UniqueConstraint("source_lang", "target_lang", "source_text", name="uq_wi_text_translations_source"),
+        Index("ix_wi_text_translations_pending", "created_at", postgresql_where=text("target_text IS NULL")),
     )

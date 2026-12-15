@@ -134,7 +134,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 | V2 ✅ | 候選物件（資料、比對同義詞、核准時升格）；解析結果寫入物件文字（2026-12-11 完成，見下方「V2 完成狀態」） |
 | V3 ✅ | 步驟 1 子步驟：解析 → 物件歸區（複選）→ 計算（A、B 填入草稿）→ 審核；步驟 2 移除區域設定（2026-12-11 完成，見下方「V3 完成狀態」） |
 | V4 | 手填改回交錯句型列 |
-| V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力）。第一刀 client 層已完成（2026-12-12，見下方「V5 第一刀完成狀態」）；第二刀詞彙名稱 `name_en` 翻譯已接線（2026-12-13，見「V5 第二刀完成狀態」），其餘未做；2026-12-14 單筆改走同步 flow，見「V5 同步單筆與 checkpoints 追記」；2026-12-15 候選物件英文名自動翻（背景 worker），見「V5 第三刀完成狀態」 |
+| V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力）。第一刀 client 層已完成（2026-12-12，見下方「V5 第一刀完成狀態」）；第二刀詞彙名稱 `name_en` 翻譯已接線（2026-12-13，見「V5 第二刀完成狀態」），其餘未做；2026-12-14 單筆改走同步 flow，見「V5 同步單筆與 checkpoints 追記」；2026-12-15 候選物件英文名自動翻（背景 worker），見「V5 第三刀完成狀態」；2026-12-15 WI 文字（作業名稱 `wi_group`、子動作 `sub_activity`）英文，翻譯記憶表加背景 worker，見「V5 第四刀完成狀態」 |
 | V6 ✅ | 接 ai_service 新 bundle（from／to 欄位）（2026-12-11 完成，接 poc006，見下方「V6 完成狀態」） |
 
 **V1 完成狀態**（2026-12-10，ADR-040 V1，依審查建議，Howard 授權）：
@@ -212,7 +212,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
   - 候選合併（`merge_into`）：候選的英文名若是機器譯文且尚未覆核，不記成正式詞彙的同義詞。
   - 前端：候選物件面板「補英文名稱」按鈕。
 - **實跑**（2026-12-13，常駐 ai_service，`qwen2.5:7b`，測試庫）：4 個詞彙名稱批次 4/4 成功，術語表帶入人填詞彙。品質不保證：「電動起子頭」譯成 electric screwdriver（漏掉 head），沒有術語表時「機箱」譯成 case。所以一律標待覆核，必須人覆核。
-- **未做**：機器譯名在 LB 投影的使用；WI 句子、`sub_activity`、`wi_group` 的英文；寫入時自動翻（目前由按鈕觸發；~~未做~~ 候選物件已由第三刀背景 worker 自動翻，見「V5 第三刀完成狀態」，2026-12-15，依審查建議，Howard 授權；正式詞彙仍只走按鈕）；ai_service 契約 §10.13 的保留期機制尚未提供，上線前須確認。
+- **未做**：機器譯名在 LB 投影的使用；~~WI 句子、`sub_activity`、`wi_group` 的英文~~（已由第四刀處理，見「V5 第四刀完成狀態」，2026-12-15，依審查建議，Howard 授權）；寫入時自動翻（目前由按鈕觸發；~~未做~~ 候選物件已由第三刀背景 worker 自動翻，見「V5 第三刀完成狀態」，2026-12-15，依審查建議，Howard 授權；正式詞彙仍只走按鈕）；ai_service 契約 §10.13 的保留期機制尚未提供，上線前須確認。
 - **已知限制（記錄，不改行為）**：(1) `names_of` 仍把 `name_en` 納入比對，機器譯名在覆核前也能讓之後的文字命中該詞彙（同類、只比正式詞彙）。(2) `ids` 路徑不限 SKU 與狀態，analyst 可翻任意 id，與現有 PATCH 權限一致。(3) 失敗項目沒有負面快取，會被重送。(4) 額度只在程序內計數，多 worker 各自計。
 
 **V5 同步單筆與 checkpoints 追記**（2026-12-14，依審查建議，Howard 授權；取代第一刀「單筆沒有規則回報欄位」）：
@@ -238,6 +238,18 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - **與 ADR-037 D4 的關係**：D4「AI 建議逐項人工採用」管的是 motion 與解析結果。自動翻譯只寫「機器翻譯、待覆核」的顯示文字（`name_en_state=machine`），不進 TMU、不影響 `content_hash`，覆核仍由人在英文覆核分頁完成；機器譯名覆核前不當術語，候選合併時也不記成同義詞（第二刀規則不變）。外送範圍屬 ADR-037 D7 的翻譯外送例外。
 - **已知**：(1) 機器譯名寫入後，之後存檔重算的 `narrative_en`（可重生快取）會用未覆核譯名，不影響 TMU 與 `content_hash`。(2) 額度只在程序內計數：多 worker 時上限是倍數，重啟歸零。(3) 第二刀已知限制 (1)(3) 仍在。
 - **實跑**（2026-12-15，測試庫，常駐 ai_service，`qwen2.5:7b`）：解析路徑（resolve）建 3 個候選，一輪全部翻好：散熱片→Heat sink、主機板插槽→Motherboard slot、左側料盒→left side tray。「料盒」譯成 tray，品質仍需人覆核。
+
+**V5 第四刀完成狀態**（2026-12-15，WI 文字英文：作業名稱 `wi_group`、子動作 `sub_activity`，實現 D4 表中「WI 句子、分項描述」「作業名稱」兩列，依審查建議，Howard 授權）：
+- **設計理由**：不在 `wi_rows` 加英文欄，改用翻譯記憶表 `wi_text_translations`（migration `v2_0061`）。同一句話會出現在很多列與多份工時表（另存新檔、複製）；一句一份譯文，跨工時表共用，覆核一次全部適用。`wi_rows`、存檔、另存新檔、`content_hash`、`revision`、TMU、LB 匯出都不動；中文改了就是另一句，舊譯文不會套到新句子上。只做 zh→en（zh-TW 是權威語言，英文不回寫中文）。`wi_group` 是 WI 層（作業名稱＝WI 語句），`sub_activity` 是 motion 層。
+- **表**：`wi_text_translations`：`source_text`（中文原文，1–2000 字，與 `source_lang`／`target_lang` 組唯一）、`target_text`（英文，1–4000 字，可空＝待翻譯）、`auto_attempts`、`auto_last_at`。`i18n_review_state` 的 `entity_type` 加 `wi_text`、`field` 加 `text`；`workflow_audit_log.entity_type` 加 `wi_text`。downgrade 在有任何翻譯記憶、`wi_text` 覆核列或稽核列時拒絕。
+- **登記**：沿用第三刀的背景 worker（`vocab_auto_translate`），每輪先翻候選物件、再跑 WI 文字（`run_wi_text_once`），兩部分各自隔離，一邊持續失敗不拖垮另一邊。登記最多每 5 分鐘一次、每次 ≤ 500 句；來源是草稿與已核准工時表（不含已退役）列上含漢字的 `wi_group`、`sub_activity`。編輯區草稿不登記，寫入工時表後才算。首次上線時既有工時表的句子分數輪登記。
+- **翻譯**：每輪 20 句、批次外送；`FOR UPDATE SKIP LOCKED` 認領，退避 10 分鐘、滿 3 次不再自動翻。服務面整次失敗（`AiServiceError`）不算嘗試，只留退避；MOST 端組出不合規輸入（`TranslateInputError`）保留嘗試次數。額度與候選物件共用 `TranslateGuard` 與同一個 actor `system:auto-translate`，每日額度剩餘低於一半時停到隔天（留給人工）。寫入前鎖列重查，仍是待翻譯才寫，人先在覆核分頁填了就不蓋。術語表同詞彙判準（正式詞彙、`reviewed` 或 `unverified`、出現在這批文字裡）。外送另須 `DDM_AI_SERVICE_ENABLED` 與 `DDM_AI_TRANSLATE_ENABLED`。
+- **譯文清理**：沿用詞彙的 `_clean_en`（`sentence=True`）：只收拉丁字母、數字、標點，拒含漢字，過長不截斷直接拒，去控制與 bidi 字元、合併空白；句子再加兩條：開頭 `=` `+` `-` `@` 拒（試算表公式注入），長度不超過原文的 6 倍加 40 字。詞彙名稱的開頭規則維持 `=` `+` `@`（保留 `-` 開頭，例：`-5V rail`）。
+- **覆核**：沿用 ADR-032 側表，`entity_type=wi_text`、`field=text`（必須成對）、`scope_key`＝翻譯記憶 id，落盤欄 `target_text`；機器翻譯寫 `source='machine'`，覆核走英文覆核分頁新增的「工時表文字（作業名稱、子動作）」類型與進度卡。人工譯文（`mark_reviewed` 帶 `target_en`）對 `field=text` 套用同一套清理，不合格 422 `I18N_REVIEW_TARGET_INVALID`。覆核率分母包含 `wi_text`（D4：所有使用者看得到的欄位都要雙語），首次上線待審清單會變長。細節見 ADR-032 D5／D6 補記。
+- **讀取與畫面**：`GET /api/v2/worksheets/{id}/text-translations`（任何登入者，同 `GET /worksheets/{id}`）回這份工時表用到的句子的英文與狀態（`missing`、`machine`、`unverified`、`stale`、`reviewed`）；還沒登記的句子不回。前端 `features/wi-workbench/textTranslations.ts` 每分鐘重讀；作業大綱在中文下方顯示英文與未覆核標示，作業欄輸入框 `title` 顯示英文。
+- **與其他 ADR 的關係**：外送範圍屬 ADR-037 D7 的翻譯外送例外（第四刀擴到 WI 語句）；自動翻譯只寫「機器翻譯、待覆核」的顯示文字，不進 TMU，不違反 ADR-037 D4。
+- **實跑**（2026-12-15，測試庫，常駐 ai_service，`qwen2.5:7b`）：一輪 20 句全翻好。例：「掃主板序號」→ Scan the motherboard serial number；「電動起子鎖附 CPU 散熱片螺絲 x4」→ Use an electric screwdriver to tighten the CPU heat sink screws x4；「擕除螢幕保護膜」→ Remove the screen protector film。品質仍須人覆核。
+- **已知限制（未做）**：(1) `sub_activity` 的英文已登記翻譯，畫面尚未顯示。(2) 英文未接 Excel／LB 匯出；要接之前須決定核准時是否凍結譯文快照，因為共用譯文可被事後改動。(3) 編輯區草稿的語句不翻。(4) 翻譯記憶不清理孤兒（沒有任何工時表列再用的句子）。(5) en→zh 未做。(6) ai_service 契約 §10.13 的保留期機制仍未提供，上線前須確認：WI 語句會留在 ai_service 的 provenance 與 job 列。(7) 額度只在程序內計數，多 worker 各自計（同第三刀）。
 
 **V6 完成狀態**（2026-12-11，接 poc006，依審查建議，Howard 授權）：
 - **上線**：ai_service 2026-12-11 通知 `most-wi-motion-parse-poc006` 上線（`qwen2.5:7b`，shadow）。ai_service 只載 `qwen2.5:7b`，`poc005` 不再使用。

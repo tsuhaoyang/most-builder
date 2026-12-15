@@ -12,7 +12,7 @@ from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ConflictError, NotFoundError, ValidationError
 from ddm_v2.most_engine import SequenceError
 from ddm_v2.most_engine.rule_set_data import RuleSetIncomplete
-from ddm_v2.schemas.v2.worksheet import WorksheetReadOut, WorksheetSaveIn
+from ddm_v2.schemas.v2.worksheet import WiTextTranslationOut, WorksheetReadOut, WorksheetSaveIn
 from ddm_v2.services.v2 import worksheet_service as svc
 from ddm_v2.services.v2.row_records import RowIdTaken
 
@@ -145,3 +145,27 @@ async def retire_worksheet(worksheet_id: uuid.UUID, session: AsyncSession = Depe
     except svc.NotEditable as e:
         msg = str(e)
         raise ConflictError(msg, detail={"code": ErrorCode.CONFLICT})
+
+
+@router.get("/worksheets/{worksheet_id}/text-translations", response_model=list[WiTextTranslationOut])
+async def worksheet_text_translations(
+    worksheet_id: uuid.UUID, session: AsyncSession = Depends(get_db_session, scope="function"),
+    _: CurrentUser = Depends(current_user),
+) -> list[WiTextTranslationOut]:
+    """這份工時表列上的作業名稱與子動作的英文（翻譯記憶，ADR-040 D4 V5）。只讀；翻譯由背景 worker 做，
+    覆核在英文覆核分頁。還沒登記的句子不回（worker 下一輪會登記）。"""
+    from sqlalchemy import select
+
+    from ddm_v2.models.v2.worksheet import MostWorksheet, WiRow
+    from ddm_v2.services.v2 import wi_text_translation_service as wt
+
+    if await session.get(MostWorksheet, worksheet_id) is None:
+        raise NotFoundError(f"worksheet 不存在：{worksheet_id}",
+                            detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)})
+    texts: list[str] = []
+    for g, a in (await session.execute(
+            select(WiRow.wi_group, WiRow.sub_activity).where(WiRow.worksheet_id == worksheet_id))).all():
+        texts += [t for t in (g, a) if wt.has_cjk(t)]
+    found = await wt.lookup(session, texts)
+    return [WiTextTranslationOut(source_text=k, target_text=v.target_text, state=v.state)  # type: ignore[arg-type]
+            for k, v in sorted(found.items())]
