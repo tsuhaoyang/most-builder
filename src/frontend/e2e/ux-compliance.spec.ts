@@ -542,7 +542,7 @@ test.describe('§A-04 首頁 (ADR-039 U5)', () => {
     expect(seen).toEqual(expect.arrayContaining([expect.stringContaining('mine=true'), expect.stringContaining('order=edited')]))
   })
 
-  test('A-04-2: 點一筆直接打開工時表頁；待核准的開到步驟 4', async ({ page }) => {
+  test('A-04-2: 點一筆直接打開工時表頁；待核准的開到步驟 6（審核發布）', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_2)
     await gotoAndWait(page)
     await page.getByTestId('home-recent-item').filter({ hasText: '組裝站作業' }).click()
@@ -550,7 +550,7 @@ test.describe('§A-04 首頁 (ADR-039 U5)', () => {
     await expect(page.getByTestId('ws-step-1')).toHaveAttribute('aria-selected', 'true')
     await page.locator('nav').first().getByRole('button', { name: /首頁/ }).click()
     await page.getByTestId('home-pending-item').first().click()
-    await expect(page.getByTestId('ws-step-4')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByTestId('ws-step-6')).toHaveAttribute('aria-selected', 'true')
   })
 
   test('A-04-3: analyst 看不到「待核准」', async ({ page }) => {
@@ -572,7 +572,7 @@ test.describe('§C-01 動作清單 12 欄表格結構 (checklist C-01)', () => {
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
     await page.waitForLoadState('networkidle')
-    await page.getByTestId('ws-step-2').click()  // ADR-039：工時表在步驟 2
+    await page.getByTestId('ws-step-4').click()  // ADR-041：工時表在步驟 4
     const tableHead = page.locator('thead')
     await expect(tableHead.getByText('#')).toBeVisible()
     await expect(tableHead.getByText('手')).toBeVisible()
@@ -599,7 +599,8 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
     await page.getByRole('button', { name: '編輯工時表' }).click()
     await page.waitForLoadState('networkidle')
 
-    // 建立器面板組一筆尚未存檔的新列：填 from/to（a3 DSX 查詢的前提）
+    // 建立器面板組一筆尚未存檔的新列：填 from/to（a3 DSX 查詢的前提）；編輯器在步驟 2
+    await page.getByTestId('ws-step-2').click()
     await page.getByTestId('flow-item-from').getByPlaceholder('從哪裡').click()
     await page.getByText('料架').click()
     await page.getByTestId('flow-item-to').getByPlaceholder('到哪裡').click()
@@ -645,6 +646,7 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
     await page.getByRole('button', { name: '編輯工時表' }).click()
     await page.waitForLoadState('networkidle')
 
+    await page.getByTestId('ws-step-2').click()  // ADR-041：編輯器在步驟 2
     await page.getByTestId('flow-item-from').getByPlaceholder('從哪裡').click()
     await page.getByText('料架').click()
     await page.getByTestId('flow-item-to').getByPlaceholder('到哪裡').click()
@@ -728,7 +730,7 @@ async function gotoWorksheet(page: Page, dsxUiUrl: string | null, identity = ADM
   // 「歷史版唯讀」註解）——viewer 也能點進來，只是進去後是唯讀模式。
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.waitForLoadState('networkidle')
-  await page.getByTestId('ws-step-2').click()  // DSX 3D 入口在工時表標頭（步驟 2）
+  await page.getByTestId('ws-step-4').click()  // DSX 3D 入口在工時表標頭（步驟 4）
 }
 
 test.describe('§H-DSX3D DSX 3D 擺放介面入口', () => {
@@ -831,7 +833,7 @@ test.describe('§G-01 工時表清單 (checklist G-01)', () => {
   test('G-01-4: 步驟 4 含五種匯出操作與 WI 預覽（ADR-039 U4）', async ({ page }) => {
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
-    await page.getByTestId('ws-step-4').click()
+    await page.getByTestId('ws-step-6').click()
     // 五種匯出操作：wi-preview / excel / lb-csv / report.xlsx / lb-api dry-run
     await expect(page.getByRole('button', { name: 'WI 預覽' })).toBeVisible()
     await expect(page.getByRole('button', { name: '下載 Excel' })).toBeVisible()
@@ -926,7 +928,7 @@ test.describe('§G-02 動作按鈕角色 gating (checklist G-01)', () => {
     await clickNavAndWait(page, /工時表/)
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
-    await page.getByTestId('ws-step-4').click()
+    await page.getByTestId('ws-step-6').click()
     await expect(page.getByTestId('step4-approve')).toBeVisible()
     await expect(page.getByTestId('ws-checklist')).toBeVisible()
   })
@@ -937,7 +939,7 @@ test.describe('§G-02 動作按鈕角色 gating (checklist G-01)', () => {
     await clickNavAndWait(page, /工時表/)
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
-    await page.getByTestId('ws-step-4').click()
+    await page.getByTestId('ws-step-6').click()
     await expect(page.getByTestId('step4-approve')).toHaveCount(0)
     await expect(page.getByText('核准需要主管（approver）以上權限。')).toBeVisible()
   })
@@ -948,7 +950,7 @@ test.describe('§G-02 動作按鈕角色 gating (checklist G-01)', () => {
     await clickNavAndWait(page, /工時表/)
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
-    await page.getByTestId('ws-step-4').click()
+    await page.getByTestId('ws-step-6').click()
     await expect(page.getByTestId('step4-not-latest')).toBeVisible()
     await expect(page.getByTestId('step4-approve')).toHaveCount(0)
   })
@@ -959,7 +961,7 @@ test.describe('§G-02 動作按鈕角色 gating (checklist G-01)', () => {
     await clickNavAndWait(page, /工時表/)
     await page.getByText('組裝站作業').click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
-    await page.getByTestId('ws-step-4').click()
+    await page.getByTestId('ws-step-6').click()
     await expect(page.getByTestId('step4-retire')).toBeVisible()
     await expect(page.getByTestId('step4-approved')).toBeVisible()
   })
@@ -1052,8 +1054,8 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(bar.getByText('Product X / SKU 001 · 版本 v1')).toBeVisible()
     await expect(bar.getByText('草稿')).toBeVisible()
 
-    // 步驟 2 是工時表
-    await page.getByTestId('ws-step-2').click()
+    // 步驟 4 是工時表
+    await page.getByTestId('ws-step-4').click()
     await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
 
     // 返回動線：情境列返回鈕 → 分析案件清單
@@ -1181,7 +1183,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(page.getByRole('button', { name: '＋ 新增工時表' })).not.toBeVisible()
   })
 
-  test('G-03-6: 工時表頁四個步驟分頁；Level 是步驟 3；切步驟不遺失未存檔修改（ADR-039 D5）', async ({ page }) => {
+  test('G-03-6: 工時表頁六個步驟分頁；Level 是步驟 5；切步驟不遺失未存檔修改（ADR-041 §1）', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
     await expect(page.locator('nav').first().getByRole('button', { name: /Level/ })).toHaveCount(0)
@@ -1189,19 +1191,21 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await page.getByTestId('case-row').first().click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
     const tabs = page.getByRole('tablist', { name: '工時表步驟' }).getByRole('tab')
-    await expect(tabs).toHaveText(['1. 輸入與審核', '2. 動作與距離', '3. 工序關係', '4. 核准與匯出'])
+    await expect(tabs).toHaveText([/^1\. 工作站/, /^2\. 輸入/, /^3\. 物件歸區/, /^4\. 草稿與工時表/, /^5\. 工序關係/, /^6\. 審核發布/])
     await expect(page.getByTestId('ws-step-1')).toHaveAttribute('aria-selected', 'true')
-    await expect(page.getByTestId('editor-add')).toBeVisible()           // 步驟 1：編輯器
-    await expect(page.locator('thead').getByText('Base TMU')).toHaveCount(0)
+    await expect(page.getByTestId('step-station-panel')).toBeVisible()   // 步驟 1：工作站
     await page.getByTestId('ws-next').click()                            // 下一步 → 步驟 2
     await expect(page.getByTestId('ws-step-2')).toHaveAttribute('aria-selected', 'true')
-    await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
-    await page.getByTestId('ws-step-3').click()
-    await expect(page.getByTestId('editor-add')).toHaveCount(0)
+    await expect(page.getByTestId('editor-add')).toBeVisible()           // 步驟 2：編輯器
+    await expect(page.locator('thead').getByText('Base TMU')).toHaveCount(0)
     await page.getByTestId('ws-step-4').click()
+    await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
+    await page.getByTestId('ws-step-5').click()
+    await expect(page.getByTestId('editor-add')).toBeHidden()
+    await page.getByTestId('ws-step-6').click()
     await expect(page.getByTestId('ws-step-4-panel')).toBeVisible()
     await expect(page.getByTestId('ws-next')).toHaveCount(0)
-    await page.getByTestId('ws-step-1').click()
+    await page.getByTestId('ws-step-2').click()
     await expect(page.getByTestId('editor-add')).toBeVisible()
   })
 
@@ -1280,13 +1284,14 @@ test('MOST 字典頁有距離與身體動作設定的入口（ADR-040 D3）', as
   await expect(panel.getByTestId('settings-bend_below_cm')).toBeVisible()  // admin 可編輯
 })
 
-test('步驟 1 手填用交錯句型列：GM／CM 欄位順序、摘要列、點格位開視窗（ADR-040 V4）', async ({ page }) => {
+test('步驟 2 手填用交錯句型列：GM／CM 欄位順序、摘要列、點格位開視窗（ADR-040 V4）', async ({ page }) => {
   await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
   await gotoAndWait(page)
   await clickNavAndWait(page, /工時表/)
   await page.getByText('組裝站作業').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.waitForLoadState('networkidle')
+  await page.getByTestId('ws-step-2').click()  // ADR-041：手填在步驟 2
   const order = async () => page.getByTestId('flow-row').locator('[data-testid^="flow-item-"]')
     .evaluateAll(els => els.map(e => e.getAttribute('data-testid')!.replace('flow-item-', '')))
   await expect(page.getByTestId('flow-item-A3')).toBeVisible()  // 等編輯器畫好（CI 較慢）

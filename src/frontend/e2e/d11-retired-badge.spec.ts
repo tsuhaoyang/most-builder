@@ -69,6 +69,7 @@ async function enterWorksheetContext(page: Page) {
   await page.getByText('組裝站作業').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.waitForLoadState('networkidle')
+  await page.getByTestId('ws-step-2').click()  // ADR-041：編輯器在步驟 2「輸入」
 }
 
 test('D11-d1: default_rule_set.status===retired → 徽章可見且含 code', async ({ page }) => {

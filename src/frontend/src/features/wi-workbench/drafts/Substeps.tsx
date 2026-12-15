@@ -1,7 +1,5 @@
-// 工時表頁步驟 1 的子步驟（ADR-040 D1，V3）：輸入 → 解析 → 物件歸區 → 計算 → 審核。
-//
-// 子步驟可自由切換（同 ADR-039 的步驟分頁）；這裡只放「解析」「物件歸區」「計算」三個畫面，
-// 輸入（三種輸入＋編輯器）與審核（編輯區）沿用 WiWorkbench 既有的區塊。
+// 工時表頁的步驟畫面（ADR-041 §1；原 ADR-040 V3 的子步驟）：步驟 1 工作站、步驟 2 下方的解析結果、
+// 步驟 3 物件歸區與計算。輸入（三種輸入＋編輯器）與步驟 4 的表沿用 WiWorkbench 既有的區塊。
 // 計算只由 MOST 做（不呼叫 AI）：A 用區域座標、B 用高度門檻；TMU 一律在寫入工時表時由引擎算。
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -14,21 +12,18 @@ import { useEnsureVocab } from '../api'
 import { useComputeDraftDistances, useDraftObjects, useDrafts, type DraftComputeOut, type WiDraft } from './api'
 import { draftAsRow } from './logic'
 
-export const SUBSTEPS = ['input', 'parse', 'zoning', 'compute', 'review'] as const
-export type Substep = (typeof SUBSTEPS)[number]
-
-export function SubstepBar({ value, onChange }: { value: Substep; onChange: (s: Substep) => void }) {
+/** 步驟 1：工作站——內嵌 DSX 調整畫面、擷取目前設置存成新版本、歷史版本唯讀（ADR-041 §2.3、§3.5 修訂）。 */
+export function StationStep({ worksheetId, editable }: { worksheetId: string; editable: boolean }) {
   const { t } = useTranslation()
+  const layout = useWorksheetLayout(worksheetId)
+  const sku = layout.data?.sku_id
   return (
-    <div className="flex flex-wrap items-center gap-1" role="tablist" data-testid="substeps">
-      {SUBSTEPS.map((s, i) => (
-        <button key={s} type="button" role="tab" aria-selected={value === s} data-testid={`substep-${s}`}
-          onClick={() => onChange(s)}
-          className={`px-2.5 py-1 text-sm rounded-full border ${value === s ? 'bg-sky-700 text-white border-sky-700' : 'bg-white'}`}>
-          {i + 1}. {t(`workbench.substep.${s}`)}
-        </button>
-      ))}
-    </div>
+    <section className="bg-white rounded-xl border p-4 space-y-2" data-testid="step-station-panel">
+      <h2 className="font-semibold">{t('workbench.station.title')}</h2>
+      <p className="text-xs text-slate-500">{t('workbench.station.hint')}</p>
+      {sku ? <LayoutBlock sku={sku} ws={worksheetId} editable={editable} />
+        : <p className="text-sm text-slate-400">{t('workbench.drawer.loading')}</p>}
+    </section>
   )
 }
 
@@ -85,11 +80,13 @@ export function ParsedStep({ worksheetId }: { worksheetId: string }) {
 }
 
 /** 子步驟 3：物件歸區——頂部是區域設定與 DSX 同步（按 SKU，只需設一次），下方是這份輸入用到的物件，複選後一次歸區。 */
-export function ZoningStep({ worksheetId, editable }: { worksheetId: string; editable: boolean }) {
+export function ZoningStep({ worksheetId, editable, onGoStation }: {
+  worksheetId: string; editable: boolean; onGoStation: () => void
+}) {
   const { t, i18n } = useTranslation()
   const objects = useDraftObjects(worksheetId)
-  const sku = objects.data?.sku_id
   const layout = useWorksheetLayout(worksheetId)
+  const compute = useComputeDraftDistances(worksheetId)
   const zoneList = layout.data?.layout?.zones ?? []
   const m = useZoneMutations(worksheetId)
   const [picked, setPicked] = useState<Set<string>>(new Set())
@@ -103,14 +100,25 @@ export function ZoningStep({ worksheetId, editable }: { worksheetId: string; edi
     try {
       await m.assign.mutateAsync(ids.map(id => ({ vocab_item_id: id, zone_id: zoneId })))
       setPicked(new Set())
-      setMsg({ kind: 'ok', text: t('workbench.substep.assigned', { count: ids.length }) })
-    } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }) }
+    } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }); return }
+    // 歸區或取消後自動重算待確認的草稿（ADR-041 §2.5）；只由 MOST 算，不呼叫 AI。人填的格位保留
+    try {
+      await compute.mutateAsync(undefined)
+      setMsg({ kind: 'ok', text: t('workbench.substep.assignedComputed', { count: ids.length }) })
+    } catch (e) {
+      setMsg({ kind: 'warn', text: t('workbench.substep.assignedNotComputed', { count: ids.length, message: resolveErrorMessage(e, i18n) }) })
+    }
   }
   const toggle = (id: string) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
 
   return (
     <section className="bg-white rounded-xl border p-4 space-y-4" data-testid="substep-zoning-panel">
-      {sku && <LayoutBlock sku={sku} ws={worksheetId} editable={editable} />}
+      {layout.data && !layout.data.layout && (
+        <p className="text-sm text-amber-700" data-testid="zoning-no-layout">
+          {t('workbench.station.needLayout')}{' '}
+          <button type="button" className="underline" onClick={onGoStation}>{t('workbench.station.goStation')}</button>
+        </p>
+      )}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="font-semibold">{t('workbench.substep.zoningTitle')}</h2>
@@ -134,11 +142,11 @@ export function ZoningStep({ worksheetId, editable }: { worksheetId: string; edi
               {zoneList.map(z => <option key={z.id} value={z.id}>{`${z.name} · ${z.dsx_zone_code}`}</option>)}
             </select>
             <button type="button" className="px-2 py-1 bg-blue-600 text-white rounded disabled:opacity-40" data-testid="zoning-assign"
-              disabled={!picked.size || !zone || m.assign.isPending} onClick={() => void assign(zone, [...picked])}>
+              disabled={!picked.size || !zone || m.assign.isPending || compute.isPending} onClick={() => void assign(zone, [...picked])}>
               {t('workbench.substep.assign')}
             </button>
             <button type="button" className="px-2 py-1 border rounded disabled:opacity-40" data-testid="zoning-unassign"
-              disabled={!picked.size || m.assign.isPending} onClick={() => void assign(null, [...picked])}>
+              disabled={!picked.size || m.assign.isPending || compute.isPending} onClick={() => void assign(null, [...picked])}>
               {t('workbench.substep.unassign')}
             </button>
           </div>

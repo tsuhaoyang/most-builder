@@ -24,8 +24,8 @@ export default function App() {
   useEffect(() => {
     const handler = (e: Event) => {
       const target = (e as CustomEvent<string>).detail
-      // ADR-039：Level 是工時表頁的步驟 3，不再是獨立 tab
-      if (target === 'level') { useWorkspace.getState().setWorksheetStep(3); setTab('wi'); return }
+      // ADR-041：Level 是工時表頁的步驟 5「工序關係」，不是獨立 tab
+      if (target === 'level') { useWorkspace.getState().setWorksheetStep(5); setTab('wi'); return }
       if (target) setTab(target)
     }
     window.addEventListener('ddm:switch-tab', handler)

@@ -19,15 +19,15 @@ interface WorkspaceState {
   setActiveWs: (id: string) => void
   /** 進入案件編輯情境：一併寫入 worksheet id 與案件 meta（ADR-021 Phase 3） */
   setActiveCase: (id: string, meta: ActiveCaseMeta) => void
-  /** 工時表頁目前的步驟（ADR-039 D5）：1 輸入與審核、2 動作與距離、3 工序關係、4 核准與匯出 */
+  /** 工時表頁目前的步驟（ADR-041 §1）：1 工作站、2 輸入、3 物件歸區、4 草稿與工時表、5 工序關係、6 審核發布 */
   worksheetStep: WorksheetStep
   setWorksheetStep: (s: WorksheetStep) => void
-  /** 核准被擋時要在步驟 2 標出的列（wi_row_id；ADR-039 U4） */
+  /** 核准被擋時要在步驟 4 標出的列（wi_row_id；ADR-039 U4） */
   focusRowIds: string[]
   setFocusRowIds: (ids: string[]) => void
 }
 
-export type WorksheetStep = 1 | 2 | 3 | 4
+export type WorksheetStep = 1 | 2 | 3 | 4 | 5 | 6
 
 export const useWorkspace = create<WorkspaceState>((set) => ({
   activeWs: ACTIVE_WS,

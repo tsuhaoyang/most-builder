@@ -1,7 +1,7 @@
-// 工時表頁步驟 4：核准與匯出（ADR-039 D5）。
+// 工時表頁步驟 6：審核發布（ADR-041 §2.8；沿用 ADR-039 D5 的核准與匯出）。
 //
 // 檢查清單只是提示（以畫面上的列為準，含未存檔）；能不能核准一律由後端決定。
-// 核准被擋時依錯誤碼指回對應步驟：DISTANCE_STATUS_MISSING → 步驟 2（列出列號）；level 相關 → 步驟 3。
+// 核准被擋時依錯誤碼指回對應步驟：DISTANCE_STATUS_MISSING → 步驟 4（列出列號）；level 相關 → 步驟 5。
 // 核准只在該線別最新版上（守則 §1；後端同樣擋，BL-ENG-25）；退役不限。
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../shared/api/client'
@@ -22,14 +22,14 @@ const LEVEL_CODES = new Set(['LEVEL_VALIDATION_FAILED', 'LEVEL_VALIDATION_REQUIR
 /** 核准錯誤要指回哪一步、列出哪些列號（後端只列前幾列，總數看 missing_count）。 */
 function approveBlock(e: unknown): { step: WorksheetStep; rows?: { list: string; count: number }; ids?: string[] } | null {
   if (!(e instanceof ApiError)) return null
-  if (LEVEL_CODES.has(e.code ?? '')) return { step: 3 }
+  if (LEVEL_CODES.has(e.code ?? '')) return { step: 5 }
   if (e.code !== 'DISTANCE_STATUS_MISSING') return null
   const d = (e.detail as { detail?: { rows?: Array<{ seq_no: number; wi_row_id?: string }>; missing_count?: number } } | null)?.detail
   const ids = (d?.rows ?? []).map((r) => r.wi_row_id).filter((x): x is string => typeof x === 'string')
   const seqs = (d?.rows ?? []).map((r) => r.seq_no).filter((n) => Number.isInteger(n))
-  if (!seqs.length) return { step: 2, ids }
+  if (!seqs.length) return { step: 4, ids }
   return {
-    step: 2, ids,
+    step: 4, ids,
     rows: { list: seqs.map((n) => `#${n}`).join(', '), count: Number.isInteger(d?.missing_count) ? d!.missing_count! : seqs.length },
   }
 }
@@ -72,14 +72,14 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
   // ok：true 已就緒、false 要處理、null 由核准時後端檢查（畫面無法事先判斷）
   type Item = { key: string; ok: boolean | null; text: string; step?: WorksheetStep }
   const items: Item[] = [
-    { key: 'rows', ok: rows.length > 0, text: rows.length > 0 ? t('cases.step4.rowsOk', { count: rows.length }) : t('cases.step4.rowsNone'), step: 1 },
-    { key: 'unsaved', ok: !unsaved, text: !unsaved ? t('cases.step4.saved') : levelOnly ? t('cases.step4.unsavedLevel') : t('cases.step4.unsaved'), step: levelOnly ? 3 : 2 },
-    { key: 'drafts', ok: openDrafts === 0, text: openDrafts ? t('cases.step4.drafts', { count: openDrafts }) : t('cases.step4.draftsNone'), step: 1 },
+    { key: 'rows', ok: rows.length > 0, text: rows.length > 0 ? t('cases.step4.rowsOk', { count: rows.length }) : t('cases.step4.rowsNone'), step: 2 },
+    { key: 'unsaved', ok: !unsaved, text: !unsaved ? t('cases.step4.saved') : levelOnly ? t('cases.step4.unsavedLevel') : t('cases.step4.unsaved'), step: levelOnly ? 5 : 4 },
+    { key: 'drafts', ok: openDrafts === 0, text: openDrafts ? t('cases.step4.drafts', { count: openDrafts }) : t('cases.step4.draftsNone'), step: 4 },
     {
-      key: 'distance', ok: unmarked === 0, step: 2,
+      key: 'distance', ok: unmarked === 0, step: 4,
       text: !checkRequired ? t('cases.step4.distanceNotRequired') : unmarked ? t('cases.step4.distance', { count: unmarked }) : t('cases.step4.distanceOk'),
     },
-    { key: 'level', ok: null, text: t('cases.step4.level'), step: 3 },
+    { key: 'level', ok: null, text: t('cases.step4.level'), step: 5 },
   ]
 
   return (
