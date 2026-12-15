@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { useTextTranslations } from './textTranslations'
 import { useRuleSetOptions, useVocab, useCalculate, useSaveWorksheet, useCreateCandidateVocab, type DefaultRuleSetInfo } from './api'
 import { useWiStore, type Row } from './store'
 import { useMe, canEdit, isAdmin } from '../../shared/auth/useMe'
@@ -118,6 +119,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const save = useSaveWorksheet(activeWs)
   const qc = useQueryClient()
   const { data: wsData } = useWorksheetWorkspace(activeWs)
+  // 作業名稱的英文（翻譯記憶，機器翻譯待覆核；ADR-040 D4 V5）
+  const { data: textEn } = useTextTranslations(activeWs)
   const { rows, delRow, setRows, totalTmu } = useWiStore()
 
   // ── existing editor state ──────────────────────────────────────────────────
@@ -779,6 +782,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                         list="wi-group-options" maxLength={200} disabled={!editable}
                         data-testid={`row-wi-group-${r.id}`}
                         placeholder={t('workbench.wiEditor.jobPlaceholder')}
+                        title={textEn?.get(r.wiGroup ?? '')?.target_text ?? undefined}
                         onChange={e => updateRow(r.id, { wiGroup: e.target.value.trim() || null })} />
                     </td>
                     <td className="p-1"><b>{r.tmu}</b></td>
@@ -864,7 +868,19 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           <div className="space-y-1">
             {derivedJobOutline.map(job => (
               <div key={job.name} className="flex items-center gap-3 px-3 py-1.5 border rounded-lg text-sm" data-testid="job-outline-row">
-                <span className="font-medium flex-1 truncate" title={job.name}>{job.name}</span>
+                <span className="font-medium flex-1 truncate" title={job.name}>
+                  {job.name}
+                  {textEn?.get(job.name)?.target_text && (
+                    <span className="block text-xs font-normal text-slate-500 truncate" data-testid="job-outline-en">
+                      {textEn.get(job.name)!.target_text}
+                      {textEn.get(job.name)!.state !== 'reviewed' && (
+                        <span className="ml-1 rounded bg-amber-50 px-1 text-[10px] text-amber-700">
+                          {t(`workbench.wiEditor.textState.${textEn.get(job.name)!.state}`)}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </span>
                 <span className="text-xs text-slate-500 shrink-0">{t('workbench.wiEditor.groupActions', { count: job.rows.length })}</span>
               </div>
             ))}

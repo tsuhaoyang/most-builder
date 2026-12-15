@@ -23,7 +23,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiGet, apiPost } from '../../shared/api/client'
 
-export type I18nEntityType = 'rule_option' | 'vocab_item' | 'motion_template'
+export type I18nEntityType = 'rule_option' | 'vocab_item' | 'motion_template' | 'wi_text'
 export type I18nPendingStatus = 'never_translated' | 'unreviewed' | 'stale'
 /** `untranslated`：側表列只為記指派而存在、尚無譯文（v2_0043，見 ADR-032 D6）。 */
 export type I18nReviewSource = 'machine' | 'human' | 'legacy_seed' | 'untranslated'

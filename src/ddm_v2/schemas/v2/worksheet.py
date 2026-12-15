@@ -121,3 +121,14 @@ class WorksheetReadOut(BaseModel):
     distance_check_required: bool = False
     last_edited_by: str | None = None
     last_edited_at: str | None = None
+
+
+class WiTextTranslationOut(BaseModel):
+    """工時表列的作業名稱／子動作（中文原文）→ 英文（翻譯記憶，ADR-040 D4 V5）。
+
+    `state`：missing＝待翻譯；machine＝機器翻譯、待覆核；unverified＝有英文但沒有覆核紀錄；stale＝覆核後又改了；
+    reviewed＝已覆核。英文只供顯示，權威是中文；不進 TMU。"""
+
+    source_text: str
+    target_text: str | None
+    state: Literal["missing", "machine", "unverified", "stale", "reviewed"]

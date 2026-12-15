@@ -107,11 +107,13 @@ const en: Widen<typeof zhTW> = {
       rule_option: 'MOST dictionary option',
       vocab_item: 'Work vocabulary',
       motion_template: 'Motion template',
+      wi_text: 'Worksheet text (task names, sub-activities)',
     },
     field: {
       label: 'Dropdown label',
       sentence: 'Narrative phrase',
       name: 'Name',
+      text: 'Text',
     },
     status: {
       never_translated: 'Never translated',
@@ -558,6 +560,7 @@ const en: Widen<typeof zhTW> = {
       save: 'Save',
       outlineTitle: 'WI outline · {{count}} WIs',
       jobOutlineTitle: 'Job outline · {{count}} jobs',
+      textState: { missing: 'Not translated', machine: 'Machine translation, pending review', unverified: 'Not reviewed', stale: 'Needs review again', reviewed: 'Reviewed' },
       outlineTitle_one: 'WI outline · {{count}} WI',
       groupActions: '{{count}} motions',
       groupActions_one: '{{count}} motion',

@@ -75,11 +75,13 @@ const zhTW = {
       rule_option: 'MOST 字典選項',
       vocab_item: '工作詞彙',
       motion_template: '動作模組範本',
+      wi_text: '工時表文字（作業名稱、子動作）',
     },
     field: {
       label: '下拉標籤',
       sentence: '敘事句面',
       name: '名稱',
+      text: '文字',
     },
     status: {
       never_translated: '尚未翻譯',
@@ -527,6 +529,7 @@ const zhTW = {
       save: '儲存',
       outlineTitle: 'WI 大綱 · {{count}} 筆 WI',
       jobOutlineTitle: '作業大綱 · {{count}} 個作業',
+      textState: { missing: '待翻譯', machine: '機器翻譯、待覆核', unverified: '未覆核', stale: '待重新覆核', reviewed: '已覆核' },
       groupActions: '{{count}} 個動作',
       seconds: ' 秒',
       groupDelete: '刪除',

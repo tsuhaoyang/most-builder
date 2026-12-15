@@ -14,8 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from ddm_v2.schemas.v2.rule_set_options import MAX_EN_LABEL_LEN, MAX_EN_SENTENCE_LEN
 
-EntityType = Literal["rule_option", "vocab_item", "motion_template"]
-FieldName = Literal["label", "sentence", "name"]
+EntityType = Literal["rule_option", "vocab_item", "motion_template", "wi_text"]
+FieldName = Literal["label", "sentence", "name", "text"]
 PendingStatus = Literal["never_translated", "unreviewed", "stale"]
 ReviewSource = Literal["machine", "human", "legacy_seed", "untranslated"]
 
@@ -108,6 +108,7 @@ _MAX_TARGET_EN_BY_FIELD: dict[str, int] = {
     "label": MAX_EN_LABEL_LEN,
     "sentence": MAX_EN_SENTENCE_LEN,
     "name": MAX_EN_LABEL_LEN,
+    "text": 4000,  # WI 文字翻譯記憶（v2_0061 的 target_text CHECK 上限）
 }
 
 

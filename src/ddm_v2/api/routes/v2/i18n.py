@@ -37,7 +37,10 @@ from ddm_v2.services.v2 import rule_set_service as rs_svc
 
 router = APIRouter(prefix="/api/v2/i18n", tags=["v2-i18n"])
 
-_ENTITY_TYPE_PATTERN = r"^(rule_option|vocab_item|motion_template)$"
+# 由 ENTITY_TYPES 衍生（新增實體類型時不會漏改這裡）
+from ddm_v2.models.v2.i18n import ENTITY_TYPES as _ENTITY_TYPES  # noqa: E402
+
+_ENTITY_TYPE_PATTERN = "^(" + "|".join(_ENTITY_TYPES) + ")$"
 _STATUS_PATTERN = r"^(never_translated|unreviewed|stale)$"
 
 # 覆核 mutation 帶譯文修正時會走 D4 的 `_en` 寫入閘，因此會拋出選項級的那組例外

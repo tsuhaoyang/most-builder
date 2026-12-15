@@ -43,6 +43,8 @@ MIN_INTERVAL_S = 5.0
 # 每日額度至少留這個比例給人按「補英文名稱」：剩餘低於它 worker 就停到隔天
 RESERVED_DAILY_SHARE = 0.5
 _KEY = "auto_translate"
+REGISTER_EVERY = timedelta(minutes=5)
+_last_register: float | None = None
 # 只改 attributes 裡的 auto_translate 一個鍵（jsonb_set，原子），不整份覆寫：
 # 外送期間同一列可能被合併（寫 merged_into）或加同義詞，不能用讀出來的舊 dict 蓋回去
 _SET_STATE = text(
@@ -64,10 +66,8 @@ async def run_once(session: AsyncSession, *, runtime: TranslateRuntime | None = 
                    now: datetime | None = None) -> int:
     """跑一輪：認領 → 翻譯 → 記錄。回傳寫入的筆數。呼叫端負責最後的 commit。"""
     rt = runtime or await get_runtime_async()
-    if not rt.available or rt.guard is None:
-        return 0
-    if rt.guard.daily_remaining() < rt.guard.daily_budget * RESERVED_DAILY_SHARE:
-        return 0  # 每日額度留一半給人工操作
+    if not rt.available or not _budget_ok(rt):
+        return 0  # 不可用，或每日額度只剩一半（留給人工操作）
     t = now or datetime.now(timezone.utc)
     cutoff = (t - BACKOFF).isoformat()
     attempts = WorkVocabItem.attributes[_KEY]["attempts"].as_integer()
@@ -100,29 +100,56 @@ async def run_once(session: AsyncSession, *, runtime: TranslateRuntime | None = 
     return len(out.translated)
 
 
+def _budget_ok(rt: TranslateRuntime) -> bool:
+    return rt.guard is not None and rt.guard.daily_remaining() >= rt.guard.daily_budget * RESERVED_DAILY_SHARE
+
+
+async def run_wi_text_once(session: AsyncSession, *, runtime: TranslateRuntime | None = None,
+                           now: datetime | None = None) -> int:
+    """WI 文字（作業名稱、子動作）：登記新出現的中文 → 翻一批待翻譯（`wi_text_translation_service`）。"""
+    from ddm_v2.services.v2 import wi_text_translation_service as wt
+
+    global _last_register
+    rt = runtime or await get_runtime_async()
+    if not rt.available or not _budget_ok(rt):
+        return 0
+    # 登記要掃全部工時表列：最多每 REGISTER_EVERY 一次（測試與明確傳 now 時每次都登記）
+    mono = asyncio.get_running_loop().time()
+    if now is not None or _last_register is None or mono - _last_register >= REGISTER_EVERY.total_seconds():
+        _last_register = mono
+        await wt.register_missing(session)
+        await session.commit()
+    res = await wt.translate_pending(session, runtime=rt, actor=ACTOR, now=now)
+    if res.claimed:
+        logger.warning("auto-translate wi_text: batch=%d translated=%d skipped=%d ai_error=%s",
+                       res.claimed, res.translated, res.skipped, res.ai_error or "-")
+    return res.translated
+
+
 async def run_worker_loop(session_maker: async_sessionmaker[AsyncSession] | None = None, *,
                           interval_s: float = 30.0) -> None:
-    """週期執行 `run_once` 直到被 cancel（lifespan shutdown）。單輪例外只記錄，不讓 worker 死。"""
+    """週期執行 `run_once`（候選物件名稱）與 `run_wi_text_once`（WI 文字）直到被 cancel。單輪例外只記錄，不讓 worker 死。"""
     if session_maker is None:
         from ddm_v2.database import get_session_maker
 
         session_maker = get_session_maker()
     interval_s = max(MIN_INTERVAL_S, interval_s)
-    logger.warning("auto-translate worker 啟動：interval=%ss batch=%s（翻譯 runtime 可用時才會自動外送候選名稱）",
+    logger.warning("auto-translate worker 啟動：interval=%ss batch=%s（翻譯 runtime 可用時才會自動外送候選名稱與 WI 文字）",
                    interval_s, BATCH)
     while True:
         n = 0
-        try:
-            async with session_maker() as session:
-                n = await run_once(session)
-                await session.commit()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001  單輪失敗不能讓 worker 停擺
-            # 只記例外類型：DB 例外的訊息可能帶 SQL 參數（作業內容）
-            logger.error("auto-translate: pass failed (%s)", type(exc).__name__)
+        for part in (run_once, run_wi_text_once):  # 兩部分各自隔離：一邊持續失敗不拖垮另一邊
+            try:
+                async with session_maker() as session:
+                    n += await part(session)
+                    await session.commit()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001  單輪失敗不能讓 worker 停擺
+                # 只記例外類型：DB 例外的訊息可能帶 SQL 參數（作業內容）
+                logger.error("auto-translate: %s failed (%s)", part.__name__, type(exc).__name__)
         if n:
-            logger.info("auto-translate: %d candidate names translated", n)
+            logger.info("auto-translate: %d texts translated", n)
             continue  # 還有積壓就立刻下一輪
         await asyncio.sleep(interval_s)
 
@@ -132,4 +159,4 @@ def auto_state(v: WorkVocabItem) -> dict:
     return dict(_state(v))
 
 
-__all__ = ["ACTOR", "BACKOFF", "BATCH", "MAX_ATTEMPTS", "auto_state", "run_once", "run_worker_loop"]
+__all__ = ["ACTOR", "BACKOFF", "BATCH", "MAX_ATTEMPTS", "auto_state", "run_once", "run_wi_text_once", "run_worker_loop"]

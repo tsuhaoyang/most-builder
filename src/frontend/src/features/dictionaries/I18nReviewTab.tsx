@@ -46,7 +46,7 @@ import {
 /** 表頭欄數——編輯器那一列的 `colSpan` 與空清單那一列的 `colSpan` 都讀這裡（同一個數字只寫一份）。 */
 const COL_COUNT = 7
 
-const ENTITY_TYPES: I18nEntityType[] = ['rule_option', 'vocab_item', 'motion_template']
+const ENTITY_TYPES: I18nEntityType[] = ['rule_option', 'vocab_item', 'motion_template', 'wi_text']
 const STATUSES: I18nPendingStatus[] = ['never_translated', 'unreviewed', 'stale']
 
 const STATUS_BADGE_CLASS: Record<I18nPendingStatus, string> = {
@@ -299,6 +299,7 @@ export function I18nReviewTab() {
   const { data: byRuleOption, error: byRuleOptionError } = useI18nReviewSummary('rule_option')
   const { data: byVocab, error: byVocabError } = useI18nReviewSummary('vocab_item')
   const { data: byTemplate, error: byTemplateError } = useI18nReviewSummary('motion_template')
+  const { data: byWiText, error: byWiTextError } = useI18nReviewSummary('wi_text')
 
   // S3：`placeholderData: keepPreviousData`（見 i18nReviewApi.ts）讓切換篩選時
   // `isLoading` 只在真正的初次載入為 true；`isFetching` 用來給表格區一個輕量的
@@ -359,11 +360,12 @@ export function I18nReviewTab() {
 
       {/* Summary — D6 驗收核心：覆核進度是可見且可下降的數字。
           S3：這一區與下面的工具列恆存，不隨表格區的載入／錯誤狀態被卸載。 */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2" data-testid="i18n-review-summary">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-2" data-testid="i18n-review-summary">
         <SummaryCard label={t('i18nReview.summary.overall')} summary={overall} error={overallError} testId="i18n-summary-overall" />
         <SummaryCard label={t('i18nReview.entityType.rule_option')} summary={byRuleOption} error={byRuleOptionError} testId="i18n-summary-rule_option" />
         <SummaryCard label={t('i18nReview.entityType.vocab_item')} summary={byVocab} error={byVocabError} testId="i18n-summary-vocab_item" />
         <SummaryCard label={t('i18nReview.entityType.motion_template')} summary={byTemplate} error={byTemplateError} testId="i18n-summary-motion_template" />
+        <SummaryCard label={t('i18nReview.entityType.wi_text')} summary={byWiText} error={byWiTextError} testId="i18n-summary-wi_text" />
       </div>
 
       {/* Toolbar */}

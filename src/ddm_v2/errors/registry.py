@@ -135,6 +135,7 @@ class ErrorCode(str, Enum):
     I18N_UNKNOWN_SCOPE_KEY = "I18N_UNKNOWN_SCOPE_KEY"
     I18N_REVIEW_ROW_NOT_FOUND = "I18N_REVIEW_ROW_NOT_FOUND"
     I18N_REVIEW_TARGET_MISSING = "I18N_REVIEW_TARGET_MISSING"
+    I18N_REVIEW_TARGET_INVALID = "I18N_REVIEW_TARGET_INVALID"
 
     def __str__(self) -> str:  # pragma: no cover - trivial
         return self.value
