@@ -358,9 +358,9 @@ def batch_idempotency_key(namespace: str, bundle_code: str, items: list[dict[str
     舊 run 的譯文可能被配到新原文。同內容在 24 小時窗口內再送會拿到同一個 run（要重新翻譯就改命名空間）。"""
     if not _KEY_PREFIX_RE.fullmatch(namespace):
         raise TranslateInputError("bad idempotency namespace")
-    # key 帶 UTC 日期：ai_service 2026-12-14 實測，同一個 key 超過 24 小時窗口再送會回 500
-    # （UniqueViolation uq_ai_jobs_idempotency_scope；契約寫「窗口外視為新 job」）。帶日期讓隔天一定是新 key；
-    # 同一天內重送仍命中同一個 run。跨午夜的重送會變成新的 job（多跑一次，不會出錯）。
+    # key 帶 UTC 日期：ai_service 2026-12-14 曾對超過 24 小時窗口的同 key 回 500，當天已修正（窗口外回 202 新 job，
+    # MOST 2026-12-15 以 12-12 用過的舊 key 實測確認）。日期保留：隔天一定是新 key、不依賴對方窗口行為；
+    # 同一天內重送仍命中同一個 run，跨午夜的重送會多跑一次。
     d = day or time.strftime("%Y%m%d", time.gmtime())
     if not re.fullmatch(r"\d{8}", d):
         raise TranslateInputError("bad day")
