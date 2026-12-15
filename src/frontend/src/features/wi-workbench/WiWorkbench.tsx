@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTextTranslations } from './textTranslations'
-import { useRuleSetOptions, useVocab, useCalculate, useSaveWorksheet, useCreateCandidateVocab, type DefaultRuleSetInfo } from './api'
+import { useRuleSetOptions, useVocab, useSaveWorksheet, type DefaultRuleSetInfo } from './api'
 import { useWiStore, type Row } from './store'
 import { useMe, canEdit, isAdmin } from '../../shared/auth/useMe'
 import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
@@ -9,26 +9,22 @@ import { TMU_SEC } from '../../shared/config'
 import { useActiveRuleSet } from '../../shared/api/useActiveRuleSet'
 import { RuleSetUnavailable } from '../../shared/ui/RuleSetUnavailable'
 import { apiPost } from '../../shared/api/client'
-import { Hint } from '../../shared/ui/Hint'
-import {
-  defaultCycle, buildPayload, aBandOpts, payloadToState, shortNarr,
-  type CycleState, type ASlot, type ABand,
-} from './cycle'
+import { defaultCycle, buildPayload, type CycleState } from './cycle'
 import { DraftArea } from './drafts/DraftArea'
 import { ComputeStep, ParsedStep, SubstepBar, ZoningStep, type Substep } from './drafts/Substeps'
 import { SentenceInput } from './drafts/SentenceInput'
 import { UploadInput } from './drafts/UploadInput'
 import { DistancePanel } from './distance/DistancePanel'
-import { FlowRow } from './editor/FlowRow'
-import { useCreateDrafts, usePatchDraft, type WiDraft, type WiDraftContent } from './drafts/api'
-import { contentOf, editorContent, editorWouldSimplify, resetDistanceRows } from './drafts/logic'
+import { CycleEditor } from './editor/CycleEditor'
+import { useCreateDrafts } from './drafts/api'
+import { DraftDrawer } from './drawer/DraftDrawer'
+import { editorContent, resetDistanceRows } from './drafts/logic'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { useLevelStore } from '../level-system/store'
 import { derive } from '../level-system/logic'
 import { buildSaveBody } from './savePayload'
 import { useWorksheetWorkspace } from './useWorksheetWorkspace'
 import { useRowNarr } from './useRowNarr'
-import { DsxA3Suggestion } from './dsx/DsxA3Suggestion'
 import { DsxUiEntry } from './dsx/DsxUiViewer'
 import { Trans, useTranslation } from 'react-i18next'
 
@@ -37,7 +33,6 @@ type InputMode = 'manual' | 'sentence' | 'upload'
 
 // ─── Local types ───────────────────────────────────────────────────────────────
 interface WiGroup { id: string; name: string; rowIds: string[] }
-type SlotKey = 'a0' | 'b1' | 'g' | 'a3' | 'b4' | 'p' | 'm' | 'x' | 'i' | 'a6'
 
 // ── [ADR-023 §3.4-4] 使用已下架規則版本的警示徽章 ──────────────────────────────
 // 純提示：本工序表基於已下架的 rule-set 版本；值仍為原版回放（正確），只是重新分析時
@@ -63,44 +58,6 @@ function RetiredRuleSetBadge({ drs }: { drs: DefaultRuleSetInfo | null | undefin
   )
 }
 
-// ─── Sel: small native select (amber-bg) ───────────────────────────────────────
-function Sel({ value, onChange, opts, cls }: {
-  value: string; onChange: (v: string) => void
-  opts: { v: string; l: string }[]; cls?: string
-}) {
-  return (
-    <select
-      className={cls ?? 'border-2 border-dashed border-slate-300 rounded px-1 py-0.5 text-sm bg-amber-50'}
-      value={value} onChange={e => onChange(e.target.value)}
-    >
-      {opts.map(o => <option key={o.v} value={o.v}>{o.l}</option>)}
-    </select>
-  )
-}
-
-// ─── A-slot helpers ────────────────────────────────────────────────────────────
-function aIdx(val: number, bands: ABand[]): number {
-  if (val === 0) return 0
-  for (const b of bands) {
-    const bv = b.max_value == null ? 999 : b.max_value
-    if (val === bv) return b.index
-  }
-  return 0
-}
-
-function aAbbrev(slot: ASlot, aBands: { reach: ABand[]; twist: ABand[]; foot: ABand[] }): string {
-  const m = Math.max(
-    aIdx(slot.reach, aBands.reach),
-    aIdx(slot.twist, aBands.twist),
-    aIdx(slot.foot, aBands.foot),
-  )
-  return m > 0 ? `A${m}` : '—'
-}
-
-function aIsFilled(slot: ASlot): boolean {
-  return slot.reach > 0 || slot.twist > 0 || slot.foot > 0
-}
-
 // ─── Main component ────────────────────────────────────────────────────────────
 /**
  * ADR-039 D5：工時表頁的步驟 1（輸入與審核）與步驟 2（動作與距離）。步驟 3、4 時仍掛著（step 為 3／4，什麼都不畫），
@@ -113,8 +70,6 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const { data: opts, error: optsErr } = useRuleSetOptions(active.data?.code)
   const { data: vocab = [] } = useVocab()
   const rowNarr = useRowNarr()   // 顯示時重算，不入 state（切語言後舊列才會跟著變）
-  const calc = useCalculate()
-  const createVocab = useCreateCandidateVocab()
   const activeWs = useWorkspace(s => s.activeWs)
   const save = useSaveWorksheet(activeWs)
   const qc = useQueryClient()
@@ -135,14 +90,12 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const [inputMode, setInputMode] = useState<InputMode>('manual')
   // ADR-040 V3：步驟 1 的子步驟（輸入 → 解析 → 物件歸區 → 計算 → 審核），可自由切換
   const [substep, setSubstep] = useState<Substep>('input')
-  const [editingDraft, setEditingDraft] = useState<WiDraft | null>(null)
-  // 載入編輯器後立即產出的 cycle（用來判斷使用者有沒有動格位；沒動就原封保留草稿的 cycle）
-  const [editRoundTrip, setEditRoundTrip] = useState<unknown>(undefined)
-  // 換工時表時放棄正在編輯的草稿（避免 PATCH 到上一份工時表的草稿）
-  useEffect(() => { setEditingDraft(null); setEditRoundTrip(undefined) }, [activeWs])
+  // ADR-041 F3：編輯草稿改在右側抽屜（列表不動）；記下正在看的草稿與可切換的順序
+  const [drawer, setDrawer] = useState<{ id: string; order: string[] } | null>(null)
+  // 換工時表時關掉抽屜（避免 PATCH 到上一份工時表的草稿）
+  useEffect(() => { setDrawer(null) }, [activeWs])
   const [editorMsg, setEditorMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
   const createDrafts = useCreateDrafts(activeWs)
-  const patchDraft = usePatchDraft(activeWs)
 
   // ── [D] drag state ──────────────────────────────────────────────────────────
   const [dragIdx, setDragIdx] = useState<number | null>(null)
@@ -157,34 +110,9 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const [expandedWiIds, setExpandedWiIds] = useState<Set<string>>(new Set())
   const [highlightedRowIds, setHighlightedRowIds] = useState<Set<string>>(new Set())
 
-  // ── [C] slot modal ─────────────────────────────────────────────────────────
-  const [activeSlot, setActiveSlot] = useState<SlotKey | null>(null)
-  const [showHandInMi, setShowHandInMi] = useState(true)
-  function clearSlot(k: SlotKey) {
-    switch (k) {
-      case 'a0': set({ a0: { reach: 0, twist: 0, foot: 0 } }); break
-      case 'b1': set({ b1: null }); break
-      case 'g': set({ g: '', gMod: {}, gRepeat: 1 }); break
-      case 'a3': set({ a3: { reach: 0, twist: 0, foot: 0 } }); break
-      case 'b4': set({ b4: null }); break
-      case 'p': set({ p_base: '', p_addons: [], precision: false, pRepeat: 1 }); break
-      case 'm': set({ m: { verb: '', distance: 30, angle: 90, rev: 1, dia: 10 } }); break
-      case 'x': set({ x: 'x_none', x_sec: 0 }); break
-      case 'i': set({ i: 'i_none' }); break
-      case 'a6': set({ a6: { reach: 0, twist: 0, foot: 0 } }); break
-    }
-  }
 
-  // ── debounced backend calculate ───────────────────────────────────────────
+  // 寫入草稿用的 payload（TMU 由 CycleEditor 經後端算好後回報）
   const payload = useMemo(() => (opts ? buildPayload(cur, opts.code) : null), [cur, opts])
-  useEffect(() => {
-    if (!payload) { setTmu(null); setTech(''); return }
-    const id = setTimeout(() => calc.mutate(payload, {
-      onSuccess: r => { setTmu(r.total_tmu); setTech(r.tech_line) },
-      onError: () => { setTmu(null); setTech('') },
-    }), 250)
-    return () => clearTimeout(id)
-  }, [JSON.stringify(payload)]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ADR-035 D10 F7：既有列的 wi_group 名稱清單（去重、非空）→ datalist 重用；避免同義字打錯。
   // 兩個 useMemo 必須在任何 early-return 之前（Rules of Hooks）。
@@ -212,187 +140,6 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
 
   // ── helpers ───────────────────────────────────────────────────────────────
   const set = (patch: Partial<CycleState>) => setCur(c => ({ ...c, ...patch }))
-  const gm = cur.seq === 'GM'
-  const vname = (_kind: string, id: string) => vocab.find(v => v.id === id)?.name_zh ?? ''
-  const label = (kind: string, code: string) => {
-    const m: Record<string, { code: string; label: string }[]> = { g: opts.g, p_base: opts.p_bases, m_verb: opts.m_verbs }
-    return m[kind]?.find(o => o.code === code)?.label ?? ''
-  }
-
-  // ── slot builder helpers (used in modal) ───────────────────────────────────
-  const aBlock = (slot: ASlot, onSlot: (s: ASlot) => void) => (
-    <span className="inline-flex flex-wrap items-center gap-1 align-middle px-1 bg-blue-50 border border-blue-200 rounded">
-      <Hint tip={t('workbench.wiEditor.aHint')} />
-      {(['reach', 'twist', 'foot'] as const).map(comp => (
-        <Sel key={comp} value={String(slot[comp] || 0)}
-          opts={aBandOpts(opts.a_bands[comp], comp).map(o => ({ v: String(o.v), l: o.l }))}
-          onChange={v => onSlot({ ...slot, [comp]: parseFloat(v) || 0 })} />
-      ))}
-    </span>
-  )
-  const bBlock = (key: 'b1' | 'b4') => (
-    <span className="inline-flex items-center align-middle">
-      <Hint tip={t('workbench.slot.b.hint')} />
-      <Sel value={cur[key] ?? ''} onChange={v => set({ [key]: v || null } as Partial<CycleState>)}
-        opts={[{ v: '', l: t('workbench.slot.b.none') }, ...opts.b.filter(b => b.code !== 'b_none').map(b => ({ v: b.code, l: b.label }))]} />
-    </span>
-  )
-  const gBlock = () => {
-    const g = opts.g.find(x => x.code === cur.g)
-    return (
-      <span className="inline-flex flex-wrap items-center gap-1 align-middle">
-        <Hint tip={t('workbench.slot.g.hint')} />
-        <Sel value={cur.g} onChange={v => set({ g: v, gMod: {} })}
-          opts={[{ v: '', l: t('workbench.wiEditor.gPick') }, ...opts.g.map(o => ({ v: o.code, l: o.label }))]} />
-        {g?.requires_modifier && g.modifier_key && (
-          <Sel value={cur.gMod[g.modifier_key] ? '1' : '0'}
-            onChange={v => set({ gMod: { ...cur.gMod, [g.modifier_key!]: v === '1' } })}
-            opts={[
-              { v: '0', l: t('workbench.slot.g.modifierOff', { key: g.modifier_key }) },
-              { v: '1', l: `✓ ${g.modifier_key}` },
-            ]} />
-        )}
-      </span>
-    )
-  }
-  const pBlock = () => (
-    <span className="inline-flex flex-wrap items-center gap-1 align-middle">
-      <Hint tip={t('workbench.slot.p.hint')} />
-      <Sel value={cur.p_base} onChange={v => set({ p_base: v })}
-        opts={[{ v: '', l: t('workbench.wiEditor.pPick') }, ...opts.p_bases.map(o => ({ v: o.code, l: o.label }))]} />
-      {[0, 1].map(i => (
-        <Sel key={i} value={cur.p_addons[i] ?? ''}
-          onChange={v => { const a = cur.p_addons.filter((_, j) => j !== i); if (v) a.splice(i, 0, v); set({ p_addons: a.slice(0, 2) }) }}
-          opts={[{ v: '', l: t('workbench.wiEditor.pAddon') }, ...opts.p_addons.map(o => ({ v: o.code, l: o.label }))]} />
-      ))}
-      {cur.p_addons.some(c => opts.p_addons.find(a => a.code === c)?.needs_precision) && (
-        <Sel value={cur.precision ? '1' : '0'} onChange={v => set({ precision: v === '1' })}
-          opts={[{ v: '0', l: t('workbench.slot.p.precisionOff') }, { v: '1', l: t('workbench.slot.p.precisionOn') }]} />
-      )}
-    </span>
-  )
-  // CM sub-blocks (used in modal for M/X/I separately)
-  const mVerbBlock = () => {
-    const mv = opts.m_verbs.find(x => x.code === cur.m.verb)
-    const k = mv?.pricing_kind
-    return (
-      <span className="inline-flex flex-wrap items-center gap-1 align-middle">
-        <Hint tip={t('workbench.slot.m.hint')} />
-        <Sel value={cur.m.verb} onChange={v => set({ m: { ...cur.m, verb: v } })}
-          opts={[{ v: '', l: t('workbench.slot.m.verbNone') }, ...opts.m_verbs.map(o => ({ v: o.code, l: o.label }))]} />
-        {(k === 'ladder' || k === 'foot' || k === 'distance_ladder') && (
-          <Sel value={String(cur.m.distance)} onChange={v => set({ m: { ...cur.m, distance: parseFloat(v) } })}
-            opts={[4, 12, 18, 30, 45].map(d => ({ v: String(d), l: t('workbench.slot.m.distance', { cm: d }) }))} />)}
-        {(k === 'hand' || k === 'hand_twist') && (
-          <Sel value={String(cur.m.angle)} onChange={v => set({ m: { ...cur.m, angle: parseFloat(v) } })}
-            opts={[{ v: '90', l: t('workbench.slot.m.angle90') }, { v: '180', l: t('workbench.slot.m.angle180') }]} />)}
-        {(k === 'rotate' || k === 'rotation_by_diameter') && (
-          <Sel value={String(cur.m.rev)} onChange={v => set({ m: { ...cur.m, rev: parseInt(v) } })}
-            opts={[1, 2, 3].map(r => ({ v: String(r), l: t('workbench.slot.m.revolutions', { count: r }) }))} />)}
-      </span>
-    )
-  }
-  const xBlock = () => {
-    const xo = opts.x.find(o => o.code === cur.x)
-    return (
-      <span className="inline-flex flex-wrap items-center gap-1 align-middle">
-        <Hint tip={t('workbench.slot.x.hint')} />
-        <Sel value={cur.x} onChange={v => set({ x: v })} opts={opts.x.map(o => ({ v: o.code, l: o.label }))} />
-        {xo?.mode === 'seconds' && (
-          <input type="number" min={0} step={0.1}
-            className="border-2 border-dashed border-slate-300 rounded w-20 px-1 text-sm bg-amber-50"
-            value={cur.x_sec} onChange={e => set({ x_sec: parseFloat(e.target.value) || 0 })} placeholder={t('workbench.slot.x.secondsPlaceholder')} />
-        )}
-      </span>
-    )
-  }
-  const iBlock = () => (
-    <span className="inline-flex items-center align-middle">
-      <Hint tip={t('workbench.slot.i.hint')} />
-      <Sel value={cur.i} onChange={v => set({ i: v })} opts={opts.i.map(o => ({ v: o.code, l: o.label }))} />
-    </span>
-  )
-
-  // ── [C] slot block definitions ─────────────────────────────────────────────
-  const gmSlots: Array<{ key: SlotKey; label: string; param: string; isFilled: boolean; abbrev: string }> = [
-    {
-      key: 'a0', label: t('workbench.wiEditor.slotLabel.aGet'), param: 'A',
-      isFilled: aIsFilled(cur.a0),
-      abbrev: aAbbrev(cur.a0, opts.a_bands),
-    },
-    {
-      key: 'b1', label: 'B1', param: 'B',
-      isFilled: !!cur.b1,
-      abbrev: cur.b1 ? (opts.b.find(b => b.code === cur.b1)?.label.slice(0, 4) ?? 'B?') : '—',
-    },
-    {
-      key: 'g', label: t('workbench.wiEditor.slotLabel.g'), param: 'G',
-      isFilled: !!cur.g,
-      abbrev: cur.g ? (opts.g.find(g => g.code === cur.g)?.label.slice(0, 4) ?? 'G?') : '—',
-    },
-    {
-      key: 'a3', label: t('workbench.wiEditor.slotLabel.aPlace'), param: 'A',
-      isFilled: aIsFilled(cur.a3),
-      abbrev: aAbbrev(cur.a3, opts.a_bands),
-    },
-    {
-      key: 'b4', label: 'B4', param: 'B',
-      isFilled: !!cur.b4,
-      abbrev: cur.b4 ? (opts.b.find(b => b.code === cur.b4)?.label.slice(0, 4) ?? 'B?') : '—',
-    },
-    {
-      key: 'p', label: t('workbench.wiEditor.slotLabel.p'), param: 'P',
-      isFilled: !!cur.p_base,
-      abbrev: cur.p_base ? (opts.p_bases.find(p => p.code === cur.p_base)?.label.slice(0, 4) ?? 'P?') : '—',
-    },
-    {
-      key: 'a6', label: t('workbench.wiEditor.slotLabel.aReturn'), param: 'A',
-      isFilled: aIsFilled(cur.a6),
-      abbrev: aAbbrev(cur.a6, opts.a_bands),
-    },
-  ]
-  const cmSlots: Array<{ key: SlotKey; label: string; param: string; isFilled: boolean; abbrev: string }> = [
-    {
-      key: 'a0', label: t('workbench.wiEditor.slotLabel.aGet'), param: 'A',
-      isFilled: aIsFilled(cur.a0),
-      abbrev: aAbbrev(cur.a0, opts.a_bands),
-    },
-    {
-      key: 'b1', label: 'B1', param: 'B',
-      isFilled: !!cur.b1,
-      abbrev: cur.b1 ? (opts.b.find(b => b.code === cur.b1)?.label.slice(0, 4) ?? 'B?') : '—',
-    },
-    {
-      key: 'g', label: t('workbench.wiEditor.slotLabel.g'), param: 'G',
-      isFilled: !!cur.g,
-      abbrev: cur.g ? (opts.g.find(g => g.code === cur.g)?.label.slice(0, 4) ?? 'G?') : '—',
-    },
-    {
-      key: 'm', label: t('workbench.wiEditor.slotLabel.m'), param: 'M',
-      isFilled: !!cur.m.verb,
-      abbrev: cur.m.verb ? (opts.m_verbs.find(m => m.code === cur.m.verb)?.label.slice(0, 4) ?? 'M?') : '—',
-    },
-    {
-      key: 'x', label: t('workbench.wiEditor.slotLabel.x'), param: 'X',
-      isFilled: cur.x !== 'x_none',
-      abbrev: cur.x !== 'x_none' ? (opts.x.find(x => x.code === cur.x)?.label.slice(0, 4) ?? 'X?') : '—',
-    },
-    {
-      key: 'i', label: t('workbench.wiEditor.slotLabel.i'), param: 'I',
-      isFilled: cur.i !== 'i_none',
-      abbrev: cur.i !== 'i_none' ? (opts.i.find(i => i.code === cur.i)?.label.slice(0, 4) ?? 'I?') : '—',
-    },
-    {
-      key: 'a6', label: t('workbench.wiEditor.slotLabel.aReturn'), param: 'A',
-      isFilled: aIsFilled(cur.a6),
-      abbrev: aAbbrev(cur.a6, opts.a_bands),
-    },
-  ]
-  const currentSlots = gm ? gmSlots : cmSlots
-
-  // Modal label per slot
-  // 格位 modal 抬頭共用 workbench.slot.modalTitle（原與已移除的 workbench-v3/SlotBuilder 共用）
-  const slotModalLabel = (k: SlotKey) => t(`workbench.slot.modalTitle.${k}`)
 
   // ── [D] DnD handlers ───────────────────────────────────────────────────────
   function onDragStart(idx: number, e: React.DragEvent) {
@@ -455,55 +202,20 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   }
 
   // ── existing add/save functions ────────────────────────────────────────────
-  // ADR-038 D2：手動新增也進編輯區（確認後「寫入工時表」才落盤）；編輯草稿時改為更新該草稿（回到待確認）。
+  // ADR-038 D2：手動新增也進編輯區（確認後「寫入工時表」才落盤）。修改既有草稿在右側抽屜（ADR-041 F3）。
   // 作業名稱（wi_group）不清空，連續加同一作業的多列免重打。
   async function add() {
     if (tmu == null || !payload || !activeWs) return
     const content = editorContent({
       cycle: payload, handCode: cur.handCode, freq: cur.freq, nv: cur.nv, wiGroup: curWiGroup,
-      base: editingDraft ? contentOf(editingDraft) : null,
-      baseRoundTrip: editingDraft ? editRoundTrip : undefined,
     })
     setEditorMsg(null)
     try {
-      if (editingDraft) {
-        await patchDraft.mutateAsync({ id: editingDraft.id, content })
-        setEditingDraft(null)
-        setEditRoundTrip(undefined)
-        setEditorMsg({ text: t('workbench.drafts.updated'), kind: 'ok' })
-      } else {
-        await createDrafts.mutateAsync([{ content }])
-        setEditorMsg({ text: t('workbench.drafts.added'), kind: 'ok' })
-      }
+      await createDrafts.mutateAsync([{ content }])
+      setEditorMsg({ text: t('workbench.drafts.added'), kind: 'ok' })
     } catch (e) {
       setEditorMsg({ text: resolveErrorMessage(e, i18n), kind: 'err' })
     }
-  }
-
-  function editDraft(d: WiDraft) {
-    const c: WiDraftContent = contentOf(d)
-    const loaded = payloadToState((c.cycle ?? {}) as Record<string, unknown>)
-    const next = {
-      ...loaded,
-      handCode: c.hand ?? 'RH',
-      freq: c.frequency ?? 1,
-      nv: { ...loaded.nv, obj: c.object_vocab_id ?? '', from: c.from_vocab_id ?? '', to: c.to_vocab_id ?? '',
-        component: c.component_vocab_id ?? '' },
-    }
-    setCur(next)
-    setEditRoundTrip(opts ? buildPayload(next, opts.code) : undefined)
-    setCurWiGroup(c.wi_group ?? '')
-    setEditingDraft(d)
-    setSubstep('input')  // 編輯器在「輸入」子步驟
-    setInputMode('manual')
-    setEditorMsg(null)
-  }
-
-  function cancelEdit() {
-    setEditingDraft(null)
-    setEditRoundTrip(undefined)
-    setCur(defaultCycle())
-    setEditorMsg(null)
   }
 
   async function saveAsTemplate() {
@@ -567,7 +279,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
 
   // ── render ─────────────────────────────────────────────────────────────────
   return (
-    <div className="space-y-4">
+    // 抽屜開著時，寬畫面把內容讓出抽屜的寬度：列表不被蓋住、也不跳位（ADR-041 §2.2）
+    <div className={`space-y-4 ${drawer ? 'xl:pr-[42rem]' : ''}`}>
 
       {/* ═══ [ADR-023 §3.4-4] 下架規則版本警示（工序表情境頂部）═══ */}
       {step <= 2 && <RetiredRuleSetBadge drs={wsData?.default_rule_set} />}
@@ -603,33 +316,11 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           // 解析與寫入都用這份工時表的規則版本（建 job 時後端也會驗）
           <UploadInput worksheetId={activeWs} ruleSetCode={wsData?.default_rule_set?.code ?? opts.code} />
         )}
-        {editingDraft && (
-          <div className="text-sm bg-blue-50 border border-blue-200 rounded px-2 py-1 flex items-center gap-2" data-testid="editing-draft">
-            {t('workbench.drafts.editing')}
-            {editorWouldSimplify(contentOf(editingDraft).cycle) && (
-              <span className="text-amber-700" data-testid="editing-simplify">{t('workbench.drafts.editingSimplify')}</span>
-            )}
-            <button type="button" className="text-xs underline ml-auto" onClick={cancelEdit}>{t('workbench.drafts.cancelEdit')}</button>
-          </div>
-        )}
 
         {/* ADR-040 V4：交錯句型列＋摘要列（舊「MOST 工作台」的版面）；格位內容仍由下方格位視窗編輯 */}
         <h2 className="font-semibold">{t('workbench.wiEditor.editorTitle')}</h2>
-        <FlowRow
-          cur={cur}
-          setCur={setCur}
-          vocab={vocab}
-          slots={currentSlots.map(sl => ({ key: sl.key, isFilled: sl.isFilled, abbrev: sl.abbrev }))}
-          onOpenSlot={k => setActiveSlot(k)}
-          onClearSlot={clearSlot}
-          onCreateVocab={editable ? (kind, name, assign) => createVocab.mutate({ kind, name_zh: name },
-            { onSuccess: v => assign(v.id) }) : undefined}
-          showHandInMi={showHandInMi}
-          onShowHandInMiChange={setShowHandInMi}
-          tmu={tmu}
-          tech={tech}
-          miSentence={shortNarr(cur, label, vname, showHandInMi)}
-        />
+        <CycleEditor cur={cur} setCur={setCur} opts={opts} vocab={vocab} editable={editable}
+          onTmu={(v, line) => { setTmu(v); setTech(line) }} />
 
         {/* Tech line + TMU + controls */}
         <div className="flex flex-wrap items-center gap-3 pt-2 border-t text-sm">
@@ -652,10 +343,10 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
             />
           </span>
           {editable && <button onClick={saveAsTemplate} className="px-2 py-1.5 border rounded">{t('workbench.wiEditor.saveAsTemplate')}</button>}
-          <button disabled={!editable || tmu == null || createDrafts.isPending || patchDraft.isPending} onClick={add}
+          <button disabled={!editable || tmu == null || createDrafts.isPending} onClick={add}
             data-testid="editor-add"
             className="px-3 py-1.5 bg-blue-600 text-white rounded-lg disabled:opacity-40">
-            {editingDraft ? t('workbench.drafts.updateDraft') : t('workbench.drafts.addToDrafts')}
+            {t('workbench.drafts.addToDrafts')}
           </button>
         </div>
         {editorMsg && (
@@ -671,10 +362,14 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
         <DraftArea
           worksheetId={activeWs}
           editable={editable}
-          editingId={editingDraft?.id ?? null}
-          onEdit={editDraft}
-          onCommitted={() => { if (editingDraft) cancelEdit() }}
+          editingId={drawer?.id ?? null}
+          onEdit={(d, order) => setDrawer({ id: d.id, order })}
+          onCommitted={() => setDrawer(null)}
         />
+      )}
+      {activeWs && drawer && (
+        <DraftDrawer worksheetId={activeWs} order={drawer.order} draftId={drawer.id} editable={editable}
+          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={() => setDrawer(null)} />
       )}
       </>)}
 
@@ -946,67 +641,6 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
 
       </>)}
 
-      {/* ═══ [C] Slot Modal ═══ */}
-      {activeSlot && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
-          onClick={() => setActiveSlot(null)}
-        >
-          <div
-            className="bg-white rounded-xl border shadow-2xl p-5 max-w-lg w-full mx-4 space-y-4"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-base">{slotModalLabel(activeSlot)}</h3>
-              <button onClick={() => setActiveSlot(null)}
-                className="text-slate-400 hover:text-slate-600 text-lg leading-none">✕</button>
-            </div>
-            <div className="py-1">
-              {activeSlot === 'a0' && aBlock(cur.a0, s => set({ a0: s }))}
-              {activeSlot === 'b1' && bBlock('b1')}
-              {activeSlot === 'g' && gBlock()}
-              {activeSlot === 'a3' && (
-                <>
-                  {aBlock(cur.a3, s => set({ a3: s }))}
-                  {/* DSX 建議距離（MVP，契約草案 §1.1／§3.1 掛載點更正）：只在 a3（from→to
-                      物件間移動）出現，不做 a0／a6（§0.2）。這個面板組的是尚未存檔的新列，
-                      wi_row_id 選填不帶——D4：建議值，never 自動寫入，需使用者明確點選填入。
-                      reach／foot 兩顆填入按鈕各自獨立（2026-08-24 拿掉互斥：MOST 引擎算
-                      TMU 對 A 格取 max(reach_index, foot_index, twist_index)，同一格
-                      reach_cm／foot_cm 本來就允許同時有值）。onFillReach/onFillFoot 仍用
-                      setCur 的 functional updater 而非 `set` helper——`set` helper 的 patch
-                      是呼叫當下用閉包裡的 cur.a3 算好的，若使用者快速連續操作、兩次 setCur
-                      排進同一輪 React 更新，用 c => ({ ...c, a3: { ...c.a3, ... } }) 才能保證
-                      讀到佇列裡最新的 a3、疊加而不是互相蓋掉。 */}
-                  <DsxA3Suggestion
-                    fromVocabId={cur.nv.from}
-                    toVocabId={cur.nv.to}
-                    bandsReach={opts.a_bands.reach}
-                    bandsFoot={opts.a_bands.foot}
-                    onFillReach={cm => setCur(c => ({ ...c, a3: { ...c.a3, reach: cm } }))}
-                    onFillFoot={cm => setCur(c => ({ ...c, a3: { ...c.a3, foot: cm } }))}
-                  />
-                </>
-              )}
-              {activeSlot === 'b4' && bBlock('b4')}
-              {activeSlot === 'p' && pBlock()}
-              {activeSlot === 'm' && mVerbBlock()}
-              {activeSlot === 'x' && xBlock()}
-              {activeSlot === 'i' && iBlock()}
-              {activeSlot === 'a6' && aBlock(cur.a6, s => set({ a6: s }))}
-            </div>
-            {/* Live TMU preview in modal */}
-            <div className="text-xs text-slate-500 border-t pt-2">
-              {t('workbench.slot.previewTmu')} <b className="text-sky-700">{tmu ?? t('workbench.slot.computing')}</b>
-              {tech && <span className="ml-2 font-mono text-slate-400">{tech}</span>}
-            </div>
-            <div className="flex justify-end">
-              <button onClick={() => setActiveSlot(null)}
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm">{t('workbench.slot.confirm')}</button>
-            </div>
-          </div>
-        </div>
-      )}
 
     </div>
   )
