@@ -224,6 +224,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - **批次讀結果**：`GET /v1/flows/runs/{run_id}?include_checkpoints=false`，不含重複的 checkpoints。
 - **詞彙單筆翻譯**：規則回報現在也寫進側表 `i18n_review_state.note`（第二刀原只有批次有回報）。
 - **批次 `idempotency_key` 改為「命名空間-UTC日期-內容雜湊」**：2026-12-14 實測，ai_service 對超過 24 小時窗口的同一個 key 再送回 500（後端 log：UniqueViolation `uq_ai_jobs_idempotency_scope`），與契約 §3.3.4「窗口外同 key 視為新 job」不符；同 key 同 payload 在窗口內重送正常（202、同 run）。帶日期是 MOST 端的暫時解法，已回報 ai_service；代價是跨午夜重送會多跑一次。ai_service 修正後可回收。內容雜湊仍使呼叫端不能自選 key。
+  - **追記（2026-12-15，依審查建議，Howard 授權）：ai_service 已於 2026-12-14 修正並部署，日期保留，不再是暫時解法。** 修正後行為：同 key 超過 24 小時再送回 202 新 job（符合契約 §3.3.4）；窗口內同 key 同 payload 回同一 job；窗口內同 key 不同 payload 回 409 `IDEMPOTENCY_KEY_CONFLICT`；並發同 key 極少數回同碼 409（「being used by a concurrent request; retry later」），可稍後重送；適用所有帶 key 的 job（並發 409 與適用範圍兩點來源是 ai_service 2026-12-14 的通知，契約 §3.3.4 尚未寫入）。MOST 2026-12-15 以 12-12 用過的舊格式 key（不帶日期）實測：第一次 202 新 job、再送 202 同 job、批次 8 筆 ok。保留日期的理由：不依賴對方窗口行為；代價是跨午夜重送多跑一次。同一程序內批次有鎖，並發同 key 只可能來自多個 worker；這種 409 分類為 `request_rejected`（不重試、該次降級、資料維持待翻譯，使用者再按一次即可），不加程式。
 - **實跑**（2026-12-14，常駐 ai_service，`qwen2.5:7b`）：同步單筆 4 句都成功。英→中「用兩手從传输帶取下機箱」回報 `simplified_chars=[传, 输]`（單筆現在看得到）。「拿取16條DIMM插入主板，按壓3秒並確認2次」→「Insert 16 DIMMs into the motherboard, press for 3 s and confirm 2 times.」，這次沒有回報（有照規則譯 3 s）。批次 8 筆全成功，輪詢 8 次、約 7.4 秒，1 筆回報 `simplified_chars`。
 
 **V6 完成狀態**（2026-12-11，接 poc006，依審查建議，Howard 授權）：
