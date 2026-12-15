@@ -1951,6 +1951,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/worksheets/{worksheet_id}/work-rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Work Rows
+         * @description 已寫入的工時表列＋未寫入的草稿（接在表尾），每列帶處理紀錄與檢查（讀取時算，不存）。
+         *     analyst 以上（含草稿；ADR-038：編輯區對 viewer 不開放）。
+         */
+        get: operations["list_work_rows_api_v2_worksheets__worksheet_id__work_rows_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/worksheets/{worksheet_id}/work-rows/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Work Rows
+         * @description 確認全部未確認的列並寫入工時表（ADR-041 §1 只確認一次）。計算過期的先自動重算；
+         *     有「擋下」的檢查 → 409 `ROWS_BLOCKED`（列出列與代碼，整筆不做）。其他錯誤同 `drafts/commit`。
+         */
+        post: operations["confirm_work_rows_api_v2_worksheets__worksheet_id__work_rows_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/worksheets/{worksheet_id}/rows/{row_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Row Events
+         * @description 一列的處理紀錄（新的在前，最多 200 筆；抽屜的「處理紀錄」分頁）。
+         */
+        get: operations["list_row_events_api_v2_worksheets__worksheet_id__rows__row_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/i18n/review/summary": {
         parameters: {
             query?: never;
@@ -4316,6 +4378,72 @@ export interface components {
              */
             template_id: string;
         };
+        /** RowEventOut */
+        RowEventOut: {
+            /** Stage */
+            stage: string;
+            /** Outcome */
+            outcome: string;
+            /** Actor */
+            actor: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            /** Detail */
+            detail: {
+                [key: string]: unknown;
+            };
+            /** Changes */
+            changes?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** RowEventsOut */
+        RowEventsOut: {
+            /**
+             * Row Id
+             * Format: uuid
+             */
+            row_id: string;
+            /** Items */
+            items: components["schemas"]["RowEventOut"][];
+        };
+        /**
+         * RowIssueOut
+         * @description 讀取時算的檢查結果（不存）。`field`＝抽屜裡要打開的欄位；`detail` 只放 id 與代碼。
+         */
+        RowIssueOut: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_inferred";
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "block" | "auto" | "hint";
+            /** Field */
+            field?: string | null;
+            /** Detail */
+            detail?: {
+                [key: string]: unknown;
+            };
+        };
+        /** RowStageOut */
+        RowStageOut: {
+            /** Outcome */
+            outcome: string;
+            /** Actor */
+            actor: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+        };
         /**
          * RowsReorderRequest
          * @description POST /motion-modules/{id}/rows/reorder body。
@@ -5166,6 +5294,93 @@ export interface components {
              * @enum {string}
              */
             state: "missing" | "machine" | "unverified" | "stale" | "reviewed";
+        };
+        /**
+         * WorkRowOut
+         * @description 一列：已寫入的工時表列（kind=row）或未寫入的草稿（kind=draft）。同一個 id 一生不變（ADR-041 §3.2 D1）。
+         */
+        WorkRowOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "draft" | "row";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "confirmed" | "written";
+            /** Position */
+            position: number;
+            /** Hand */
+            hand?: string | null;
+            /** Wi Group */
+            wi_group?: string | null;
+            /** Narrative */
+            narrative?: string | null;
+            /** Narrative En */
+            narrative_en?: string | null;
+            /** Total Tmu */
+            total_tmu?: number | null;
+            /** Frequency */
+            frequency?: number | null;
+            /** Distance Status */
+            distance_status?: string | null;
+            /** Source */
+            source?: string | null;
+            /** Stages */
+            stages: {
+                [key: string]: components["schemas"]["RowStageOut"];
+            };
+            /** Stale Reason */
+            stale_reason?: string | null;
+            /** Issues */
+            issues: components["schemas"]["RowIssueOut"][];
+        };
+        /**
+         * WorkRowsConfirmIn
+         * @description 確認全部未確認的列並寫入工時表（ADR-041 §1 只確認一次）。必帶 `base_revision`（樂觀鎖）。
+         */
+        WorkRowsConfirmIn: {
+            /** Base Revision */
+            base_revision: number;
+        };
+        /** WorkRowsOut */
+        WorkRowsOut: {
+            /**
+             * Worksheet Id
+             * Format: uuid
+             */
+            worksheet_id: string;
+            /** Revision No */
+            revision_no: number;
+            /** Layout Version Id */
+            layout_version_id?: string | null;
+            /** Items */
+            items: components["schemas"]["WorkRowOut"][];
+            summary: components["schemas"]["WorkRowsSummaryOut"];
+        };
+        /** WorkRowsSummaryOut */
+        WorkRowsSummaryOut: {
+            /** Total */
+            total: number;
+            /** Written */
+            written: number;
+            /** Unconfirmed */
+            unconfirmed: number;
+            /** Pending */
+            pending: number;
+            /** Blocked Rows */
+            blocked_rows: number;
+            /** By Code */
+            by_code: {
+                [key: string]: number;
+            };
         };
         /** WorksheetCreateIn */
         WorksheetCreateIn: {
@@ -9551,6 +9766,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftComputeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_work_rows_api_v2_worksheets__worksheet_id__work_rows_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkRowsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_work_rows_api_v2_worksheets__worksheet_id__work_rows_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkRowsConfirmIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WiDraftCommitOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_row_events_api_v2_worksheets__worksheet_id__rows__row_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+                row_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RowEventsOut"];
                 };
             };
             /** @description Validation Error */

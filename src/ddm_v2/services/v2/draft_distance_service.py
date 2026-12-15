@@ -142,7 +142,7 @@ def suggest_b(slot: str, end: dist.Endpoint, current: str | None, *, bend_below:
     return {"slot": slot, "status": "unchanged", "b_code": None, "z_cm": z, "reason": "within_range"}
 
 
-def _fingerprint(content: dict[str, Any], loc: dist.Locator, policy_id: uuid.UUID | None) -> str:
+def compute_fingerprint(content: dict[str, Any], loc: dist.Locator, policy_id: uuid.UUID | None) -> str:
     """計算的輸入指紋：釘住的設置版本與作業員、位置詞彙與它們的歸區座標、政策版本、格位（ADR-041 §3.4 compute_stale 用）。"""
     # 釘住的設置版本與作業員都納入：改用另一版（即使座標剛好相同）也要重算（ADR-041 §3.4／§3.5 修訂）
     parts: dict[str, Any] = {"policy": str(policy_id) if policy_id else None,
@@ -288,7 +288,7 @@ async def compute_draft_distances(
         # 計算本身完成就是 done；哪幾格算不出記在 detail，「距離缺」由讀取時的檢查判斷（ADR-041 §3.4）
         await rr.record(
             session, row_id=d.id, worksheet_id=worksheet_id, stage="compute", outcome="done",
-            actor=rr.SYSTEM, fingerprint=_fingerprint(content, loc, policy.id if policy else None),
+            actor=rr.SYSTEM, fingerprint=compute_fingerprint(content, loc, policy.id if policy else None),
             detail={"by": actor, "slots": {x["slot"]: x["status"] for x in slots_json},
                     "b": {b["slot"]: b["status"] for b in b_sugs}, "distance_status": content.get("distance_status")},
         )

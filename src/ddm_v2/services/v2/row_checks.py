@@ -1,0 +1,245 @@
+"""每列的檢查（ADR-041 §3.4、§3.6）：讀取時由後端算，不存。
+
+每條規則是一個 Specification（獨立類別）：看一列（`RowView`）與工時表的情境（`CheckContext`），回傳問題或 None。
+問題帶代碼、嚴重度與要在抽屜裡打開的欄位（`field`）。
+
+| 代碼 | 嚴重度 | 條件 |
+|---|---|---|
+| `object_not_zoned` | block | 列上的目標物／從哪裡／到哪裡在釘住的設置版本沒有歸區，且距離狀態不是「此動作無距離」 |
+| `parse_incomplete` | block | 草稿解析不完整，且格位沒被人補過（同 DRAFT_INCOMPLETE） |
+| `ai_unknown_code` | block | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有人改過（nlp-compiler：無人確認的採用要排除這類列） |
+| `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」） |
+| `compute_stale` | auto | 待確認草稿有位置但沒算過，或上次計算的輸入指紋 ≠ 現在（確認時系統自動重算） |
+| `ai_inferred` | hint | 位置是 AI 推定（不擋） |
+
+已寫入的工時表列：`object_not_zoned`、`distance_missing` 只在 `distance_check_required`（經新工作區寫入過）時檢查，
+與核准檢查同一條件；`parse_incomplete`、`ai_unknown_code`、`compute_stale`、`ai_inferred` 只看草稿
+（工時表列沒有解析快照與計算紀錄）。
+"""
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from dataclasses import field as dc_field
+from typing import Any, Literal, Protocol
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ddm_v2.models.v2.policy import ModelingPolicyVersion
+from ddm_v2.models.v2.row_record import RowStage
+from ddm_v2.models.v2.wi_draft import WiDraftRow
+from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
+from ddm_v2.models.v2.zone import SkuObjectZone
+from ddm_v2.services.v2 import distance_service as dist
+from ddm_v2.services.v2 import layout_service as ls
+
+Severity = Literal["block", "auto", "hint"]
+RowKind = Literal["draft", "row"]
+LOCATION_FIELDS = ("object_vocab_id", "from_vocab_id", "to_vocab_id")
+NO_DISTANCE = "not_applicable"
+
+
+def _uuid(v: Any) -> uuid.UUID | None:
+    try:
+        return v if isinstance(v, uuid.UUID) else (uuid.UUID(str(v)) if v else None)
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class Issue:
+    code: str
+    severity: Severity
+    field: str | None = None
+    # 細節（例：哪些物件沒歸區）；只放 id 與代碼，不放文字
+    detail: dict[str, Any] = dc_field(default_factory=dict)
+
+    def as_json(self) -> dict[str, Any]:
+        return {"code": self.code, "severity": self.severity, "field": self.field, "detail": self.detail}
+
+
+@dataclass(frozen=True)
+class RowView:
+    """一列（草稿或工時表列）對檢查需要的內容。對外同一介面（ADR-041 §3.6 WorkRow 的唯讀部分）。"""
+
+    id: uuid.UUID
+    kind: RowKind
+    status: str  # pending｜confirmed｜committed（草稿）；written（工時表列）
+    content: dict[str, Any]
+    parse_snapshot: dict[str, Any] | None = None
+    unfilled_incomplete: bool = False
+    compute_fingerprint: str | None = None  # row_stages.compute 的指紋（上次計算時）
+    human_edited: bool = False  # row_stages 有 human_edit（人在抽屜改過內容）
+
+    def vocab(self, f: str) -> uuid.UUID | None:
+        return _uuid(self.content.get(f))
+
+    @property
+    def distance_status(self) -> str | None:
+        return self.content.get("distance_status")
+
+    def has_location(self) -> bool:
+        return any(self.vocab(f) is not None for f in LOCATION_FIELDS)
+
+    def inferred_fields(self) -> list[str]:
+        objs = (self.parse_snapshot or {}).get("objects") or {}
+        out = []
+        for f in LOCATION_FIELDS:
+            o = objs.get(f) or {}
+            vid = self.vocab(f)
+            if vid and o.get("inferred") and o.get("vocab_id") == str(vid):
+                out.append(f)
+        return out
+
+
+@dataclass
+class CheckContext:
+    worksheet_id: uuid.UUID
+    layout_version_id: uuid.UUID | None
+    zoned: set[uuid.UUID]
+    distance_check_required: bool
+    locator: dist.Locator | None = None
+    policy_id: uuid.UUID | None = None
+
+    def current_fingerprint(self, row: RowView) -> str | None:
+        if self.locator is None:
+            return None
+        from ddm_v2.services.v2.draft_distance_service import compute_fingerprint
+
+        return compute_fingerprint(row.content, self.locator, self.policy_id)
+
+
+class Specification(Protocol):
+    code: str
+    severity: Severity
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None: ...
+
+
+class ObjectNotZoned:
+    code, severity = "object_not_zoned", "block"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        if row.distance_status == NO_DISTANCE:
+            return None
+        if row.kind == "row" and not ctx.distance_check_required:
+            return None
+        missing = [f for f in LOCATION_FIELDS if (v := row.vocab(f)) is not None and v not in ctx.zoned]
+        if not missing:
+            return None
+        return Issue(self.code, self.severity, missing[0],
+                     {"fields": missing, "vocab_ids": [str(row.vocab(f)) for f in missing]})
+
+
+class ParseIncomplete:
+    code, severity = "parse_incomplete", "block"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        if row.kind == "draft" and row.unfilled_incomplete:
+            return Issue(self.code, self.severity, "cycle")
+        return None
+
+
+class AiUnknownCode:
+    code, severity = "ai_unknown_code", "block"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        issues = (row.parse_snapshot or {}).get("issues") or []
+        if row.kind == "draft" and "ai_unknown_code" in issues and not row.human_edited:
+            return Issue(self.code, self.severity, "cycle")
+        return None
+
+
+class DistanceMissing:
+    code, severity = "distance_missing", "block"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        if row.distance_status is not None:
+            return None
+        if row.kind == "row" and not ctx.distance_check_required:
+            return None
+        if ObjectNotZoned().check(row, ctx) is not None:
+            return None  # 先歸區；歸區後重算會補上距離狀態
+        if ComputeStale().check(row, ctx) is not None:
+            return None  # 確認時會自動重算，重算後再判斷
+        return Issue(self.code, self.severity, "distance_status")
+
+
+class ComputeStale:
+    code, severity = "compute_stale", "auto"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        if row.kind != "draft" or row.status != "pending" or row.distance_status == NO_DISTANCE:
+            return None  # 人標了「此動作無距離」：不必算
+        if row.compute_fingerprint is None:
+            # 有位置但從沒算過：確認時一起算（沒有位置的不必算，交給 distance_missing）
+            return Issue(self.code, self.severity, None, {"reason": "never_computed"}) if row.has_location() else None
+        now = ctx.current_fingerprint(row)
+        if now is None or now == row.compute_fingerprint:
+            return None
+        return Issue(self.code, self.severity, None)
+
+
+class AiInferred:
+    code, severity = "ai_inferred", "hint"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        fields = row.inferred_fields() if row.kind == "draft" else []
+        return Issue(self.code, self.severity, fields[0], {"fields": fields}) if fields else None
+
+
+# 順序＝畫面上的顯示順序（先擋下，再自動，最後提示）
+SPECIFICATIONS: tuple[Specification, ...] = (ParseIncomplete(), AiUnknownCode(), ObjectNotZoned(), DistanceMissing(),
+                                            ComputeStale(), AiInferred())
+
+
+def checks(row: RowView, ctx: CheckContext, specs: Sequence[Specification] = SPECIFICATIONS) -> list[Issue]:
+    return [i for s in specs if (i := s.check(row, ctx)) is not None]
+
+
+def blocking(issues: Iterable[Issue]) -> list[Issue]:
+    return [i for i in issues if i.severity == "block"]
+
+
+# ── 情境 ──
+
+async def build_context(session: AsyncSession, ws: MostWorksheet, pv: ProcessVersion, *,
+                        with_locator: bool = True) -> CheckContext:
+    """唯讀：釘住的設置版本（還沒釘就看最新版，不寫入）、這一版已歸區的物件、計算指紋要用的定位器與政策。"""
+    layout_id = ws.layout_version_id
+    if layout_id is None:
+        latest = await ls.latest_version(session, pv.sku_id)
+        layout_id = latest.id if latest else None
+    zoned = set((await session.execute(
+        select(SkuObjectZone.vocab_item_id).where(SkuObjectZone.layout_version_id == layout_id)
+    )).scalars()) if layout_id else set()
+    loc = await dist.locator(session, layout_id) if with_locator else None
+    policy = (await session.get(ModelingPolicyVersion, ws.modeling_policy_version_id)
+              if ws.modeling_policy_version_id else None)
+    return CheckContext(worksheet_id=ws.id, layout_version_id=layout_id, zoned=zoned,
+                        distance_check_required=bool(ws.distance_check_required), locator=loc,
+                        policy_id=policy.id if policy else None)
+
+
+def draft_view(d: WiDraftRow, stages: dict[str, RowStage] | None = None) -> RowView:
+    from ddm_v2.services.v2.wi_draft_service import is_unfilled_incomplete
+
+    st = stages or {}
+    comp = st.get("compute")
+    return RowView(id=d.id, kind="draft", status=d.status, content=dict(d.content or {}),
+                   parse_snapshot=d.parse_snapshot, unfilled_incomplete=is_unfilled_incomplete(d),
+                   compute_fingerprint=comp.fingerprint if comp is not None else None,
+                   human_edited="human_edit" in st)
+
+
+async def stages_by_row(session: AsyncSession, worksheet_id: uuid.UUID,
+                        ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, dict[str, RowStage]]:
+    out: dict[uuid.UUID, dict[str, RowStage]] = {}
+    if not ids:
+        return out
+    for s in (await session.execute(
+            select(RowStage).where(RowStage.worksheet_id == worksheet_id, RowStage.row_id.in_(list(ids))))).scalars():
+        out.setdefault(s.row_id, {})[s.stage] = s
+    return out

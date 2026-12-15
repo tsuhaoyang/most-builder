@@ -94,6 +94,7 @@ class ErrorCode(str, Enum):
     LAYOUT_SESSION_READ_ONLY = "LAYOUT_SESSION_READ_ONLY"  # 409：唯讀（檢視歷史）的 session 不能存成新版本
 
     # --- 編輯區草稿（ADR-038 D3，W3）---
+    ROWS_BLOCKED = "ROWS_BLOCKED"  # 409：有「擋下」的檢查（未歸區、解析不完整、距離缺），不能確認（ADR-041 §3.4）
     DRAFT_INCOMPLETE = "DRAFT_INCOMPLETE"  # 409：解析出的草稿不完整且沒有人補過，不能確認或寫入
     DRAFT_STALE = "DRAFT_STALE"            # 409：草稿過期（規則版本改了／Excel 列變了），已退回待確認
 
