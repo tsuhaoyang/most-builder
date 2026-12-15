@@ -204,6 +204,19 @@ CREATE INDEX ix_row_events_ws  ON row_events (worksheet_id, occurred_at);
 
 最後確認：跑全部規則，有「擋下」就不准確認，回 409 並列出列與代碼。
 
+> **追記（2026-12-15，F2，依審查建議，Howard 授權）**：上表以程式（`row_checks.py`）為準，與原文的差異如下。原表條件保留不刪。
+>
+> | 代碼 | 嚴重度 | 現行條件 |
+> |---|---|---|
+> | `object_not_zoned` | 擋下 | 目標物／從哪裡／到哪裡在**釘住的設置版本**沒有歸區；工時表未釘版時看最新版且不寫入；距離狀態為「此動作無距離」（`not_applicable`）不擋 |
+> | `parse_incomplete` | 擋下 | 同上表 |
+> | `ai_unknown_code` | 擋下（新增） | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有 `human_edit` 紀錄。依 nlp-compiler 不變量「無人確認的採用捷徑必須排除帶此旗標的列」；一次確認是批次確認，所以加這條 |
+> | `distance_missing` | 擋下 | 沒有未歸區的物件、計算也不待重算，但距離狀態為空。實際會擋下的是「沒有位置的動作」與「算了但有格位算不出」，要人標「手動」或「此動作無距離」。比原文「A 有格位算不出」寬 |
+> | `compute_stale` | 自動重算 | 待確認草稿有位置但從沒算過，或輸入指紋不同；標「此動作無距離」的不算 |
+> | `ai_inferred` | 提示 | 同上表 |
+>
+> 已寫入的工時表列：`object_not_zoned`、`distance_missing` 只在 `distance_check_required` 時檢查；其餘只看草稿。
+
 ### 3.5 工作站與區域（✔ Howard 2026-12-12；DSX 欄位待真 DSX 確認）
 
 > **2026-12-12，SKU 設置版本制，Howard 授權**：下表「同步時由 DSX 建立／更新」、「DSX 已無」與 `sku_placement_snapshots` 加作業員位置的做法，已被下方〈修訂：SKU 設置版本制〉取代（原文保留）。
@@ -412,3 +425,21 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 - 人的位置優先用 DSX 作業員身體中心：該 SKU 最近一次同步的快照有 `operator` 時，端點 `source=dsx_operator`；沒有才用建模政策的人端偏移（`source=person_offset`，ADR-040 D3）。區域中心的 `point_source=dsx_zone`。
 - 草稿計算的輸入指紋納入 `operator`，部署後已算過的草稿會一次判 `compute_stale`（開發期無害）。
 - `wi_row_distance_suggestions.person_offset_cm` 仍存政策設定值；實際用的位置看 `endpoints`。
+
+## F2 完成狀態（2026-12-15，依審查建議，Howard 授權）
+
+**做了什麼**：六條檢查（§3.4 追記）以 Specification 類別實作於 `services/v2/row_checks.py`，讀取時算、不存；工作列的合併與一次確認在 `services/v2/work_rows_service.py`。匯出、LB、Level、核准仍只讀 `wi_rows`。
+
+**端點**（都 analyst，viewer 含 GET 得 403）
+- `GET /worksheets/{id}/work-rows`：已寫入列依 `seq`，草稿接在表尾。每列帶 `stages`、`issues`、`stale_reason`。`summary`：`total`、`written`、`unconfirmed`（未寫入草稿）、`pending`、`blocked_rows`（只數草稿）、`by_code`。
+- `POST /worksheets/{id}/work-rows/confirm`：一次確認並寫入。
+- `GET /worksheets/{id}/rows/{row_id}/events`：一列的處理紀錄，新的在前、最多 200 筆；列不屬於這份工時表回 404。
+- 新錯誤碼 `ROWS_BLOCKED`（409，中英訊息）。
+
+**一次確認的順序與交易**：先鎖工時表 → 先判斷凍結與 `revision` → 鎖草稿 → 待重算的自動重算 → 跑檢查。有擋下就回 409 `ROWS_BLOCKED`，列出 `{row_id, codes}`（最多 200 筆），整筆回滾。沒有擋下才確認，再寫入；寫入沿用 `commit_drafts`。
+
+**舊端點**：`drafts/confirm`、`drafts/commit` 不變，F5 才移除。`commit` 的錯誤對應抽成 `_commit_error` 共用，行為不變。
+
+**已知限制**
+- 列表沒有分頁：`read_worksheet` 每列 2 次查詢，列數很多時會慢。
+- 前端尚未接，畫面在 F4。
