@@ -223,7 +223,7 @@ async def delete_draft(
     return Response(status_code=204)
 
 
-@router.post("/worksheets/{worksheet_id}/drafts/confirm", response_model=WiDraftListOut)
+@router.post("/worksheets/{worksheet_id}/drafts/confirm", response_model=WiDraftListOut, deprecated=True)
 async def confirm_drafts(
     worksheet_id: uuid.UUID,
     payload: WiDraftConfirmIn,
@@ -241,7 +241,7 @@ async def confirm_drafts(
     return WiDraftListOut(worksheet_id=worksheet_id, items=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts])
 
 
-@router.post("/worksheets/{worksheet_id}/drafts/commit", response_model=WiDraftCommitOut)
+@router.post("/worksheets/{worksheet_id}/drafts/commit", response_model=WiDraftCommitOut, deprecated=True)
 async def commit_drafts(
     worksheet_id: uuid.UUID,
     payload: WiDraftCommitIn,

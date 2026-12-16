@@ -1843,7 +1843,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Confirm Drafts */
+        /**
+         * Confirm Drafts
+         * @deprecated
+         */
         post: operations["confirm_drafts_api_v2_worksheets__worksheet_id__drafts_confirm_post"];
         delete?: never;
         options?: never;
@@ -1862,6 +1865,7 @@ export interface paths {
         put?: never;
         /**
          * Commit Drafts
+         * @deprecated
          * @description 版本衝突走 `WorksheetRevisionConflict`（ConflictError，REVISION_CONFLICT），草稿維持已確認、整筆回滾。
          */
         post: operations["commit_drafts_api_v2_worksheets__worksheet_id__drafts_commit_post"];

@@ -218,11 +218,6 @@ const en: Widen<typeof zhTW> = {
       goStation: 'Go to step 1',
     },
     substep: {
-      input: 'Input',
-      parse: 'Parse',
-      zoning: 'Object zones',
-      compute: 'Compute',
-      review: 'Review',
       parseTitle: 'Parse results',
       parseHint: 'The object, component, from and to extracted for each motion. "AI inferred" means the sentence did not say it and the AI filled it in; please check.',
       noDrafts: 'No drafts yet. Add some under "Input" first.',
