@@ -571,6 +571,12 @@ test('步驟 2 解析標 AI 推定 → 步驟 3 物件複選歸區、自動算 A
   await page.getByTestId('ws-step-3').click()
   await expect(page.getByTestId('zoning-no-object')).toContainText('1 列沒有物件')
   await expect(page.getByTestId('zoning-object').nth(0).getByTestId('zoning-inferred')).toBeVisible()
+  // 篩選：AI 推定只剩推定的物件（ADR-041 §2.5）
+  await page.getByTestId('zoning-filter-inferred').click()
+  await expect(page.getByTestId('zoning-object')).toHaveCount(1)
+  await page.getByTestId('zoning-filter-unassigned').click()
+  await expect(page.getByTestId('zoning-object')).toHaveCount(2)
+  await page.getByTestId('zoning-filter-all').click()
   for (const cb of await page.getByTestId('zoning-pick').all()) await cb.check()
   await page.getByTestId('zoning-zone').selectOption('lv-1-Z-PICK-1')
   await page.getByTestId('zoning-assign').click()

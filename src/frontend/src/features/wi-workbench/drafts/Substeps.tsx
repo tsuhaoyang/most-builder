@@ -92,8 +92,15 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [zone, setZone] = useState('')
   const [msg, setMsg] = useState<Msg>(null)
-  const list = objects.data?.objects ?? []
-  const unassigned = list.filter(o => !o.zone_id).length
+  const all = objects.data?.objects ?? []
+  const unassigned = all.filter(o => !o.zone_id).length
+  const inferredCount = all.filter(o => o.inferred).length
+  // 篩選（ADR-041 §2.5）：全部、未歸區、AI 推定
+  const [filter, setFilter] = useState<'all' | 'unassigned' | 'inferred'>('all')
+  const list = all.filter(o => filter === 'all' || (filter === 'unassigned' ? !o.zone_id : o.inferred))
+  // 只對看得到的物件動作（切了篩選，看不到的勾選不算）
+  const shown = new Set(list.map(o => o.vocab_item_id))
+  const pickedShown = [...picked].filter(id => shown.has(id))
 
   async function assign(zoneId: string | null, ids: string[]) {
     setMsg(null)
@@ -123,7 +130,16 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="font-semibold">{t('workbench.substep.zoningTitle')}</h2>
           <span className="text-xs text-slate-500" data-testid="zoning-counts">
-            {t('workbench.substep.zoningCounts', { total: list.length, unassigned })}
+            {t('workbench.substep.zoningCounts', { total: all.length, unassigned })}
+          </span>
+          <span className="flex gap-1 text-xs" role="tablist" data-testid="zoning-filters">
+            {([['all', all.length], ['unassigned', unassigned], ['inferred', inferredCount]] as const).map(([f, n]) => (
+              <button key={f} type="button" role="tab" aria-selected={filter === f} data-testid={`zoning-filter-${f}`}
+                onClick={() => setFilter(f)}
+                className={`px-2 py-0.5 rounded-full border ${filter === f ? 'bg-slate-800 text-white' : 'bg-white'}`}>
+                {t(`workbench.substep.zoningFilter.${f}`)} ({n})
+              </button>
+            ))}
           </span>
         </div>
         <p className="text-xs text-slate-500">{t('workbench.substep.zoningHint')}</p>
@@ -135,18 +151,18 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
         <MsgLine msg={msg} id="zoning-msg" />
         {editable && list.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span>{t('workbench.substep.picked', { count: picked.size })}</span>
+            <span>{t('workbench.substep.picked', { count: pickedShown.length })}</span>
             <select className="border rounded px-1 py-0.5" value={zone} onChange={e => setZone(e.target.value)} data-testid="zoning-zone">
               <option value="">{t('workbench.distance.objects.noZone')}</option>
               {/* 只列這份工時表釘住的設置版本的區域（ADR-041 §3.5 修訂）；選項附 DSX 編號，同名也分得出來 */}
               {zoneList.map(z => <option key={z.id} value={z.id}>{`${z.name} · ${z.dsx_zone_code}`}</option>)}
             </select>
             <button type="button" className="px-2 py-1 bg-blue-600 text-white rounded disabled:opacity-40" data-testid="zoning-assign"
-              disabled={!picked.size || !zone || m.assign.isPending || compute.isPending} onClick={() => void assign(zone, [...picked])}>
+              disabled={!pickedShown.length || !zone || m.assign.isPending || compute.isPending} onClick={() => void assign(zone, pickedShown)}>
               {t('workbench.substep.assign')}
             </button>
             <button type="button" className="px-2 py-1 border rounded disabled:opacity-40" data-testid="zoning-unassign"
-              disabled={!picked.size || m.assign.isPending || compute.isPending} onClick={() => void assign(null, [...picked])}>
+              disabled={!pickedShown.length || m.assign.isPending || compute.isPending} onClick={() => void assign(null, pickedShown)}>
               {t('workbench.substep.unassign')}
             </button>
           </div>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTextTranslations } from './textTranslations'
 import { useRuleSetOptions, useVocab, useSaveWorksheet, type DefaultRuleSetInfo } from './api'
@@ -18,6 +18,7 @@ import { DistancePanel } from './distance/DistancePanel'
 import { CycleEditor } from './editor/CycleEditor'
 import { useCreateDrafts, workRowsKey } from './drafts/api'
 import { DraftDrawer } from './drawer/DraftDrawer'
+import { WorksheetRowDrawer } from './drawer/WorksheetRowDrawer'
 import { editorContent, resetDistanceRows } from './drafts/logic'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { useLevelStore } from '../level-system/store'
@@ -90,7 +91,17 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const [inputMode, setInputMode] = useState<InputMode>('manual')
   const setStep = useWorkspace(s => s.setWorksheetStep)
   // ADR-041 F3：編輯草稿改在右側抽屜（列表不動）；記下正在看的草稿與可切換的順序
-  const [drawer, setDrawer] = useState<{ id: string; order: string[] } | null>(null)
+  const [drawer, setDrawer] = useState<{ kind: 'draft' | 'row'; id: string; order: string[] } | null>(null)
+  // 抽屜裡有沒有未套用的修改：從表上點別列的「編輯」時先問（ADR-041 §2.2）
+  const drawerDirty = useRef(false)
+  const onDrawerDirty = useCallback((d: boolean) => { drawerDirty.current = d }, [])
+  const openDrawer = (next: { kind: 'draft' | 'row'; id: string; order: string[] }) => {
+    if (drawer && drawerDirty.current && (drawer.kind !== next.kind || drawer.id !== next.id)
+      && !window.confirm(t('workbench.drawer.discardConfirm'))) return
+    drawerDirty.current = false
+    setDrawer(next)
+  }
+  const closeDrawer = () => { drawerDirty.current = false; setDrawer(null) }
   // 換工時表時關掉抽屜（避免 PATCH 到上一份工時表的草稿）
   useEffect(() => { setDrawer(null) }, [activeWs])
   const [editorMsg, setEditorMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
@@ -286,9 +297,13 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
       {step <= 4 && <RetiredRuleSetBadge drs={wsData?.default_rule_set} />}
 
       {/* 右側抽屜不隨步驟卸載：切步驟不會悄悄丟掉沒套用的修改（關閉、切列時才問） */}
-      {activeWs && drawer && (
+      {activeWs && drawer?.kind === 'draft' && (
         <DraftDrawer worksheetId={activeWs} order={drawer.order} draftId={drawer.id} editable={editable}
-          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={() => setDrawer(null)} />
+          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer} onDirtyChange={onDrawerDirty} />
+      )}
+      {activeWs && drawer?.kind === 'row' && (
+        <WorksheetRowDrawer worksheetId={activeWs} order={drawer.order} rowId={drawer.id} editable={editable}
+          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer} onDirtyChange={onDrawerDirty} />
       )}
       {/* ═══ ADR-041 步驟 1：工作站（DSX 調整畫面、擷取設置、歷史版本）═══ */}
       {step === 1 && activeWs && <StationStep worksheetId={activeWs} editable={editable} />}
@@ -372,8 +387,9 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           worksheetId={activeWs}
           editable={editable}
           editingId={drawer?.id ?? null}
-          onEdit={(d, order) => setDrawer({ id: d.id, order })}
-          onCommitted={() => setDrawer(null)}
+          onEdit={(d, order) => openDrawer({ kind: 'draft', id: d.id, order })}
+          onEditRow={(id, order) => openDrawer({ kind: 'row', id, order })}
+          onCommitted={() => setDrawer(s => (s?.kind === 'draft' ? null : s))}
         />
       )}
 

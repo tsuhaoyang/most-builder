@@ -11,6 +11,7 @@ import { useLevelStore } from '../level-system/store'
 import { useWorksheet } from '../wi-workbench/api'
 import { useDraftObjects, useDrafts } from '../wi-workbench/drafts/api'
 import { useLayouts } from '../wi-workbench/distance/api'
+import { useWorkRows } from '../wi-workbench/drafts/workRowsApi'
 import { canEdit, useMe } from '../../shared/auth/useMe'
 import { WiWorkbench } from '../wi-workbench/WiWorkbench'
 import { LevelSystem } from '../level-system/LevelSystem'
@@ -27,12 +28,18 @@ function useProgress(ws: string) {
   const { data: me } = useMe()
   const editor = canEdit(me)
   const { data: drafts } = useDrafts(ws, editor)
+  // 步驟 4 的待處理數以後端的檢查為準（ADR-041 §3.4）：未確認的草稿＋已寫入但有擋下問題的列
+  const { data: work } = useWorkRows(ws, editor)
   const { data: objects } = useDraftObjects(ws, editor)
   // 用 SKU 的版本清單判斷步驟 1（讀工時表的設置會順便釘版；只看進度時不該釘）
   const { data: versions } = useLayouts(typeof objects?.sku_id === 'string' ? objects.sku_id : undefined)
   // 回應形狀不對（例：權限不足、測試的通用 mock）時當成沒有資料，不讓整頁壞掉
   const objList = Array.isArray(objects?.objects) ? objects!.objects : null
   const unzoned = (objList ?? []).filter((o) => !o.zone_id).length
+  const workItems = Array.isArray(work?.items) ? work!.items : null
+  const work4 = workItems
+    ? workItems.filter((r) => r.kind === 'draft' || r.issues.some((i) => i.severity === 'block')).length
+    : null
   const openDrafts = (drafts?.items ?? []).filter((d) => d.status === 'pending' || d.status === 'confirmed').length
   const checkRequired = !!wsData?.distance_check_required
   const unmarked = rows.filter((r) => !r.distanceStatus).length
@@ -50,7 +57,7 @@ function useProgress(ws: string) {
       6: wsData?.status === 'approved',
     } as Record<WorksheetStep, boolean>,
     // 步驟名後的數字＝這一步還有幾件事要人處理（ADR-041 §2.1）
-    todo: { 1: 0, 2: 0, 3: unzoned, 4: openDrafts + (checkRequired ? unmarked : 0), 5: 0, 6: 0 } as Record<WorksheetStep, number>,
+    todo: { 1: 0, 2: 0, 3: unzoned, 4: work4 ?? openDrafts + (checkRequired ? unmarked : 0), 5: 0, 6: 0 } as Record<WorksheetStep, number>,
   }
 }
 

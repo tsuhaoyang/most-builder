@@ -90,3 +90,4 @@
 2026-12-15	wi-workbench	ADR-041; ADR-038; domains.yaml; src/frontend/README.md	ADR-041 F3：草稿只在右側抽屜修改，CycleEditor 為唯一格位編輯器，「已確認」距離狀態只由計算設，手填只新增	feat/adr041-f3-drawer
 2026-12-15	wi-workbench	ADR-041; ADR-039; ADR-040; domains.yaml	ADR-041 F4a：工時表頁改六步分頁（工作站、輸入、物件歸區、草稿與工時表、工序關係、審核發布），取代 ADR-039 四步與 ADR-040 V3 子步驟列；待處理數與完成標示僅作提示，F4b 起改以 work-rows 檢查為準；統一表／一次確認留 F4b，步驟 5 面板留 F4c	feat/adr041-f4a-steps
 2026-12-16	wi-workbench	ADR-041; ADR-038; domains.yaml	F4b：步驟 4 改為統一表 WorkTable＋一次確認（work-rows/confirm），拿掉逐列／整組確認與寫入按鈕；ai_unknown_code 的「人處理過」只算距離狀態以外的 human_edit（substantive_edits）；待處理數 F4c 才改以 work-rows summary	feat/adr041-f4b-table
+2026-12-16	wi-workbench	ADR-041; domains.yaml	ADR-041 F4c 完成：已寫入工時表列也在右側抽屜編輯（套用只改畫面、儲存才落盤）、步驟 5 面板固定、步驟 3 篩選、步驟列待處理數改以 work-rows 為準；F4 全部完成，舊距離面板與舊表、drafts/confirm／commit 端點、空的子步驟 i18n 鍵留 F5	feat/adr041-f4c

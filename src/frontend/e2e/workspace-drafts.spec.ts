@@ -684,3 +684,59 @@ test('被擋下 → 處理好 → 再確認成功：篩選回到全部、表不�
   await expect(page.getByTestId('work-filter-all')).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByTestId('work-row')).toHaveCount(2)
 })
+
+
+test('已寫入的列在右側抽屜改：套用只改表上（未存檔），按儲存才送出（ADR-041 F4c）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push({ wi_row_id: 'r0', seq_no: 1, hand: 'RH', sub_activity: null, key_parts: null,
+    object_vocab_id: null, from_vocab_id: null, to_vocab_id: null, tool_vocab_id: null, frequency: 1,
+    simo_group_id: null, wi_group: '上料', distance_status: null, source_module_id: null, source_module_version: null,
+    cycle: { seq_kind: 'GM', total_tmu: 10, total_seconds: 0.36, narrative: '既有列', narrative_en: null,
+      slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] }, level: null, lb_tags: null })
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('work-row').first().getByTestId('work-edit').click()
+  const drawer = page.getByTestId('row-drawer')
+  await expect(drawer.getByTestId('row-drawer-title')).toContainText('工時表')
+  await expect(drawer.getByTestId('drawer-wi-group')).toHaveValue('上料')
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+  await drawer.getByTestId('drawer-wi-group').fill('上料與檢查')
+  await drawer.getByTestId('drawer-simo').fill('S1')
+  await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('還沒存檔')
+  await expect(page.getByTestId('ws-unsaved')).toBeVisible()
+  expect(fake.saves).toHaveLength(0)
+  await drawer.getByTestId('row-drawer-close').click()
+  await page.getByRole('button', { name: '儲存', exact: true }).click()
+  await expect.poll(() => fake.saves.length).toBe(1)
+  const sent = (fake.saves[0].rows as Array<Record<string, unknown>>)[0]
+  expect(sent).toMatchObject({ wi_group: '上料與檢查', simo_group_id: 'S1', distance_status: 'not_applicable' })
+})
+
+test('抽屜有未套用的修改時，從表上點另一列「編輯」先問；取消就留在原列', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const mk = (id: string, n: number, g: string) => ({ wi_row_id: id, seq_no: n, hand: 'RH', sub_activity: null, key_parts: null,
+    object_vocab_id: null, from_vocab_id: null, to_vocab_id: null, tool_vocab_id: null, frequency: 1,
+    simo_group_id: null, wi_group: g, distance_status: null, source_module_id: null, source_module_version: null,
+    cycle: { seq_kind: 'GM', total_tmu: 10, total_seconds: 0.36, narrative: `列${n}`, narrative_en: null,
+      slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] }, level: null, lb_tags: null })
+  fake.rows.push(mk('r0', 1, '甲'), mk('r1', 2, '乙'))
+  fake.add({ cycle: GM, narrative: '草稿' })
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.setViewportSize({ width: 2200, height: 900 })
+  await page.getByTestId('work-row').nth(0).getByTestId('work-edit').click()
+  const drawer = page.getByTestId('row-drawer')
+  await drawer.getByTestId('drawer-wi-group').fill('改了')
+  page.once('dialog', d => d.dismiss())
+  await page.getByTestId('work-row').nth(1).getByTestId('work-edit').click()
+  await expect(drawer.getByTestId('drawer-wi-group')).toHaveValue('改了')
+  page.once('dialog', d => d.dismiss())
+  await page.getByTestId('draft-row').first().getByTestId('draft-edit').click()
+  await expect(drawer.getByTestId('row-drawer-title')).toContainText('工時表')
+  page.once('dialog', d => d.accept())
+  await page.getByTestId('draft-row').first().getByTestId('draft-edit').click()
+  await expect(drawer.getByTestId('row-drawer-title')).toContainText('草稿')
+})

@@ -3,7 +3,7 @@
 // - 篩選：全部、待處理、未確認、AI 推定、人改過、計算過期。
 // - 勾選草稿後批量：刪除、標「此動作無距離」。
 // - 「確認全部未確認的列」：確認＋寫入一次做完；有擋下的列時不執行，改成篩出那些列（後端 409 ROWS_BLOCKED）。
-// - 草稿的「編輯」打開右側抽屜（F3）。已寫入的列在下方工時表編輯（F4c 接抽屜）。
+// - 「編輯」打開右側抽屜：草稿（F3，套用＝PATCH）；已寫入的列（F4c，套用＝改表上的列，按「儲存」才落盤）。
 import { useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -59,11 +59,12 @@ function matches(f: Filter, r: WorkRow, blocked: Set<string>): boolean {
   }
 }
 
-export function WorkTable({ worksheetId, editable, editingId, onEdit, onCommitted }: {
+export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow, onCommitted }: {
   worksheetId: string
   editable: boolean
   editingId: string | null
   onEdit: (d: WiDraft, order: string[]) => void
+  onEditRow: (rowId: string, order: string[]) => void
   onCommitted: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -98,6 +99,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onCommitte
   const summary = wr.data?.summary
   const visible = items.filter(r => matches(filter, r, blocked))
   const draftOrder = visible.filter(r => r.kind === 'draft').map(r => r.id)
+  const rowOrder = visible.filter(r => r.kind === 'row' && wiById.has(r.id)).map(r => r.id)
   const unzoned = new Set(items.flatMap(r => r.issues.filter(i => i.code === 'object_not_zoned')
     .flatMap(i => (((i.detail ?? {}) as { vocab_ids?: string[] }).vocab_ids ?? [])))).size
   const count = (f: Filter) => items.filter(r => matches(f, r, blocked)).length
@@ -272,6 +274,10 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onCommitte
                 {d && (
                   <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={busy}
                     data-testid="draft-edit" onClick={() => onEdit(d, draftOrder)}>{t('workbench.drafts.edit')}</button>
+                )}
+                {wi && (
+                  <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={busy}
+                    data-testid="work-edit" onClick={() => onEditRow(wi.id, rowOrder)}>{t('workbench.drafts.edit')}</button>
                 )}
               </div>
               {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty || inferred.length > 0) && (
