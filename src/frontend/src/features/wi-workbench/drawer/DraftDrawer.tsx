@@ -44,9 +44,11 @@ export interface DraftDrawerProps {
   editable: boolean
   onNavigate: (id: string) => void
   onClose: () => void
+  /** 有沒有未套用的修改（從表上點別列「編輯」時，呼叫端據此先問） */
+  onDirtyChange?: (dirty: boolean) => void
 }
 
-export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate, onClose }: DraftDrawerProps) {
+export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate, onClose, onDirtyChange }: DraftDrawerProps) {
   const { t, i18n } = useTranslation()
   const active = useActiveRuleSet()
   const { data: opts } = useRuleSetOptions(active.data?.code)
@@ -88,6 +90,7 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   const next = useMemo(() => (opts && base ? contentFor(cur, wiGroup, distance, base, roundTrip, opts.code) : null),
     [opts, base, cur, wiGroup, roundTrip, distance])
   const dirty = !!next && baseline !== null && JSON.stringify(next) !== baseline
+  useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
 
   // 只在畫面上還在、未寫入的列之間切換（點開後才被刪掉或寫入的跳過）
   const existing = new Set((data?.items ?? []).filter(d => d.status !== 'committed').map(d => d.id))

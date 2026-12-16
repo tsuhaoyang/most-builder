@@ -267,7 +267,9 @@ export function JobsShell({ activeWs }: { activeWs: string }) {
             </div>
           )}
         </div>
-        <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-2">
+        {/* 屬性面板固定在右側（ADR-041 §2.7）：捲動左邊的列表時不動，選第 400 列也直接看到它的屬性 */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-2 lg:sticky lg:top-16 lg:self-start lg:max-h-[calc(100vh-5rem)] lg:overflow-y-auto"
+          data-testid="level-side-panel">
           <JobDrawer jobId={selectedJobId} report={report} editable={editable} />
         </div>
       </div>
