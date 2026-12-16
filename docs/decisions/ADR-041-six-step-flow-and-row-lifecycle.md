@@ -328,7 +328,7 @@ Specification        ObjectNotZoned、ParseIncomplete、DistanceMissing、Comput
 | F2 | 檢查：Specification、統一列表端點（草稿＋工時表列＋處理紀錄＋檢查）、確認時擋下 |
 | F3 | 右側抽屜元件（步驟 2 手填、步驟 4、步驟 5 共用） |
 | F4 | 六步分頁：工作站、輸入、物件歸區（自動重算）、草稿與工時表（篩選、批量）、工序關係（固定面板）、審核發布 |
-| F5 | 拿掉舊的步驟 2 與 ADR-040 子步驟畫面；整體驗收 |
+| F5 | 拿掉舊的步驟 2 與 ADR-040 子步驟畫面；整體驗收（2026-12-16 實際：只拿掉未使用的前端 hook 與空 i18n 鍵，舊表、距離面板、舊 confirm／commit 端點保留，待 Howard 決定；見〈F5 完成狀態〉，依審查建議，Howard 授權） |
 | F1c | SKU 設置版本制（§3.5〈修訂：SKU 設置版本制〉）：migration `v2_0060`、版本／擷取／釘版服務與端點、假 DSX sessions、步驟 1 內嵌 DSX 與擷取、步驟 3 歸區改按釘住版本 |
 
 每項各自 checkpoint、CI、合併；migration 驗 upgrade → downgrade → upgrade。
@@ -532,3 +532,30 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 - 舊 `drafts/confirm`、`drafts/commit` 端點。
 - 空的 ADR-040 子步驟 i18n 鍵。
 - 整體驗收。
+
+（F5 實際結果見下段：i18n 鍵已刪、驗收已跑；舊表、距離面板、兩個舊端點決定保留。）
+
+## F5 完成狀態（2026-12-16，依審查建議，Howard 授權）
+
+**做了什麼**
+- 前端拿掉不再使用的 `useConfirmDrafts`、`useCommitDrafts`；刪掉空的 ADR-040 子步驟 i18n 鍵（`workbench.substep.input`／`parse`／`zoning`／`compute`／`review`）。子步驟列（SubstepBar）在 F4a 已移除。
+- 新增 `scripts/acceptance_adr041.py`（人工驗收腳本，只准對拋棄式資料庫）。
+
+**保留了什麼（取代 F4b、F4c 段「F5 拿掉」的預告）**
+- **步驟 4 下方的舊表與距離面板保留。** 舊表仍組織著統一表沒有的功能：拖曳排序、列上直接改頻率／作業名稱、刪除已寫入列、手動 WI 分組大綱、儲存按鈕。距離面板服務舊工時表（`distance_check_required` 為 false）的距離建議套用。拿掉它們是功能取捨，需 Howard 決定；統一表內可排序、可刪除已寫入列之前不移除。
+- **後端 `drafts/confirm`、`drafts/commit` 保留，標 `deprecated=True`**（前端不再呼叫；`test_wi_drafts*.py` 等測試仍用）。這兩個端點不跑 `row_checks`：不會回 `ROWS_BLOCKED`，也不擋未經人改的 `ai_unknown_code`（`group_key` 整組確認是批次確認）。距離完整性仍由核准檢查把關。這點與 PUT 整份存檔相同（同樣不跑 `row_checks`）。
+
+**驗收結果**（2026-12-16；真 ai_service qwen2.5:7b（poc006）＋假 DSX＋拋棄式資料庫；座標是假的，只驗流程）：**13/13 通過**。
+- 步驟 1：開 DSX session，擷取設置第 1 版（6 個區域）。
+- 步驟 2：單句「右手從料盒拿取螺絲，放到治具上，鎖緊兩圈」經 ai_service 解析成 2 列（AI 實際參與）。
+- 步驟 3：列出 3 個物件（料盒、治具、螺絲）；歸區前 2 列「未歸區」，歸區後自動算 A、B。
+- 步驟 4：統一列表有檢查與處理紀錄；第 2 列沒有位置物件，被 `distance_missing`（距離缺）擋下，標「此動作無距離」後一次確認寫入；工時表 2 列 TMU 為 42 與 47（引擎算出）；處理紀錄含 input、parse、link、compute、human_edit、confirm。
+- 步驟 6：核准被 Level 驗證 `R3_ORPHAN` 擋下。API 路徑沒有前端步驟 5 第一次打開時的自動整理，屬預期；要驗核准通過須走畫面。
+
+**已知未驗**：畫面層真機端到端（e2e 都是 mock 或假資料，尚無走真 AI＋真 DSX 的瀏覽器驗收）、核准通過、真 DSX（此次是假 DSX）。
+
+**待 Howard 決定**
+- (a) 是否拿掉舊表與距離面板：須先把排序、刪除已寫入列、手動 WI 分組大綱搬進統一表，或確定不要。
+- (b) 舊 `drafts/confirm`、`drafts/commit` 要移除，還是補上 `row_checks` 擋下。
+- (c) 要不要加「已核對」按鈕（F4b 追記：目前人核對後格位正確，仍須改一個欄位才解除 `ai_unknown_code`）。
+- (d) 真 DSX 與畫面層（真 AI＋真 DSX 的瀏覽器）驗收。
