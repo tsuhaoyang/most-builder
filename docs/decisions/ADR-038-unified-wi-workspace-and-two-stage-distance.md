@@ -71,6 +71,7 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
   - > **2026-11-23，W1，Howard 核可**：W1 實作的草稿狀態為 `pending`｜`confirmed`｜`committed`。`committed`＝已寫入工時表的草稿，保留為紀錄，不能修改或刪除（記 `committed_wi_row_id`）。`missing_distance` **不是草稿狀態**，屬 W2 的距離狀態，不存在 `wi_draft_rows.status`。
   - > **2026-11-23，W1，Howard 核可**：`rule_based` 草稿寫入後，`wi_rows.provenance` 為 `manual`（與人工列同等看待）；出處以 `wi_draft_rows.source` 為準。`ai_service` 寫入後標 `ai_external`，`imported` 標 `imported`。
 - **審核單位是 motion**（工時表的一列），畫面上依 WI 語句分組（沿用 `wi_rows.wi_group`），並提供「整組確認」（Howard 2026-11-23 同意）。
+  > **追記（2026-12-16，F4b，依審查建議，Howard 授權）**：現行畫面不再有逐列確認、整組確認與「寫入工時表」按鈕；步驟 4 的統一表以「確認全部未確認的列」一次確認並寫入（`work-rows/confirm`，ADR-041 F4b 完成狀態）。本條原文保留作歷史。
   一句 WI 通常拆成多個 motion，所以 Excel 的一列進到工時表會變成好幾列。
 - 情境 2 就是只有一組的情境 3：**單句與整份走同一套審核畫面**（ADR-037 D4「單一管線」）。
 - 手動建的列也進同一個編輯區（來源 `manual`），不需要另外的審核步驟，但一樣經「寫入工時表」才落盤。
