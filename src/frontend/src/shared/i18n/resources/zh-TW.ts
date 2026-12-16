@@ -186,11 +186,6 @@ const zhTW = {
       goStation: '前往步驟 1',
     },
     substep: {
-      input: '輸入',
-      parse: '解析',
-      zoning: '物件歸區',
-      compute: '計算',
-      review: '審核',
       parseTitle: '解析結果',
       parseHint: '每個動作抽出的目標物、元件、從哪裡、到哪裡。標「AI 推定」的是句子沒寫、AI 推出來的，請確認。',
       noDrafts: '編輯區還沒有草稿，先在「輸入」新增。',
