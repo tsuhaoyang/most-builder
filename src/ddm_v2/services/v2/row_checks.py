@@ -7,7 +7,7 @@
 |---|---|---|
 | `object_not_zoned` | block | 列上的目標物／從哪裡／到哪裡在釘住的設置版本沒有歸區，且距離狀態不是「此動作無距離」 |
 | `parse_incomplete` | block | 草稿解析不完整，且格位沒被人補過（同 DRAFT_INCOMPLETE） |
-| `ai_unknown_code` | block | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有人改過（nlp-compiler：無人確認的採用要排除這類列） |
+| `ai_unknown_code` | block | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有人改過距離狀態以外的內容（nlp-compiler：無人確認的採用要排除這類列） |
 | `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」） |
 | `compute_stale` | auto | 待確認草稿有位置但沒算過，或上次計算的輸入指紋 ≠ 現在（確認時系統自動重算） |
 | `ai_inferred` | hint | 位置是 AI 推定（不擋） |
@@ -24,7 +24,9 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any, Literal, Protocol
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select, text
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.models.v2.policy import ModelingPolicyVersion
@@ -71,7 +73,9 @@ class RowView:
     parse_snapshot: dict[str, Any] | None = None
     unfilled_incomplete: bool = False
     compute_fingerprint: str | None = None  # row_stages.compute 的指紋（上次計算時）
-    human_edited: bool = False  # row_stages 有 human_edit（人在抽屜改過內容）
+    # 人改過距離狀態以外的內容（row_events 的 human_edit 有別的欄位；`substantive_edits`）。只改距離狀態
+    # （例：批量標「此動作無距離」）不算「人處理過」，否則 ai_unknown_code 可以不看格位就放行
+    human_edited: bool = False
 
     def vocab(self, f: str) -> uuid.UUID | None:
         return _uuid(self.content.get(f))
@@ -223,7 +227,9 @@ async def build_context(session: AsyncSession, ws: MostWorksheet, pv: ProcessVer
                         policy_id=policy.id if policy else None)
 
 
-def draft_view(d: WiDraftRow, stages: dict[str, RowStage] | None = None) -> RowView:
+def draft_view(d: WiDraftRow, stages: dict[str, RowStage] | None = None,
+               edited: set[uuid.UUID] | None = None) -> RowView:
+    """`edited`：`substantive_edits` 的結果；沒給時保守當成沒改過（ai_unknown_code 照樣擋）。"""
     from ddm_v2.services.v2.wi_draft_service import is_unfilled_incomplete
 
     st = stages or {}
@@ -231,7 +237,23 @@ def draft_view(d: WiDraftRow, stages: dict[str, RowStage] | None = None) -> RowV
     return RowView(id=d.id, kind="draft", status=d.status, content=dict(d.content or {}),
                    parse_snapshot=d.parse_snapshot, unfilled_incomplete=is_unfilled_incomplete(d),
                    compute_fingerprint=comp.fingerprint if comp is not None else None,
-                   human_edited="human_edit" in st)
+                   human_edited=d.id in (edited or set()))
+
+
+# human_edit 事件改過距離狀態以外的欄位（changes 的鍵）
+_SUBSTANTIVE_SQL = text(
+    "SELECT DISTINCT e.row_id FROM row_events e WHERE e.worksheet_id = :ws AND e.stage = 'human_edit' "
+    "AND e.row_id = ANY(:ids) AND jsonb_typeof(e.changes) = 'object' "
+    "AND EXISTS (SELECT 1 FROM jsonb_object_keys(e.changes) k WHERE k <> 'distance_status')"
+).bindparams(bindparam("ws", type_=PG_UUID(as_uuid=True)), bindparam("ids", type_=ARRAY(PG_UUID(as_uuid=True))))
+
+
+async def substantive_edits(session: AsyncSession, worksheet_id: uuid.UUID,
+                            ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
+    """人改過距離狀態以外內容的列（看完整歷史，不只最後一次修改）。"""
+    if not ids:
+        return set()
+    return set((await session.execute(_SUBSTANTIVE_SQL, {"ws": worksheet_id, "ids": list(ids)})).scalars())
 
 
 async def stages_by_row(session: AsyncSession, worksheet_id: uuid.UUID,

@@ -189,3 +189,23 @@ async def test_frozen_version_is_reported_before_checks(client, db_session):
     r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm",
                           json={"base_revision": int(ws.revision_no or 1)})
     assert r.status_code == 409 and r.json()["error"]["detail"]["code"] == "CONFLICT", r.text
+
+
+async def test_marking_only_the_distance_does_not_count_as_handling_an_unknown_code(client, db_session):
+    """只改距離狀態（例：批量標此動作無距離）不算「人處理過」：ai_unknown_code 仍擋。"""
+    w = await World().build(db_session)
+    (d,) = await _add(client, w.ws_id, [w.gm()])
+    row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]))
+    row.parse_snapshot = {"complete": True, "issues": ["ai_unknown_code"]}
+    await db_session.commit()
+    p = await client.patch(f"/api/v2/worksheet-drafts/{d['id']}",
+                           json={"content": {**w.gm(), "distance_status": "not_applicable"}})
+    assert p.status_code == 200, p.text
+    assert _codes((await _rows(client, w.ws_id))["items"][0]) == ["ai_unknown_code"]
+    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm",
+                          json={"base_revision": await _rev(client, w.ws_id)})
+    assert r.status_code == 409 and r.json()["error"]["detail"]["rows"][0]["codes"] == ["ai_unknown_code"]
+    p = await client.patch(f"/api/v2/worksheet-drafts/{d['id']}",
+                           json={"content": {**w.gm(), "distance_status": "not_applicable", "wi_group": "核對過"}})
+    assert p.status_code == 200, p.text
+    assert _codes((await _rows(client, w.ws_id))["items"][0]) == []

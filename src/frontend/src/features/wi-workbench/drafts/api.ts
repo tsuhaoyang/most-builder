@@ -11,6 +11,8 @@ export type FromSentenceOut = components['schemas']['WiDraftFromSentenceOut']
 export type WiAiStatus = components['schemas']['WiAiStatusOut']
 
 export const draftsKey = (wsId: string) => ['worksheet-drafts', wsId] as const
+/** 步驟 4 統一列表（`drafts/workRowsApi.ts`） */
+export const workRowsKey = (wsId: string) => ['work-rows', wsId] as const
 
 export const useDrafts = (wsId: string, enabled = true) =>
   useQuery({
@@ -25,7 +27,12 @@ function useDraftMutation<TIn, TOut>(wsId: string, fn: (input: TIn) => Promise<T
   const qc = useQueryClient()
   return useMutation({
     mutationFn: fn,
-    onSettled: () => qc.invalidateQueries({ queryKey: draftsKey(wsId) }),
+    // 編輯區變了：統一列表（步驟 4）與物件清單（步驟 3）也跟著重讀
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: draftsKey(wsId) })
+      qc.invalidateQueries({ queryKey: workRowsKey(wsId) })
+      qc.invalidateQueries({ queryKey: draftObjectsKey(wsId) })
+    },
   })
 }
 

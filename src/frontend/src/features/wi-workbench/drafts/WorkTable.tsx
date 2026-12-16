@@ -1,0 +1,312 @@
+// 步驟 4「草稿與工時表」（ADR-041 §2.6，F4b）：未確認的草稿與已寫入的工時表列放在同一張表。
+// - 每列：狀態、處理紀錄五格（解析、連詞彙、計算、人工修改、確認）、動作、TMU、問題（後端讀取時算的檢查）。
+// - 篩選：全部、待處理、未確認、AI 推定、人改過、計算過期。
+// - 勾選草稿後批量：刪除、標「此動作無距離」。
+// - 「確認全部未確認的列」：確認＋寫入一次做完；有擋下的列時不執行，改成篩出那些列（後端 409 ROWS_BLOCKED）。
+// - 草稿的「編輯」打開右側抽屜（F3）。已寫入的列在下方工時表編輯（F4c 接抽屜）。
+import { useQueryClient } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { ApiError } from '../../../shared/api/client'
+import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
+import { useWorkspace } from '../../../shared/workspace'
+import { useEnsureVocab } from '../api'
+import { dynKey } from '../distance/DistancePanel'
+import { useWiStore } from '../store'
+import { useRowNarr } from '../useRowNarr'
+import { useDeleteDraft, useDrafts, usePatchDraft, type WiDraft } from './api'
+import {
+  contentOf, draftAsRow, inferredFields, parseIssues, parsedIncomplete, quantityNote, wiGroupTruncated,
+} from './logic'
+import { useConfirmAll, useWorkRows, workRowsKey, type WorkRow } from './workRowsApi'
+
+type Filter = 'all' | 'todo' | 'unconfirmed' | 'inferred' | 'edited' | 'stale' | 'blocked'
+const FILTERS: Filter[] = ['all', 'todo', 'unconfirmed', 'inferred', 'edited', 'stale']
+const DOT_STAGES = ['parse', 'link', 'compute', 'human_edit', 'confirm'] as const
+const SEVERITY_CLS: Record<string, string> = {
+  block: 'bg-red-50 text-red-700 border-red-200',
+  auto: 'bg-sky-50 text-sky-700 border-sky-200',
+  hint: 'bg-violet-50 text-violet-700 border-violet-200',
+}
+const DOT_CLS: Record<string, string> = {
+  done: 'bg-emerald-500', failed: 'bg-red-500', degraded: 'bg-amber-400', stale: 'bg-yellow-300', skipped: 'bg-slate-300',
+}
+
+/** 409 指到的列：ROWS_BLOCKED 的 rows[].row_id、DRAFT_STALE 的 drafts[].draft_id；`total` 是後端回報的總數（列表最多 200 筆）。 */
+function flaggedRows(e: unknown): { ids: string[]; total: number; code: string | null } {
+  if (!(e instanceof ApiError)) return { ids: [], total: 0, code: null }
+  const det = ((e.detail as { detail?: Record<string, unknown> } | null)?.detail ?? {}) as {
+    rows?: unknown; drafts?: unknown; blocked_count?: unknown; stale_count?: unknown
+  }
+  const pick = (xs: unknown, key: string) => (Array.isArray(xs) ? xs : [])
+    .map(x => (x as Record<string, unknown>)[key]).filter((x): x is string => typeof x === 'string')
+  const ids = e.code === 'ROWS_BLOCKED' ? pick(det.rows, 'row_id') : e.code === 'DRAFT_STALE' ? pick(det.drafts, 'draft_id') : []
+  const total = typeof det.blocked_count === 'number' ? det.blocked_count
+    : typeof det.stale_count === 'number' ? det.stale_count : ids.length
+  return { ids, total, code: e.code ?? null }
+}
+
+function matches(f: Filter, r: WorkRow, blocked: Set<string>): boolean {
+  const codes = r.issues.map(i => i.code)
+  switch (f) {
+    case 'todo': return r.issues.some(i => i.severity !== 'hint') || !!r.stale_reason
+    case 'unconfirmed': return r.kind === 'draft'
+    case 'inferred': return codes.includes('ai_inferred')
+    case 'edited': return 'human_edit' in r.stages
+    case 'stale': return codes.includes('compute_stale')
+    case 'blocked': return blocked.has(r.id)
+    default: return true
+  }
+}
+
+export function WorkTable({ worksheetId, editable, editingId, onEdit, onCommitted }: {
+  worksheetId: string
+  editable: boolean
+  editingId: string | null
+  onEdit: (d: WiDraft, order: string[]) => void
+  onCommitted: () => void
+}) {
+  const { t, i18n } = useTranslation()
+  const qc = useQueryClient()
+  const rowNarr = useRowNarr()
+  const setStep = useWorkspace(s => s.setWorksheetStep)
+  const wr = useWorkRows(worksheetId, editable)
+  const drafts = useDrafts(worksheetId, editable)
+  const wiRows = useWiStore(s => s.rows)
+  const del = useDeleteDraft(worksheetId)
+  const patch = usePatchDraft(worksheetId)
+  const confirmAll = useConfirmAll(worksheetId)
+  const [filter, setFilter] = useState<Filter>('all')
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [blocked, setBlocked] = useState<Set<string>>(new Set())
+  const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' | 'warn' } | null>(null)
+
+  const draftById = useMemo(() => new Map((drafts.data?.items ?? []).map(d => [d.id, d])), [drafts.data])
+  const wiById = useMemo(() => new Map(wiRows.map(r => [r.id, r])), [wiRows])
+  // 草稿用到、詞彙清單沒有的候選物件：重讀一次詞彙，預覽句才有名字（BL-ENG-27）
+  const vocabIds = useMemo(() => (drafts.data?.items ?? []).flatMap(d => {
+    const c = d.content as Record<string, unknown>
+    return ['object_vocab_id', 'from_vocab_id', 'to_vocab_id', 'component_vocab_id', 'tool_vocab_id'].map(k => c?.[k] as string | null)
+  }), [drafts.data])
+  useEnsureVocab(vocabIds)
+
+  if (!editable) return null
+  if (wr.isLoading || drafts.isLoading) return <div className="text-sm text-slate-500">{t('workbench.drafts.loading')}</div>
+  if (wr.error) return <div className="text-sm text-red-600">{resolveErrorMessage(wr.error, i18n)}</div>
+
+  const items = Array.isArray(wr.data?.items) ? wr.data!.items : []
+  const summary = wr.data?.summary
+  const visible = items.filter(r => matches(filter, r, blocked))
+  const draftOrder = visible.filter(r => r.kind === 'draft').map(r => r.id)
+  const unzoned = new Set(items.flatMap(r => r.issues.filter(i => i.code === 'object_not_zoned')
+    .flatMap(i => (((i.detail ?? {}) as { vocab_ids?: string[] }).vocab_ids ?? [])))).size
+  const count = (f: Filter) => items.filter(r => matches(f, r, blocked)).length
+  const busy = del.isPending || patch.isPending || confirmAll.isPending
+  // 批量只作用在畫面上看得到的列（切了篩選，看不到的勾選不算）
+  const visibleIds = new Set(visible.map(r => r.id))
+  const pickedDrafts = [...picked].filter(id => draftById.has(id) && visibleIds.has(id))
+
+  const toggle = (id: string) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
+
+  async function batchDelete() {
+    if (!pickedDrafts.length || !window.confirm(t('workbench.workRows.deleteConfirm', { count: pickedDrafts.length }))) return
+    setMsg(null)
+    let done = 0
+    try {
+      for (const id of pickedDrafts) { await del.mutateAsync(id); done += 1 }
+      setPicked(new Set())
+      setMsg({ text: t('workbench.workRows.deleted', { count: done }), kind: 'ok' })
+    } catch (e) {
+      setPicked(new Set(pickedDrafts.slice(done)))
+      setMsg({ text: t('workbench.workRows.batchPartial', { done, total: pickedDrafts.length, message: resolveErrorMessage(e, i18n) }), kind: 'err' })
+    }
+  }
+
+  async function batchNoDistance() {
+    if (!pickedDrafts.length) return
+    setMsg(null)
+    let done = 0
+    try {
+      for (const id of pickedDrafts) {
+        const d = draftById.get(id)!
+        await patch.mutateAsync({ id, content: { ...contentOf(d), distance_status: 'not_applicable' } })
+        done += 1
+      }
+      setPicked(new Set())
+      setMsg({ text: t('workbench.workRows.markedNoDistance', { count: done }), kind: 'ok' })
+    } catch (e) {
+      setPicked(new Set(pickedDrafts.slice(done)))
+      setMsg({ text: t('workbench.workRows.batchPartial', { done, total: pickedDrafts.length, message: resolveErrorMessage(e, i18n) }), kind: 'err' })
+    }
+  }
+
+  async function doConfirmAll() {
+    const { revisionNo, hasUnsaved } = useWiStore.getState()
+    // 寫入後會重新讀回工時表；表上還沒存檔的修改會被蓋掉，所以先擋
+    if (hasUnsaved()) { setMsg({ text: t('workbench.drafts.saveFirst'), kind: 'warn' }); return }
+    const rev = revisionNo ?? wr.data?.revision_no
+    if (rev == null) { setMsg({ text: t('workbench.drafts.noRevision'), kind: 'err' }); return }
+    setMsg(null)
+    setBlocked(new Set())
+    if (filter === 'blocked') setFilter('all')  // 上次被擋的篩選不留著（不然成功後表看起來是空的）
+    try {
+      const out = await confirmAll.mutateAsync(rev)
+      useWiStore.getState().setRevisionMeta({ revisionNo: out.revision_no })
+      qc.invalidateQueries({ queryKey: ['worksheet', worksheetId] })
+      qc.invalidateQueries({ queryKey: ['versions'] })
+      setPicked(new Set())
+      setMsg({ text: t('workbench.drafts.committed', { count: out.committed.length, rev: out.revision_no }), kind: 'ok' })
+      onCommitted()
+    } catch (e) {
+      const f = flaggedRows(e)
+      if (f.ids.length) {
+        // 有擋下（或過期退回待確認）的列：不執行，改成篩出那些列（ADR-041 §2.6、ADR-038 D3）
+        setBlocked(new Set(f.ids))
+        setFilter('blocked')
+        setMsg({ text: f.code === 'DRAFT_STALE' ? resolveErrorMessage(e, i18n) : t('workbench.workRows.blocked', { count: f.total }), kind: 'warn' })
+        return
+      }
+      if (e instanceof ApiError && e.code === 'WORKSHEET_REVISION_CONFLICT') {
+        qc.invalidateQueries({ queryKey: ['worksheet', worksheetId] })
+        qc.invalidateQueries({ queryKey: workRowsKey(worksheetId) })
+        setMsg({ text: t('workbench.workRows.conflict'), kind: 'err' })
+        return
+      }
+      setMsg({ text: resolveErrorMessage(e, i18n), kind: 'err' })
+    }
+  }
+
+  const fmt = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
+  const dotTitle = (stage: string, s?: { outcome: string; actor: string; occurred_at: string }) => {
+    const stageName = t(dynKey(i18n, 'workbench.drawer.stage', stage))
+    if (!s) return t('workbench.workRows.dotNone', { stage: stageName })
+    const d = new Date(s.occurred_at)
+    return t('workbench.workRows.dotTitle', { stage: stageName, outcome: t(dynKey(i18n, 'workbench.drawer.outcome', s.outcome)),
+      when: Number.isNaN(d.getTime()) ? s.occurred_at : fmt.format(d), actor: s.actor })
+  }
+
+  return (
+    <section className="border rounded-lg p-3 space-y-2 bg-slate-50" data-testid="draft-area">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="font-semibold">{t('workbench.workRows.title')}</h3>
+        <span className="text-xs text-slate-500" data-testid="draft-counts">
+          {t('workbench.workRows.counts', { written: summary?.written ?? 0, unconfirmed: summary?.unconfirmed ?? 0,
+            blocked: summary?.blocked_rows ?? 0 })}
+        </span>
+        <button type="button" data-testid="draft-confirm-all" disabled={busy || !(summary?.unconfirmed)}
+          onClick={() => void doConfirmAll()}
+          className="ml-auto px-3 py-1.5 bg-emerald-600 text-white rounded-lg disabled:opacity-40 text-sm">
+          {confirmAll.isPending ? t('workbench.drafts.committing') : t('workbench.workRows.confirmAll', { count: summary?.unconfirmed ?? 0 })}
+        </button>
+      </div>
+      <p className="text-xs text-slate-500">{t('workbench.workRows.hint')}</p>
+      {unzoned > 0 && (
+        <p className="text-xs text-amber-700" data-testid="work-unzoned">
+          {t('workbench.workRows.unzoned', { count: unzoned })}{' '}
+          <button type="button" className="underline" onClick={() => setStep(3)}>{t('workbench.workRows.goZoning')}</button>
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-1 text-xs" role="tablist" data-testid="work-filters">
+        {[...FILTERS, ...(blocked.size ? ['blocked' as const] : [])].map(f => (
+          <button key={f} type="button" role="tab" aria-selected={filter === f} data-testid={`work-filter-${f}`}
+            onClick={() => setFilter(f)}
+            className={`px-2 py-0.5 rounded-full border ${filter === f ? 'bg-slate-800 text-white' : 'bg-white'}`}>
+            {t(`workbench.workRows.filter.${f}`)} ({count(f)})
+          </button>
+        ))}
+        {editable && (
+          <span className="ml-auto flex items-center gap-1">
+            <span className="text-slate-500">{t('workbench.substep.picked', { count: pickedDrafts.length })}</span>
+            <button type="button" className="px-2 py-0.5 border rounded disabled:opacity-40" data-testid="work-batch-no-distance"
+              disabled={!pickedDrafts.length || busy} onClick={() => void batchNoDistance()}>{t('workbench.workRows.batchNoDistance')}</button>
+            <button type="button" className="px-2 py-0.5 border rounded text-red-600 disabled:opacity-40" data-testid="work-batch-delete"
+              disabled={!pickedDrafts.length || busy} onClick={() => void batchDelete()}>{t('workbench.workRows.batchDelete')}</button>
+          </span>
+        )}
+      </div>
+      {msg && (
+        <div role="status" data-testid="draft-msg"
+          className={`text-sm rounded px-2 py-1 ${msg.kind === 'ok' ? 'bg-emerald-50 text-emerald-800' : msg.kind === 'warn' ? 'bg-amber-50 text-amber-800' : 'bg-red-50 text-red-700'}`}>
+          {msg.text}
+        </div>
+      )}
+      {items.length === 0 && <div className="text-sm text-slate-400">{t('workbench.drafts.empty')}</div>}
+      <ul className="divide-y bg-white border rounded">
+        {visible.map(r => {
+          const d = r.kind === 'draft' ? draftById.get(r.id) : undefined
+          const wi = r.kind === 'row' ? wiById.get(r.id) : undefined
+          const narr = d ? rowNarr(draftAsRow(d)) : wi ? rowNarr(wi) : (r.narrative ?? '')
+          const tmu = wi ? wi.tmu : r.total_tmu
+          const issues = d ? parseIssues(d) : []
+          const otherIssues = issues.filter(i => i !== 'ai_unknown_code')
+          const qty = d ? quantityNote(d) : null
+          const inferred = d ? inferredFields(d) : []
+          return (
+            <li key={r.id} data-testid={r.kind === 'draft' ? 'draft-row' : 'work-row'} data-kind={r.kind}
+              data-status={r.kind === 'draft' ? r.status : 'written'} data-source={d?.source}
+              data-flagged={blocked.has(r.id) ? 'true' : undefined}
+              className={`px-2 py-1.5 text-sm ${editingId === r.id ? 'bg-blue-50' : ''} ${blocked.has(r.id) ? 'ring-2 ring-red-400' : ''}`}>
+              <div className="flex flex-wrap items-center gap-2">
+                {r.kind === 'draft' && editable
+                  ? <input type="checkbox" checked={picked.has(r.id)} onChange={() => toggle(r.id)} data-testid="work-pick"
+                    aria-label={t('workbench.workRows.pick', { n: r.position })} />
+                  : <span className="w-[13px]" />}
+                <span className="w-8 text-right text-xs text-slate-400">{r.position}</span>
+                <span className={`text-[11px] px-1.5 rounded ${r.kind === 'row' ? 'bg-slate-200 text-slate-600' : r.status === 'confirmed' ? 'bg-emerald-100 text-emerald-800' : 'bg-white border text-slate-600'}`}>
+                  {t(`workbench.workRows.status.${r.kind === 'row' ? 'written' : r.status}`)}
+                </span>
+                <span className="flex gap-0.5" data-testid="work-dots">
+                  {DOT_STAGES.map(st => {
+                    const s = r.stages[st]
+                    return <span key={st} title={dotTitle(st, s)} data-stage={st} data-outcome={s?.outcome ?? 'none'}
+                      className={`inline-block h-2.5 w-2.5 rounded-full ${s ? DOT_CLS[s.outcome] ?? 'bg-slate-300' : 'bg-slate-200'}`} />
+                  })}
+                </span>
+                {d && <span className="text-[11px] px-1.5 rounded bg-slate-100 text-slate-700">{t(`workbench.drafts.source.${d.source}`)}</span>}
+                <span className="flex-1 min-w-[12rem]" data-testid="draft-narr">{narr || t('workbench.drafts.noNarr')}</span>
+                <span className="text-xs text-slate-500 w-16 text-right" data-testid="work-tmu">{tmu != null ? `${tmu} TMU` : '—'}</span>
+                {r.issues.map(i => (
+                  <span key={i.code} className={`text-[11px] px-1.5 rounded border ${SEVERITY_CLS[i.severity] ?? ''}`}
+                    data-testid={`work-issue-${i.code}`}>{t(dynKey(i18n, 'workbench.workRows.issue', i.code))}</span>
+                ))}
+                {d && (
+                  <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={busy}
+                    data-testid="draft-edit" onClick={() => onEdit(d, draftOrder)}>{t('workbench.drafts.edit')}</button>
+                )}
+              </div>
+              {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty || inferred.length > 0) && (
+                <div className="mt-1 space-y-0.5 text-xs pl-12">
+                  {inferred.length > 0 && (
+                    <div className="text-violet-700" data-testid="draft-inferred">
+                      {t('workbench.drafts.inferred', { list: inferred.map((k) => t(`workbench.slot.context.${k}`)).join(' / ') })}
+                    </div>
+                  )}
+                  {d.stale_reason && <div className="text-amber-700" data-testid="draft-stale">{t(`workbench.drafts.stale.${d.stale_reason}`)}</div>}
+                  {parsedIncomplete(d) && <div className="text-red-600" data-testid="draft-incomplete">{t('workbench.drafts.incomplete')}</div>}
+                  {issues.includes('ai_unknown_code') && (
+                    <div className="text-amber-700" data-testid="draft-unknown-code">{t('workbench.drafts.unknownCode')}</div>
+                  )}
+                  {wiGroupTruncated(d) && <div className="text-slate-500">{t('workbench.drafts.wiGroupTruncated')}</div>}
+                  {qty && (
+                    <div className={qty.applied ? 'text-sky-700' : 'text-amber-700'} data-testid="draft-quantity">
+                      {qty.applied
+                        ? t('workbench.drafts.quantity.applied', { n: String(qty.excel), rule: qty.rule })
+                        : t('workbench.drafts.quantity.notApplied', {
+                          n: String(qty.excel), rule: qty.rule,
+                          reason: i18n.exists(`workbench.drafts.quantity.reason.${qty.reason}`)
+                            ? t(`workbench.drafts.quantity.reason.${qty.reason}`) : (qty.reason ?? ''),
+                        })}
+                    </div>
+                  )}
+                  {otherIssues.length > 0 && (
+                    <div className="text-slate-500" data-testid="draft-issues">{t('workbench.drafts.issues', { list: otherIssues.join(', ') })}</div>
+                  )}
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}

@@ -10,13 +10,13 @@ import { useActiveRuleSet } from '../../shared/api/useActiveRuleSet'
 import { RuleSetUnavailable } from '../../shared/ui/RuleSetUnavailable'
 import { apiPost } from '../../shared/api/client'
 import { defaultCycle, buildPayload, type CycleState } from './cycle'
-import { DraftArea } from './drafts/DraftArea'
+import { WorkTable } from './drafts/WorkTable'
 import { ComputeStep, ParsedStep, StationStep, ZoningStep } from './drafts/Substeps'
 import { SentenceInput } from './drafts/SentenceInput'
 import { UploadInput } from './drafts/UploadInput'
 import { DistancePanel } from './distance/DistancePanel'
 import { CycleEditor } from './editor/CycleEditor'
-import { useCreateDrafts } from './drafts/api'
+import { useCreateDrafts, workRowsKey } from './drafts/api'
 import { DraftDrawer } from './drawer/DraftDrawer'
 import { editorContent, resetDistanceRows } from './drafts/logic'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
@@ -252,6 +252,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
       qc.invalidateQueries({ queryKey: ['wi-preview'] })
       qc.invalidateQueries({ queryKey: ['versions'] })
       qc.invalidateQueries({ queryKey: ['worksheet', activeWs] })
+      qc.invalidateQueries({ queryKey: workRowsKey(activeWs) })  // 步驟 4 的檢查跟著存檔後的內容
       const savedMsg = t('workbench.wiEditor.saved', {
         rows: res.rows.length,
         tmu: res.total_tmu,
@@ -367,7 +368,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
       {step === 4 && (<>
       {/* ═══ [ADR-038 D3] 編輯區：確認後寫入工時表 ═══ */}
       {activeWs && (
-        <DraftArea
+        <WorkTable
           worksheetId={activeWs}
           editable={editable}
           editingId={drawer?.id ?? null}
