@@ -69,6 +69,7 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
     drafts = await _open_drafts(session, worksheet_id)
     ids = [uuid.UUID(r["wi_row_id"]) for r in read["rows"]] + [d.id for d in drafts]
     stages = await rr.stages_of(session, worksheet_id, ids)
+    edited = await rc.substantive_edits(session, worksheet_id, [d.id for d in drafts])
     items: list[dict[str, Any]] = []
     by_code: dict[str, int] = {}
     blocked = 0  # 只數草稿：確認時只檢查未寫入的列
@@ -95,7 +96,7 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
         })
     for n, d in enumerate(drafts, start=1):
         c = d.content or {}
-        view = rc.draft_view(d, stages.get(d.id))
+        view = rc.draft_view(d, stages.get(d.id), edited)
         items.append({
             "id": d.id, "kind": "draft", "status": d.status, "position": len(read["rows"]) + n, "hand": c.get("hand"),
             "wi_group": c.get("wi_group"), "narrative": c.get("narrative"), "narrative_en": None,
@@ -143,9 +144,10 @@ async def confirm_all(session: AsyncSession, worksheet_id: uuid.UUID, *, base_re
         drafts = await _open_drafts(session, worksheet_id, lock=True)
         stages = await rc.stages_by_row(session, worksheet_id, [d.id for d in drafts])
         ctx = await rc.build_context(session, ws, pv)
+    edited = await rc.substantive_edits(session, worksheet_id, [d.id for d in drafts])
     blocked = []
     for d in drafts:
-        issues = rc.blocking(rc.checks(rc.draft_view(d, stages.get(d.id)), ctx))
+        issues = rc.blocking(rc.checks(rc.draft_view(d, stages.get(d.id), edited), ctx))
         if issues:
             blocked.append((d.id, [i.code for i in issues]))
     if blocked:

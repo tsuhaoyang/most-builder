@@ -84,6 +84,36 @@ class FakeDrafts {
     return { worksheet_id: WS, status: 'draft', total_tmu: 0, rows: this.rows, default_rule_set: null,
       revision_no: this.revision, content_hash: null, distance_check_required: false }
   }
+
+  /** 後端讀取時算的檢查（ADR-041 §3.4）的模擬：解析不完整、AI 不認得的代碼、測試指定的問題。 */
+  issuesOf(d: Draft): Array<{ code: string; severity: string; field: string | null; detail: Record<string, unknown> }> {
+    const out = [...(this.extraIssues[d.id] ?? [])]
+    if (d.parse_snapshot?.complete === false) out.unshift({ code: 'parse_incomplete', severity: 'block', field: 'cycle', detail: {} })
+    if (((d.parse_snapshot?.issues as string[] | undefined) ?? []).includes('ai_unknown_code'))
+      out.push({ code: 'ai_unknown_code', severity: 'block', field: 'cycle', detail: {} })
+    return out
+  }
+
+  workRows() {
+    const open = this.drafts.filter(d => d.status === 'pending' || d.status === 'confirmed')
+    const items = [
+      ...this.rows.map((r, i) => ({ id: r.wi_row_id, kind: 'row', status: 'written', position: i + 1, hand: r.hand,
+        wi_group: r.wi_group, narrative: (r.cycle as { narrative?: string }).narrative ?? null, narrative_en: null,
+        total_tmu: 10, frequency: 1, distance_status: r.distance_status, source: null, stages: {}, stale_reason: null, issues: [] })),
+      ...open.map((d, i) => ({ id: d.id, kind: 'draft', status: d.status, position: this.rows.length + i + 1,
+        hand: null, wi_group: d.content.wi_group ?? null, narrative: d.content.narrative ?? null, narrative_en: null,
+        total_tmu: null, frequency: 1, distance_status: d.content.distance_status ?? null, source: d.source,
+        stages: this.stages[d.id] ?? { input: { outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-16T01:00:00Z' } },
+        stale_reason: d.stale_reason, issues: this.issuesOf(d) })),
+    ]
+    const blocked = open.filter(d => this.issuesOf(d).some(i => i.severity === 'block')).length
+    return { worksheet_id: WS, revision_no: this.revision, layout_version_id: null, items,
+      summary: { total: items.length, written: this.rows.length, unconfirmed: open.length,
+        pending: open.filter(d => d.status === 'pending').length, blocked_rows: blocked, by_code: {} } }
+  }
+
+  extraIssues: Record<string, Array<{ code: string; severity: string; field: string | null; detail: Record<string, unknown> }>> = {}
+  stages: Record<string, Record<string, { outcome: string; actor: string; occurred_at: string }>> = {}
 }
 
 function install(page: Page, fake: FakeDrafts) {
@@ -114,12 +144,28 @@ function install(page: Page, fake: FakeDrafts) {
       for (const d of hit) if (d.status === 'pending') { d.status = 'confirmed'; d.confirmed_by = 'IEC141289'; d.confirmed_at = 'x' }
       return json(route, { worksheet_id: WS, items: hit })
     }
-    if (path === `/api/v2/worksheets/${WS}/drafts/commit` && method === 'POST') {
+    if (path === `/api/v2/worksheets/${WS}/work-rows` && method === 'GET') return json(route, fake.workRows())
+    if (path === `/api/v2/worksheets/${WS}/work-rows/confirm` && method === 'POST') {
+      // 一次確認（ADR-041 §1）：有擋下 → 409 ROWS_BLOCKED；否則確認全部再寫入
       const b = body()
       fake.commits.push(b)
       const fail = fake.commitFails.shift()
       if (fail) return err(route, fail.status, fail.code, { current_revision: String(fake.revision + 1) })
       if (b.base_revision !== fake.revision) return err(route, 409, 'WORKSHEET_REVISION_CONFLICT')
+      const open = fake.drafts.filter(d => d.status === 'pending' || d.status === 'confirmed')
+      const blocked = open.map(d => ({ row_id: d.id, codes: fake.issuesOf(d).filter(i => i.severity === 'block').map(i => i.code) }))
+        .filter(x => x.codes.length)
+      if (blocked.length) return err(route, 409, 'ROWS_BLOCKED', { blocked_count: blocked.length, rows: blocked })
+      for (const d of open) { d.status = 'confirmed'; d.confirmed_by = 'IEC141289'; d.confirmed_at = 'x' }
+    }
+    if ((path === `/api/v2/worksheets/${WS}/drafts/commit` || path === `/api/v2/worksheets/${WS}/work-rows/confirm`) && method === 'POST') {
+      if (path.endsWith('/drafts/commit')) {
+        const b = body()
+        fake.commits.push(b)
+        const fail = fake.commitFails.shift()
+        if (fail) return err(route, fail.status, fail.code, { current_revision: String(fake.revision + 1) })
+        if (b.base_revision !== fake.revision) return err(route, 409, 'WORKSHEET_REVISION_CONFLICT')
+      }
       const done = fake.drafts.filter(d => d.status === 'confirmed')
       for (const d of done) {
         d.status = 'committed'; d.committed_by = 'IEC141289'; d.committed_at = 'x'; d.committed_wi_row_id = `r-${d.id}`
@@ -264,19 +310,17 @@ test('手動新增進編輯區（不直接進工時表）→ 確認 → 寫入�
   const row = page.getByTestId('draft-row')
   await expect(row).toHaveCount(1)
   await expect(row).toHaveAttribute('data-status', 'pending')
-  await expect(page.getByTestId('draft-group-name')).toHaveText('上料')
   expect(fake.drafts[0].content.wi_group).toBe('上料')
   expect(fake.drafts[0].content.cycle).toBeTruthy()
   expect(fake.rows).toHaveLength(0)
 
-  await expect(page.getByTestId('draft-commit')).toBeDisabled()
-  await row.getByTestId('draft-confirm').click()
-  await expect(row).toHaveAttribute('data-status', 'confirmed')
-  await page.getByTestId('draft-commit').click()
+  // ADR-041：只確認一次——確認全部未確認的列＝確認＋寫入
+  await page.getByTestId('draft-confirm-all').click()
   await expect(page.getByTestId('draft-msg')).toContainText('已寫入 1 列')
   expect(fake.commits).toEqual([{ base_revision: 1 }])
-  await expect(page.getByTestId('draft-row')).toHaveCount(0)  // 已寫入的紀錄預設隱藏
-  await expect(page.getByText('已寫入 d1')).toBeVisible()  // 重新讀回工時表（同一步驟的表）
+  await expect(page.getByTestId('draft-row')).toHaveCount(0)
+  await expect(page.getByTestId('work-row')).toHaveCount(1)  // 同一張表：已寫入的列在上面
+  await expect(page.getByRole('cell', { name: '已寫入 d1' })).toBeVisible()  // 重新讀回工時表（同一步驟的表）
 })
 
 test('單句 → 一組草稿 → 整組確認 → 寫入；AI 降級時提示', async ({ page }) => {
@@ -292,14 +336,11 @@ test('單句 → 一組草稿 → 整組確認 → 寫入；AI 降級時提示',
   await page.getByTestId('sentence-submit').click()
   await expect(page.getByTestId('sentence-result')).toContainText('AI 判定這句沒有可建模的動作，已改用規則解析')
   await toDrafts(page)
-  await expect(page.getByTestId('draft-group')).toHaveCount(1)
   await expect(page.getByTestId('draft-row')).toHaveCount(2)
   await expect(page.getByTestId('draft-row').first()).toHaveAttribute('data-source', 'rule_based')
-  await expect(page.getByTestId('draft-group-name')).toHaveText('左手拿起螺絲放到治具')
+  await expect(page.getByTestId('draft-counts')).toContainText('未確認 2')
 
-  await page.getByTestId('draft-confirm-group').click()
-  await expect(page.getByTestId('draft-counts')).toContainText('已確認 2')
-  await page.getByTestId('draft-commit').click()
+  await page.getByTestId('draft-confirm-all').click()
   await expect(page.getByTestId('draft-msg')).toContainText('已寫入 2 列')
 })
 
@@ -309,14 +350,14 @@ test('寫入遇到版本衝突：提示重新載入，草稿維持已確認，�
   fake.commitFails.push({ status: 409, code: 'WORKSHEET_REVISION_CONFLICT' })
   await install(page, fake)
   await enterWorkspace(page)
-  await page.getByTestId('draft-commit').click()
+  await page.getByTestId('draft-confirm-all').click()
   await expect(page.getByTestId('draft-msg')).toContainText('已被其他人更新')
   await expect(page.getByTestId('draft-row')).toHaveAttribute('data-status', 'confirmed')
-  await page.getByTestId('draft-commit').click()
+  await page.getByTestId('draft-confirm-all').click()
   await expect(page.getByTestId('draft-msg')).toContainText('已寫入 1 列')
 })
 
-test('不完整與過期的標示；確認不完整的草稿 → 409 DRAFT_INCOMPLETE 文案；編輯後 PATCH 回到待確認', async ({ page }) => {
+test('不完整與過期的標示；一次確認被擋 → 篩出那一列；編輯後 PATCH 回到待確認', async ({ page }) => {
   const fake = new FakeDrafts()
   fake.add({ cycle: { seq: 'GM' }, narrative: '缺格位' }, {
     source: 'ai_service', parse_snapshot: { complete: false, issues: ['missing_core_g'], wi_group_truncated: true },
@@ -330,9 +371,13 @@ test('不完整與過期的標示；確認不完整的草稿 → 409 DRAFT_INCOM
   await expect(incomplete).toContainText('已截斷')
   await expect(stale.getByTestId('draft-stale')).toContainText('刪除這列後重新解析')
 
-  await incomplete.getByTestId('draft-confirm').click()
-  await expect(page.getByTestId('draft-msg')).toContainText('解析不完整')
-  await expect(incomplete).toHaveAttribute('data-status', 'pending')
+  await expect(incomplete.getByTestId('work-issue-parse_incomplete')).toBeVisible()
+  await page.getByTestId('draft-confirm-all').click()
+  await expect(page.getByTestId('draft-msg')).toContainText('1 列還有問題要處理')
+  await expect(page.getByTestId('work-filter-blocked')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('draft-row')).toHaveCount(1)  // 只剩被擋下的那一列
+  await expect(incomplete).toHaveAttribute('data-flagged', 'true')
+  expect(fake.rows).toHaveLength(0)
 
   // ADR-041 F3：編輯在右側抽屜；列表不動
   await incomplete.getByTestId('draft-edit').click()
@@ -358,7 +403,7 @@ test('表上有未存檔的修改時擋「寫入工時表」', async ({ page }) 
   await install(page, fake)
   await enterWorkspace(page)
   await page.getByTestId('ws-step-4').click()
-  await expect(page.getByText('既有列')).toBeVisible()
+  await expect(page.getByRole('cell', { name: '既有列' })).toBeVisible()
   // 在表上刪掉既有列（本地修改、尚未存檔）
   page.once('dialog', d => d.accept())
   await page.getByRole('row').filter({ hasText: '既有列' }).getByRole('button').last().click()
@@ -366,10 +411,10 @@ test('表上有未存檔的修改時擋「寫入工時表」', async ({ page }) 
   // 經過步驟 3（Level 會再掛載讀工時表的 hook）再回來：未存檔修改不能被伺服器資料蓋掉
   await page.getByTestId('ws-step-5').click()
   await page.getByTestId('ws-step-4').click()
-  await expect(page.getByText('既有列')).toHaveCount(0)
+  await expect(page.getByRole('cell', { name: '既有列' })).toHaveCount(0)
   await page.getByTestId('ws-step-2').click()  // 切到步驟 2 再回步驟 4：未存檔修改仍在
   await page.getByTestId('ws-step-4').click()
-  await page.getByTestId('draft-commit').click()
+  await page.getByTestId('draft-confirm-all').click()
   await expect(page.getByTestId('draft-msg')).toContainText('先按「儲存」')
   expect(fake.commits).toHaveLength(0)
 })
@@ -385,7 +430,7 @@ test('整份存檔不送距離狀態；已確認的距離被後端退回時提�
   await install(page, fake)
   await enterWorkspace(page)
   await page.getByTestId('ws-step-4').click()
-  await expect(page.getByText('既有列')).toBeVisible()
+  await expect(page.getByRole('cell', { name: '既有列' })).toBeVisible()
   await page.getByRole('button', { name: '儲存', exact: true }).click()
   await expect(page.getByText('距離狀態已退回未標示')).toBeVisible()
   const sent = (fake.saves[0].rows as Array<Record<string, unknown>>)[0]
@@ -438,23 +483,38 @@ test('整份上傳：上傳（綁工時表）→ 欄位對應 → 開始解析 �
   await expect(page.getByTestId('draft-row')).toHaveCount(2)
   await expect(page.getByTestId('draft-row').nth(1).getByTestId('draft-incomplete')).toBeVisible()
 
-  await page.getByTestId('draft-row').first().getByTestId('draft-confirm').click()
-  await page.getByTestId('draft-commit').click()
+  // 空白草稿解析不完整 → 擋下；刪掉它再確認
+  page.once('dialog', d => d.accept())
+  await page.getByTestId('draft-row').nth(1).getByTestId('work-pick').check()
+  await page.getByTestId('work-batch-delete').click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(1)
+  await page.getByTestId('draft-confirm-all').click()
   await expect(page.getByTestId('draft-msg')).toContainText('已寫入 1 列')
 })
 
-test('確認被 409 DRAFT_INCOMPLETE 擋下時，標出是哪一列', async ({ page }) => {
+test('篩選與批量：待處理／AI 推定／人改過；勾選後標「此動作無距離」（ADR-041 §2.6）', async ({ page }) => {
   const fake = new FakeDrafts()
-  const key = 'gx'
-  fake.add({ cycle: GM, narrative: '好的' }, { group_key: key, order_in_group: 0, parse_snapshot: { complete: true } })
-  const bad = fake.add({ cycle: { seq: 'GM' }, narrative: '缺的' }, { group_key: key, order_in_group: 1, parse_snapshot: { complete: false } })
+  const a = fake.add({ cycle: GM, narrative: '甲' })
+  const b = fake.add({ cycle: GM, narrative: '乙' })
+  fake.add({ cycle: GM, narrative: '丙' })
+  fake.extraIssues[a.id] = [{ code: 'distance_missing', severity: 'block', field: 'distance_status', detail: {} }]
+  fake.extraIssues[b.id] = [{ code: 'ai_inferred', severity: 'hint', field: 'from_vocab_id', detail: { fields: ['from_vocab_id'] } }]
+  fake.stages[b.id] = { human_edit: { outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-16T02:00:00Z' } }
   await install(page, fake)
   await enterWorkspace(page)
-  await page.getByTestId('draft-confirm-group').click()
-  await expect(page.getByTestId('draft-msg')).toContainText('解析不完整')
-  await expect(page.locator(`[data-testid=draft-row][data-flagged=true]`)).toHaveCount(1)
-  await expect(page.locator(`[data-testid=draft-row][data-flagged=true]`)).toContainText('缺的')
-  expect(bad.status).toBe('pending')
+  await expect(page.getByTestId('work-filter-todo')).toContainText('(1)')
+  await page.getByTestId('work-filter-todo').click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(1)
+  await expect(page.getByTestId('draft-row').first()).toContainText('距離缺')
+  await page.getByTestId('work-filter-inferred').click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(1)
+  await page.getByTestId('work-filter-edited').click()
+  await expect(page.getByTestId('draft-row').first().locator('[data-stage=human_edit]')).toHaveAttribute('data-outcome', 'done')
+  await page.getByTestId('work-filter-all').click()
+  await page.getByTestId('draft-row').first().getByTestId('work-pick').check()
+  await page.getByTestId('work-batch-no-distance').click()
+  await expect(page.getByTestId('draft-msg')).toContainText('已把 1 列標成「此動作無距離」')
+  expect(fake.patches[0].content).toMatchObject({ narrative: '甲', distance_status: 'not_applicable' })
 })
 
 test('降級原因不認得或沒給時，顯示通用說明', async ({ page }) => {
@@ -512,13 +572,13 @@ test('有未存檔修改時返回清單：確認離開後再打開同一份，�
   page.on('dialog', d => void d.accept())  // 刪列確認與「放棄修改」確認都接受
   await page.getByTestId('ws-step-4').click()
   await page.getByRole('row').filter({ hasText: '既有列' }).getByRole('button').last().click()
-  await expect(page.getByText('既有列')).toHaveCount(0)
+  await expect(page.getByRole('cell', { name: '既有列' })).toHaveCount(0)
   await page.getByRole('button', { name: '← 返回工時表清單' }).click()
   // 清單會自動選回剛開的那份（右側標題同名）：點清單列本身
   await page.getByTestId('case-row-sku').filter({ hasText: '工作區測試' }).click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.getByTestId('ws-step-4').click()
-  await expect(page.getByText('既有列')).toBeVisible()
+  await expect(page.getByRole('cell', { name: '既有列' })).toBeVisible()
   await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
 })
 
@@ -602,6 +662,25 @@ test('抽屜裡開格位視窗時按 Esc 只關格位視窗；草稿在抽屜開
   // 列表上刪掉這一列（抽屜不動；畫面夠寬時列表右側的按鈕不被抽屜蓋住）
   await page.setViewportSize({ width: 2200, height: 900 })
   page.once('dialog', d => d.accept())
-  await page.getByTestId('draft-row').first().getByTestId('draft-delete').click()
+  await page.getByTestId('draft-row').first().getByTestId('work-pick').check()
+  await page.getByTestId('work-batch-delete').click()
   await expect(drawer.getByTestId('drawer-gone')).toBeVisible()
+})
+
+test('被擋下 → 處理好 → 再確認成功：篩選回到全部、表不會看起來是空的', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const a = fake.add({ cycle: GM, narrative: '要標距離' })
+  fake.add({ cycle: GM, narrative: '沒問題' })
+  fake.extraIssues[a.id] = [{ code: 'distance_missing', severity: 'block', field: 'distance_status', detail: {} }]
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('draft-confirm-all').click()
+  await expect(page.getByTestId('work-filter-blocked')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('draft-row')).toHaveCount(1)
+  fake.extraIssues[a.id] = []  // 例：在抽屜標了距離狀態
+  await page.getByTestId('draft-confirm-all').click()
+  await expect(page.getByTestId('draft-msg')).toContainText('已寫入 2 列')
+  await expect(page.getByTestId('work-filter-blocked')).toHaveCount(0)
+  await expect(page.getByTestId('work-filter-all')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('work-row')).toHaveCount(2)
 })
