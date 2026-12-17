@@ -17,6 +17,7 @@
  *   再執行互動操作；否則 Playwright 的 click/toBeVisible 可能在 unmount phase 執行。
  */
 import { test, expect, type Page } from '@playwright/test'
+import { openSection } from './sections'
 
 // ─── Mock identity payloads ───────────────────────────────────────────────────
 
@@ -573,6 +574,7 @@ test.describe('§C-01 動作清單 12 欄表格結構 (checklist C-01)', () => {
     await page.getByRole('button', { name: '編輯工時表' }).click()
     await page.waitForLoadState('networkidle')
     await page.getByTestId('ws-step-4').click()  // ADR-041：工時表在步驟 4
+    await openSection(page, 'table')
     const tableHead = page.locator('thead')
     await expect(tableHead.getByText('#')).toBeVisible()
     await expect(tableHead.getByText('手')).toBeVisible()
@@ -731,6 +733,7 @@ async function gotoWorksheet(page: Page, dsxUiUrl: string | null, identity = ADM
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.waitForLoadState('networkidle')
   await page.getByTestId('ws-step-4').click()  // DSX 3D 入口在工時表標頭（步驟 4）
+  await openSection(page, 'table')
 }
 
 test.describe('§H-DSX3D DSX 3D 擺放介面入口', () => {
@@ -1056,6 +1059,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
 
     // 步驟 4 是工時表
     await page.getByTestId('ws-step-4').click()
+    await openSection(page, 'table')
     await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
 
     // 返回動線：情境列返回鈕 → 分析案件清單
@@ -1199,6 +1203,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(page.getByTestId('editor-add')).toBeVisible()           // 步驟 2：編輯器
     await expect(page.locator('thead').getByText('Base TMU')).toHaveCount(0)
     await page.getByTestId('ws-step-4').click()
+    await openSection(page, 'table')
     await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
     await page.getByTestId('ws-step-5').click()
     await expect(page.getByTestId('editor-add')).toBeHidden()
