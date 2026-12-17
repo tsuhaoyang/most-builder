@@ -92,3 +92,4 @@
 2026-12-16	wi-workbench	ADR-041; ADR-038; domains.yaml	F4b：步驟 4 改為統一表 WorkTable＋一次確認（work-rows/confirm），拿掉逐列／整組確認與寫入按鈕；ai_unknown_code 的「人處理過」只算距離狀態以外的 human_edit（substantive_edits）；待處理數 F4c 才改以 work-rows summary	feat/adr041-f4b-table
 2026-12-16	wi-workbench	ADR-041; domains.yaml	ADR-041 F4c 完成：已寫入工時表列也在右側抽屜編輯（套用只改畫面、儲存才落盤）、步驟 5 面板固定、步驟 3 篩選、步驟列待處理數改以 work-rows 為準；F4 全部完成，舊距離面板與舊表、drafts/confirm／commit 端點、空的子步驟 i18n 鍵留 F5	feat/adr041-f4c
 2026-12-16	wi-workbench	ADR-041; domains.yaml	F5 收尾：拿掉未使用的前端 hook 與空 i18n 鍵；舊表、距離面板、drafts/confirm／commit（deprecated）決定保留，移除或補擋下待 Howard 決定；驗收 13/13（真 ai_service＋假 DSX）	feat/adr041-f5-cleanup
+2026-12-17	spatial-distance	dsx-station-layout-contract.md §8; dsx-handoff/	DSX 契約 v3.1：補寫接收端既有檢查（ready 必填、狀態碼、逾時與大小、iframe 事實）；新增交付包與獨立檢查腳本，MOST 測試保證兩邊判斷一致；對 §7 五題提出建議答案	per review recommendation, Howard authorised

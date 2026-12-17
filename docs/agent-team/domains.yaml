@@ -466,6 +466,9 @@ domains:
       - "tests/unit/test_dsx_client_w7.py"
       - "scripts/dsx_dummy_server.py"
       - "tests/unit/test_dsx_dummy_server.py"
+      - "docs/architecture/dsx-handoff/**"
+      - "scripts/build_dsx_handoff.py"
+      - "tests/unit/test_dsx_handoff.py"
       # W7b：算距離、建議、套用、距離設定
       - "src/ddm_v2/services/v2/distance_service.py"
       - "src/ddm_v2/services/v2/draft_distance_service.py"

@@ -1,6 +1,6 @@
-# MOST ↔ DSX 工作站設置契約（v3）
+# MOST ↔ DSX 工作站設置契約（v3.1）
 
-**狀態：** 📤 正式版，待 DSX 團隊確認（文末〈待 DSX 回覆〉）
+**狀態：** 📤 正式版，待 DSX 團隊確認（文末〈待 DSX 回覆〉）。v3.1（2026-12-17）只補寫 MOST 接收端本來就會檢查的細節（見文末〈v3.1 補充〉），欄位與流程沒變。**交付包：** [dsx-handoff/](dsx-handoff/README.md)（給 DSX 團隊的說明、範例檔、自我檢查腳本）
 **文件類型：** 跨專案契約（MOST 對 DSX 的需求與格式；DSX 照此開發。由 Howard 轉交 DSX repo）
 **建立日期：** 2026-12-12（2026-12-12，SKU 設置版本制，Howard 授權）
 **依據：** [ADR-041](../decisions/ADR-041-six-step-flow-and-row-lifecycle.md) §3.5〈修訂：SKU 設置版本制〉、
@@ -162,3 +162,17 @@ POST /api/v1/sessions
 3. 原始工作站如何由 `site_code`／`sku_code` 決定：是否所有 SKU 共用同一個預設場景。
 4. `scene` 的版本相容承諾：舊版 scene 是否永遠能被還原（DSX 升級後仍可讀）。
 5. `embed_url` 在 iframe 的行為：sandbox 限制、是否能用 `postMessage` 通知 MOST「調整完成」（可選；沒有也可，使用者按 MOST 的「擷取目前設置」即可）。
+
+## 8. v3.1 補充（2026-12-17，DSX 交付準備，依審查建議，Howard 授權）
+
+下面都是 MOST 接收端**本來就會檢查**、v3 沒寫清楚的細節；沒有新增或改變欄位。自我檢查腳本（[dsx-handoff/check_dsx_contract.py](dsx-handoff/check_dsx_contract.py)）與 MOST 的接收端對同一批範例判斷一致（MOST 端有測試保證「欄位規則」與 session 回應格式；逾時、大小上限等由檢查腳本對真實服務量測）。
+
+1. **`ready` 必填且必須是布林值。** `GET layout` 回 200 時缺 `ready` 或型別不是布林，MOST 整份拒絕（視同 `DSX_UNREACHABLE`）。`ready=true` 才讀其他欄位。
+2. **`operator` 給了就要完整**：`operator.code` 必填（非空、≤200 字）、`body_center_cm` 的 x、y、z 必填。不確定就整個省略或給 `null`。
+3. **區域**：`code`、`type`、`center_cm` 必填；`name` 選填（沒給用 `code`）。**物件**：`code` 必填；`label_zh` 選填（沒給用 `code`）。座標 x、y、z 缺任一軸都拒絕。
+4. **`POST /api/v1/sessions` 的非 200 回應**：HTTP 409 視為「場景未就緒」（`DSX_NOT_READY`）；其他非 200 一律視同 `DSX_UNREACHABLE`。**只認 HTTP 200**：201、204 等其他 2xx 也算非預期（`DSX_UNREACHABLE`）。200 的回應必須有合格的 `session_id` 與同源的 `embed_url`。`GET layout` 同樣只認 200；409 視為「未就緒」，404 視為 session 不存在。
+5. **時間與大小上限**：MOST 對 DSX 每次呼叫的總時限預設 **5 秒**（`DDM_DSX_TIMEOUT_S`；含連線與讀完本文）；回應本文超過 **2 MB** 即中止（`scene` 另限 1 MB）。`GET layout` 要在時限內回；3D 場景載入需要較久時回 `ready=false`，不要讓請求卡住。
+6. **session_id 不存在**：`GET layout` 回 404；`DELETE` 請回 200 或 204（冪等；MOST 收到 404 也當成功，但請照契約回 200／204）。`session_id` 不必是 UUID，符合 §3.1 的正規式即可。
+7. **iframe**（回答〈待 DSX 回覆〉第 5 題的 MOST 端事實）：MOST 以 `<iframe src=embed_url sandbox="allow-scripts allow-same-origin" allow="autoplay; fullscreen" referrerpolicy="no-referrer">` 嵌入，放在全螢幕對話框內。DSX 的 `embed_url` 回應**不得**帶 `X-Frame-Options`，也不得用 `frame-ancestors` 擋掉 MOST 的網域。MOST **不使用** `postMessage`：使用者調整完在 MOST 按「擷取目前設置」，MOST 才呼叫 `GET layout`。sandbox **沒有**開放 `allow-forms`、`allow-popups`、`allow-modals`、`allow-pointer-lock`、`allow-downloads`：嵌入頁不能送表單、開彈窗、用 `alert` 或鎖定滑鼠指標；若 DSX 的 3D 互動需要其中任何一項，請現在提出。**部署前提**：DSX 與 MOST 的對外網址不得同源（`allow-same-origin` 只在不同源時安全，ADR-041 §3.5），且 MOST 若是 https，`embed_url` 也必須是 https（否則瀏覽器擋混合內容）。
+8. **關閉 session**：使用者按關閉鈕，或擷取成功後，MOST 盡力呼叫 `DELETE`；失敗不重試；直接關分頁或重新整理不會呼叫。所以 DSX 的 session 必須在閒置約 1 小時（§1）後自行逾時釋放。
+9. **MOST 端的數量限制**：同一人 1 小時內「尚未關閉」的 session 最多 10 個（成功呼叫 `DELETE` 後不再計入；`DELETE` 失敗的會佔到 1 小時後），超過 MOST 直接回 429，不會打到 DSX。MOST 只對自己開過、且屬於該 SKU 的 session 發 `GET layout` 與 `DELETE`。
