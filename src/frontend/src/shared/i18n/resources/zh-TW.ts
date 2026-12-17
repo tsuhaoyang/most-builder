@@ -45,10 +45,18 @@ const zhTW = {
     message: '請先從「工時表」清單打開一份工時表',
     goToCases: '前往工時表清單',
   },
-  comboBox: {
-    searchPlaceholder: '搜尋…',
-    noMatch: '無相符',
-    addNew: '＋ 新增「{{label}}」',
+  picker: {
+    choose: '點選選擇…',
+    clear: '清除',
+    close: '關閉',
+    search: '輸入中文或英文搜尋',
+    count: '顯示 {{shown}}／符合 {{total}} 筆',
+    narrow: '（請再多打幾個字縮小範圍）',
+    create: '＋ 新增「{{label}}」',
+    recent: '最近用過',
+    none: '找不到符合的項目',
+    keys: '↑↓ 選擇・Enter 確定・Esc 關閉',
+    title: '選擇{{field}}',
   },
   app: {
     tabInProgress: '{{tab}}：功能開發中（待移植自 v3）',
@@ -751,6 +759,7 @@ const zhTW = {
       gRepeatAria: 'G 動作次數',
       pRepeatAria: 'P 動作次數',
       candidateTag: '（候選）',
+      candidateTagShort: '候選',
       context: {
         hand: '使用手',
         from: '從哪裡',

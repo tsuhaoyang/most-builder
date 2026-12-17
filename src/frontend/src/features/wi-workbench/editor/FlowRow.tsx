@@ -5,9 +5,9 @@
 // （Howard 2026-12-11：CM 只要「從哪裡／到哪裡」兩個位置；X、I 發生在「到哪裡」，舊版另一欄「哪裡」拿掉）
 // 格位內容由呼叫端（WiWorkbench）的格位視窗編輯（含 DSX 建議距離），這裡只負責排版、詞彙選擇與摘要。
 // 前端不算 TMU：tmu／tech 由後端 calculate 傳入；有效 TMU＝tmu×頻率只是顯示用乘法。
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ComboBox } from '../../../shared/ui/ComboBox'
+import { PickerDialog, type PickerOption } from '../../../shared/ui/PickerDialog'
 import { TMU_SEC } from '../../../shared/config'
 import { migrateSeqState, type CycleState } from '../cycle'
 import type { Vocab } from '../api'
@@ -18,6 +18,7 @@ type NvKey = 'obj' | 'from' | 'to' | 'component' | 'where'
 export interface SlotView { key: SlotKey; isFilled: boolean; abbrev: string }
 
 const HAND_CODES = ['RH', 'LH', 'BH'] as const
+const EMPTY: PickerOption[] = []
 
 interface ContextItem { type: 'context'; key: string; labelKey: string; nvKey: NvKey; kind: string }
 interface SlotItem { type: 'slot'; key: string; slotKey: SlotKey; param: string; captionKey: string }
@@ -89,8 +90,18 @@ export function FlowRow({
   const set = (patch: Partial<CycleState>) => setCur((c) => ({ ...c, ...patch }))
   const byKey = new Map(slots.map((s) => [s.key, s]))
   // 候選物件（只屬於這個 SKU，核准時才進主數據；ADR-040 D2）在選單上標「候選」
-  const vopts = (kind: string) => vocab.filter((v) => v.kind === kind)
-    .map((v) => ({ v: v.id, l: v.status === 'candidate' ? `${v.name_zh}${t('workbench.slot.candidateTag')}` : v.name_zh }))
+  // 每一類的選項只在詞彙清單變了才重建（選單打開時才排序，見 PickerDialog）
+  const byKind = useMemo(() => {
+    const m = new Map<string, PickerOption[]>()
+    for (const v of vocab) {
+      const list = m.get(v.kind) ?? []
+      list.push({ id: v.id, label: v.name_zh, sub: v.name_en && v.name_en !== v.name_zh ? v.name_en : null,
+        tag: v.status === 'candidate' ? t('workbench.slot.candidateTagShort') : null })
+      m.set(v.kind, list)
+    }
+    return m
+  }, [vocab, t])
+  const vopts = (kind: string) => byKind.get(kind) ?? EMPTY
   const pickNv = (nvKey: NvKey, id: string) => setCur((c) => ({ ...c, nv: { ...c.nv, [nvKey]: id } }))
 
   const effTmu = tmu != null ? Math.round(tmu * (cur.freq || 1) * 1000) / 1000 : null
@@ -134,7 +145,9 @@ export function FlowRow({
         {t(`workbench.slot.context.${it.labelKey}`)}
       </span>
       <div className="w-full min-w-0">
-        <ComboBox options={vopts(it.kind)} value={cur.nv[it.nvKey]} placeholder={t(`workbench.slot.context.${it.labelKey}`)}
+        <PickerDialog options={vopts(it.kind)} value={cur.nv[it.nvKey]} group={`vocab:${it.kind}`}
+          title={t('picker.title', { field: t(`workbench.slot.context.${it.labelKey}`) })}
+          placeholder={t(`workbench.slot.context.${it.labelKey}`)} testId={`picker-${it.key}`}
           onPick={(id) => pickNv(it.nvKey, id)}
           onCreate={onCreateVocab ? (name) => onCreateVocab(it.kind, name, (id) => pickNv(it.nvKey, id)) : undefined} />
       </div>

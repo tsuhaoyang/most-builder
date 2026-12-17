@@ -77,10 +77,18 @@ const en: Widen<typeof zhTW> = {
     message: 'Open a worksheet from the Worksheets list first',
     goToCases: 'Go to the Worksheets list',
   },
-  comboBox: {
-    searchPlaceholder: 'Search…',
-    noMatch: 'No match',
-    addNew: '+ Add "{{label}}"',
+  picker: {
+    choose: 'Click to choose…',
+    clear: 'Clear',
+    close: 'Close',
+    search: 'Search in Chinese or English',
+    count: 'Showing {{shown}} of {{total}} matches',
+    narrow: '(type more to narrow the list)',
+    create: '+ Add "{{label}}"',
+    recent: 'Recently used',
+    none: 'No matching items',
+    keys: '↑↓ to move · Enter to choose · Esc to close',
+    title: 'Choose {{field}}',
   },
   app: {
     tabInProgress: '{{tab}}: under development (to be ported from v3)',
@@ -792,6 +800,7 @@ const en: Widen<typeof zhTW> = {
       gRepeatAria: 'G repetitions',
       pRepeatAria: 'P repetitions',
       candidateTag: ' (candidate)',
+      candidateTagShort: 'candidate',
       context: {
         hand: 'Hand',
         from: 'From where',

@@ -603,10 +603,10 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
 
     // 建立器面板組一筆尚未存檔的新列：填 from/to（a3 DSX 查詢的前提）；編輯器在步驟 2
     await page.getByTestId('ws-step-2').click()
-    await page.getByTestId('flow-item-from').getByPlaceholder('從哪裡').click()
-    await page.getByText('料架').click()
-    await page.getByTestId('flow-item-to').getByPlaceholder('到哪裡').click()
-    await page.getByText('流水線').click()
+    await page.getByTestId('picker-from').click()
+    await page.getByTestId('picker-dialog').getByText('料架').click()
+    await page.getByTestId('picker-to').click()
+    await page.getByTestId('picker-dialog').getByText('流水線').click()
 
     // mock DSX 端點（優先於 setupRoutes 的 catch-all：Playwright 後註冊的路由先比對）
     let capturedBody: Record<string, unknown> | null = null
@@ -649,10 +649,10 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
     await page.waitForLoadState('networkidle')
 
     await page.getByTestId('ws-step-2').click()  // ADR-041：編輯器在步驟 2
-    await page.getByTestId('flow-item-from').getByPlaceholder('從哪裡').click()
-    await page.getByText('料架').click()
-    await page.getByTestId('flow-item-to').getByPlaceholder('到哪裡').click()
-    await page.getByText('流水線').click()
+    await page.getByTestId('picker-from').click()
+    await page.getByTestId('picker-dialog').getByText('料架').click()
+    await page.getByTestId('picker-to').click()
+    await page.getByTestId('picker-dialog').getByText('流水線').click()
 
     await page.route('**/api/v2/dsx/a3-distance', route => route.fulfill({
       status: 200, contentType: 'application/json',
@@ -1308,7 +1308,7 @@ test('步驟 2 手填用交錯句型列：GM／CM 欄位順序、摘要列、點
     await expect(bar).toContainText(label)
   }
   // ADR-040 V2：元件是可選的詞彙欄（會存檔）；CM 沒有「哪裡」欄
-  await expect(page.getByTestId('flow-item-component').locator('input')).toBeVisible()
+  await expect(page.getByTestId('picker-component')).toBeVisible()
   await expect(page.getByTestId('flow-item-where')).toHaveCount(0)
   await page.getByTestId('flow-seq').selectOption('GM')
   await page.getByTestId('flow-item-G').getByRole('button').click()
