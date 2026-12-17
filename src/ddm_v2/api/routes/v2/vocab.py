@@ -40,9 +40,12 @@ def _vocab_not_found(item_id: uuid.UUID) -> NotFoundError:
 
 
 def _out(v: WorkVocabItem, state: str | None = None) -> VocabItemOut:
+    from ddm_v2.services.v2.vocab_candidate_service import zh_is_machine
+
     return VocabItemOut(id=v.id, kind=v.kind, name_zh=v.name_zh, name_en=v.name_en,
                         external_code=v.external_code, source_system=v.source_system, is_active=v.is_active,
-                        status=v.status or "active", candidate_source=v.candidate_source, name_en_state=state)  # type: ignore[arg-type]
+                        status=v.status or "active", candidate_source=v.candidate_source, name_en_state=state,  # type: ignore[arg-type]
+                        name_zh_machine=zh_is_machine(v))
 
 
 async def _out_with_state(session: AsyncSession, v: WorkVocabItem) -> VocabItemOut:
@@ -73,7 +76,8 @@ async def list_vocab(
     if kind:
         stmt = stmt.where(WorkVocabItem.kind == kind)
     if q:
-        stmt = stmt.where(WorkVocabItem.name_zh.ilike(f"%{q}%"))
+        # 英文原名移到 name_en 的詞彙也要用英文找得到
+        stmt = stmt.where(or_(WorkVocabItem.name_zh.ilike(f"%{q}%"), WorkVocabItem.name_en.ilike(f"%{q}%")))
     stmt = stmt.order_by(WorkVocabItem.kind, WorkVocabItem.name_zh).offset(offset)
     if limit is not None:
         stmt = stmt.limit(limit)
@@ -110,10 +114,18 @@ async def create_vocab(payload: VocabItemIn, session: AsyncSession = Depends(get
 
 
 @router.patch("/vocab/{item_id}", response_model=VocabItemOut)
-async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncSession = Depends(get_db_session, scope="function"), _: CurrentUser = Depends(require_role("analyst"))) -> VocabItemOut:
-    v = await session.get(WorkVocabItem, item_id)
+async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncSession = Depends(get_db_session, scope="function"), user: CurrentUser = Depends(require_role("analyst"))) -> VocabItemOut:
+    # 鎖列：attributes 會被整份寫回，不能蓋掉背景翻譯 worker 同時寫的鍵
+    v = (await session.execute(select(WorkVocabItem).where(WorkVocabItem.id == item_id).with_for_update()
+                               .execution_options(populate_existing=True))).scalar_one_or_none()
     if v is None or v.deleted_at is not None:
         raise _vocab_not_found(item_id)
+    from ddm_v2.services.v2.audit_service import log_audit
+    from ddm_v2.services.v2.vocab_candidate_service import ZH_MACHINE_KEY, zh_is_machine
+    from ddm_v2.services.v2.vocab_candidate_service import normalize as _norm
+
+    was_machine = zh_is_machine(v)
+    zh_changed = payload.name_zh is not None and _norm(payload.name_zh) != _norm(v.name_zh)
     if payload.name_zh is not None and v.status == "candidate":
         # 候選改名：同 SKU 同類不能重名（唯一索引），先查好回 409，不讓 IntegrityError 變 500
         from ddm_v2.services.v2.vocab_candidate_service import clean_name, normalize
@@ -130,6 +142,12 @@ async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncS
         payload.name_zh = name
     if payload.name_zh is not None:
         v.name_zh = payload.name_zh
+    # 人改了中文名，或明確按「確認中文」：不再是「機器翻譯、待覆核」（只改英文名不算看過中文）
+    if was_machine and (zh_changed or payload.confirm_name_zh):
+        v.attributes = {k: x for k, x in (v.attributes or {}).items() if k != ZH_MACHINE_KEY}
+        await log_audit(session, entity_type="vocab_item", entity_id=v.id,
+                        action="name_zh_edit" if zh_changed else "name_zh_confirm",
+                        from_status=None, to_status=None, actor=user.employee_no, payload={"name_zh": v.name_zh})
     if "name_en" in payload.model_fields_set:
         # 用「有沒有送這個鍵」而不是「值是不是 None」判斷——schema 把空白/空字串的英文名
         # 正規化成 None（清掉英文名是合法操作），若照 `is not None` 判會變成靜默不生效。
@@ -181,6 +199,7 @@ async def list_candidate_vocab(
     if await session.get(MostWorksheet, worksheet_id) is None:
         raise NotFoundError("工時表不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet",
                                                   "id": str(worksheet_id)})
+    from ddm_v2.services.v2.vocab_candidate_service import zh_is_machine
     from ddm_v2.services.v2.vocab_translation_service import states_for
 
     listed = await cand.list_for_worksheet(session, worksheet_id)
@@ -191,6 +210,7 @@ async def list_candidate_vocab(
         out.append(CandidateVocabOut(
             id=c.id, kind=c.kind, name_zh=c.name_zh, name_en=c.name_en, candidate_source=c.candidate_source,
             name_en_state=states.get(c.id),  # type: ignore[arg-type]
+            name_zh_machine=zh_is_machine(c),
             row_count=n, draft_row_count=nd, similar=[CandidateSimilar(id=s.id, name_zh=s.name_zh, name_en=s.name_en) for s in sim],
         ))
     return out
@@ -256,6 +276,6 @@ async def translate_vocab_names(
                                                      "id": str(payload.sku_id)})
     res = await translate_missing_names(session, actor=user.employee_no, ids=payload.ids, sku_id=payload.sku_id)
     return VocabTranslateOut(
-        translated=[VocabTranslatedOut(id=t.id, name_en=t.name_en) for t in res.translated],
+        translated=[VocabTranslatedOut(id=t.id, name_en=t.name_en, name_zh=t.name_zh) for t in res.translated],
         skipped=[VocabTranslateSkippedOut(id=k.id, reason=k.reason) for k in res.skipped],  # type: ignore[arg-type]
         remaining=res.remaining, ai_error=res.ai_error)

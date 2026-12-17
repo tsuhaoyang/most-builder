@@ -16,6 +16,9 @@ export interface VocabItem {
   external_code: string | null
   source_system: string
   is_active: boolean
+  name_en_state?: 'missing' | 'machine' | 'unverified' | 'stale' | 'reviewed' | 'original' | null
+  /** 中文名是機器從英文原名翻的、待覆核 */
+  name_zh_machine?: boolean
 }
 
 export interface VocabFilters {

@@ -491,7 +491,7 @@ test('步驟 4 列出候選物件，合併到相近的正式詞彙（ADR-040 D2�
   await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
 })
 
-test('步驟 4 候選物件補英文名稱：待翻譯 → 機器翻譯待覆核；翻譯服務不可用時維持待翻譯（ADR-040 D4）', async ({ page }) => {
+test('步驟 6 候選物件補翻譯名稱：待翻譯 → 機器翻譯待覆核；翻譯服務不可用時維持待翻譯；翻不出來可以自己填（ADR-040 D4）', async ({ page }) => {
   const fake = new FakeDistance()
   fake.rows.forEach((r) => { r.distance_status = 'manual' })
   await install(page, fake)
@@ -510,17 +510,56 @@ test('步驟 4 候選物件補英文名稱：待翻譯 → 機器翻譯待覆核
   await enterWorkspace(page)
   await page.getByTestId('ws-step-6').click()
   const panel = page.getByTestId('candidate-vocab')
-  await expect(panel.getByTestId('candidate-state-c-1')).toHaveText('待翻譯')
+  await expect(panel.getByTestId('vocab-en-state-c-1')).toHaveText('待翻譯')
   await panel.getByTestId('candidate-translate').click()
   await expect(panel.getByTestId('candidate-translate-note')).toContainText('連不到翻譯服務')
-  await expect(panel.getByTestId('candidate-state-c-1')).toHaveText('待翻譯')
+  await expect(panel.getByTestId('vocab-en-state-c-1')).toHaveText('待翻譯')
   down = false
   await panel.getByTestId('candidate-translate').click()
-  await expect(panel.getByTestId('candidate-state-c-1')).toHaveText('機器翻譯、待覆核')
+  await expect(panel.getByTestId('vocab-en-state-c-1')).toHaveText('機器翻譯、待覆核')
   await expect(panel.getByTestId('candidate-c-1')).toContainText('Chassis')
   await expect(panel.getByTestId('candidate-translate-note')).toContainText('已翻譯 1 個')
   await expect(panel.getByTestId('candidate-translate')).toHaveCount(0)
   expect(calls).toEqual([{ ids: ['c-1'] }, { ids: ['c-1'] }])
+  // 翻不出來或翻錯：按「修改名稱」自己填中文與英文名
+  const patches: unknown[] = []
+  await page.route('**/api/v2/vocab/c-1', (route) => {
+    patches.push(JSON.parse(route.request().postData() ?? '{}'))
+    return route.fulfill({ json: { id: 'c-1', kind: 'object', name_zh: '機箱', name_en: 'Server chassis', external_code: null,
+      source_system: 'local', is_active: true, status: 'candidate', candidate_source: 'manual', name_en_state: 'unverified',
+      name_zh_machine: false } })
+  })
+  await panel.getByTestId('vocab-name-edit-btn-c-1').click()
+  await panel.getByTestId('vocab-name-en-c-1').fill('Server chassis')
+  await panel.getByTestId('vocab-name-save-c-1').click()
+  await expect.poll(() => patches).toEqual([{ name_en: 'Server chassis' }])  // 只送有改的欄位
+})
+
+
+test('名稱本身是英文的候選：中文名標「機器翻譯、待覆核」，可確認中文', async ({ page }) => {
+  const fake = new FakeDistance()
+  fake.rows.forEach((r) => { r.distance_status = 'manual' })
+  await install(page, fake)
+  let machine = true
+  await page.route(`**/api/v2/worksheets/${WS}/candidate-vocab`, (route) => route.fulfill({ json: [{
+    id: 'c-2', kind: 'object', name_zh: 'SATA 線', name_en: 'SATA Cable', name_en_state: 'original', name_zh_machine: machine,
+    candidate_source: 'ai', row_count: 1, draft_row_count: 0, similar: [] }] }))
+  const patches: unknown[] = []
+  await page.route('**/api/v2/vocab/c-2', (route) => {
+    patches.push(JSON.parse(route.request().postData() ?? '{}'))
+    machine = false
+    return route.fulfill({ json: { id: 'c-2', kind: 'object', name_zh: 'SATA 線', name_en: 'SATA Cable', external_code: null,
+      source_system: 'local', is_active: true, status: 'candidate', candidate_source: 'ai', name_en_state: 'unverified',
+      name_zh_machine: false } })
+  })
+  await enterWorkspace(page)
+  await page.getByTestId('ws-step-6').click()
+  const panel = page.getByTestId('candidate-vocab')
+  await expect(panel.getByTestId('vocab-zh-machine-c-2')).toHaveText('中文：機器翻譯、待覆核')
+  await expect(panel.getByTestId('candidate-c-2')).toContainText('SATA Cable')
+  await panel.getByTestId('vocab-zh-confirm-c-2').click()
+  await expect.poll(() => patches).toEqual([{ confirm_name_zh: true }])
+  await expect(panel.getByTestId('vocab-zh-machine-c-2')).toHaveCount(0)
 })
 
 test('步驟 2 解析標 AI 推定 → 步驟 3 物件複選歸區、自動算 A、B → 前往步驟 4（ADR-040 V3、ADR-041）', async ({ page }) => {

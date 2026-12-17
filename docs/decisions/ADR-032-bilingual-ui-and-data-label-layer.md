@@ -282,6 +282,8 @@ i18n_review_state
 
 > **2026-12-13，V5 第二刀，依審查建議，Howard 授權（D5 補記：詞彙名稱的機器翻譯寫入路徑）**：`vocab_item`／`name` 的機器翻譯由 `vocab_translation_service` 寫入：`name_en` 寫在原欄，側表寫 `source='machine'`、`translated_by=ai_service:模型:prompt`，有規則回報時寫 `note`，稽核動作 `name_en_machine_translate`。不新增欄位、不另做覆核流程，覆核走既有英文覆核分頁（`mark_reviewed`，轉 `source='human'`）。`source='machine'` 的譯名在覆核前不當術語表來源。權威見 ADR-040 V5 第二刀。
 
+> **2026-12-17，依審查建議，Howard 授權（D5 補記：詞彙名稱例外）**：英文原名的詞彙（`attributes.name_origin_lang='en'`，`name_en_state=original`）不進英文覆核分頁；其機器中文標記不是 `i18n_review_state` 列。權威見 ADR-040 D4 追記二。
+
 > **2026-12-15，V5 第四刀，依審查建議，Howard 授權（D5 補記：WI 文字，`wi_text`／`text`）**：
 > - **值域加法擴充**：`entity_type` 加 `wi_text`，`field` 加 `text`（migration `v2_0061` 擴充兩個 CHECK）。兩者**必須成對**：`wi_text` 只能搭 `text`，`text` 只能搭 `wi_text`；不成對的組合在 `_scope_key_exists` 視為不存在（404 `I18N_UNKNOWN_SCOPE_KEY`）。`workflow_audit_log.entity_type` 同步加 `wi_text`（覆核留痕）。
 > - **`scope_key`＝`wi_text_translations.id`**（翻譯記憶，一句中文原文一列），**落盤欄 `target_text`**（`_EN_COLUMN_BY_FIELD['text']`）；中文來源是同一列的 `source_text`。譯文不在 `wi_rows` 上，所以 clone、存檔、`content_hash` 都不受影響；中文改了就是另一列、另一個 `scope_key`，舊譯文不會被誤判為已覆核。
@@ -729,6 +731,8 @@ M 格 `pricing_kind` ∈ {`hand`,`foot`}（`m_hand`／`m_foot`）的分量**兩�
 |---|---|---|
 | **A. 機器翻譯先全灌，人工後修** | 英文介面立刻可用；覆核可增量、可指派。代價：上線期間顯示未覆核字串（風險 R1，以 I5＋code 併顯緩解） | ✅ **User 裁決採用** |
 | B. 先出草稿，IE 逐條核准才上線（fail-closed，比照 gold set） | 治理上最乾淨，與既有 gold-review 慣例完全一致。**否決理由（User 立場）**：63 列選項＋59 筆詞彙＝122 條逐條核准，在 IE 手上會排在所有交付之後，實際結果是英文永遠 0%，功能等於沒做。**架構師補充**：gold set 的 fail-closed 有硬理由（草稿會變成 TMU 的標準答案），翻譯沒有——在 I3 成立的前提下，錯的譯文只讓人看得困惑，不讓數字變錯。爆炸半徑不同，治理強度不必相同 | ❌ |
+
+> **2026-12-17，依審查建議，Howard 授權**：詞彙名稱的翻譯權威放寬為雙向（英文原名→機器中文，待覆核標記）；英文原名不進英文覆核分頁。WI 文字與規則選項標籤維持 zh→en。見 ADR-040 D4 追記二。
 
 ### 4.3 譯文的儲存位置（架構師評估，User 未指定）
 

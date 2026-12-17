@@ -12,9 +12,13 @@
 - 升格前再比一次：其間有人建了同名正式詞彙 → 改指到正式詞彙（同 SKU 其他還指著這個候選的列也一起改），候選刪除；
 - 否則候選直接轉正式（`status='active'`，清掉 SKU 範圍，保留 `candidate_source` 並記升格時間與人）。
 
-英文名稱的補齊（翻譯）由 `vocab_translation_service` 做（V5，標「機器翻譯、待覆核」）；這裡只處理中文名，`name_en` 保留呼叫端給的值。
-`names_of` 會把 `name_en` 納入比對，所以機器譯名在覆核前也能讓之後的文字命中這個詞彙（已知，見 ADR-040 V5）；
-合併時機器譯名不記成同義詞（`merge_into`）。
+名稱的補齊（翻譯）由 `vocab_translation_service` 做（V5，標「機器翻譯、待覆核」）；這裡只處理比對與建立，`name_en` 保留呼叫端給的值。
+名稱本身是英文時（Howard 2026-12-17，ADR-040 D4 追記二），翻譯會把原文移到 `name_en`、機器中文寫進 `name_zh`
+（`attributes.name_zh_machine`），並永久記 `attributes.name_origin_lang='en'`。
+- 辨識（候選對候選、升格對正式詞彙）用 `identity_names`：`names_of` 但不含還沒人看過的機器中文——機器中文碰巧等於
+  另一個詞彙的名稱時不能被當成同一個東西。
+- `names_of` 會把 `name_en` 納入比對，所以機器英文譯名在覆核前也能讓之後的文字命中這個詞彙（已知，見 ADR-040 V5）；
+  合併時機器譯名（英文或中文）不記成同義詞（`merge_into`）。
 """
 from __future__ import annotations
 
@@ -62,6 +66,29 @@ def clean_name(text: str) -> str:
     s = "".join(" " if unicodedata.category(c) == "Cc" else c for c in s
                 if unicodedata.category(c) not in {"Cf", "Cs", "Zl", "Zp"})
     return _SPACES.sub(" ", s).strip()[:MAX_NAME]
+
+
+# 「中文名是機器從英文翻的、待覆核」與「名稱原本是英文」記在 attributes（不新增欄位）
+ZH_MACHINE_KEY = "name_zh_machine"
+ORIGIN_KEY = "name_origin_lang"
+
+
+def zh_is_machine(v: WorkVocabItem) -> bool:
+    """中文名是機器從英文翻的、還沒有人改過或確認（值是物件：from_en、by、note）。"""
+    return bool((v.attributes or {}).get(ZH_MACHINE_KEY))
+
+
+def origin_is_en(v: WorkVocabItem) -> bool:
+    """名稱原本是英文（英文名是原文、不是譯文）。確認中文後仍保留。"""
+    return (v.attributes or {}).get(ORIGIN_KEY) == "en"
+
+
+def identity_names(v: WorkVocabItem) -> set[str]:
+    """辨識同一個詞彙用的名稱：`names_of`，但不含還沒人看過的機器中文。"""
+    out = names_of(v)
+    if zh_is_machine(v):
+        out.discard(normalize(v.name_zh))
+    return out
 
 
 async def sku_of_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> uuid.UUID | None:
@@ -206,7 +233,8 @@ async def merge_into(session: AsyncSession, cand: WorkVocabItem, target: WorkVoc
     - 只改這個 SKU **草稿**工時表的列與草稿；已核准／退役的版本不動（它們不會指到候選：核准時已升格）。
     - 物件歸區（`sku_object_zones`）跟著改指：目標在這個 SKU 還沒歸區 → 候選的歸區轉給目標；
       目標已有歸區 → 保留目標的，刪掉候選的。
-    - 候選的中文（與英文）名稱記成正式詞彙的同義詞（`attributes.aliases`，上限 50）。
+    - 候選的中文（與英文）名稱記成正式詞彙的同義詞（`attributes.aliases`，上限 50）；機器譯名（未覆核的英文、
+      未確認的中文）不記。
     - 被改的草稿工時表重算 content_hash（內容雜湊含詞彙 id）；revision 不動，畫面拿舊 id 存檔由 `remap_row_vocab` 兜底。
     """
     from ddm_v2.models.v2.zone import SkuObjectZone
@@ -246,7 +274,9 @@ async def merge_into(session: AsyncSession, cand: WorkVocabItem, target: WorkVoc
 
     st = await i18n_service.get_review_state(session, "vocab_item", str(cand.id), "name")
     en_alias = "" if (st is not None and st.source in ("machine", "legacy_seed", "untranslated")) else (cand.name_en or "")
-    new_aliases = [n for n in (clean_name(cand.name_zh), clean_name(en_alias)) if n]
+    # 候選的中文名若是機器從英文翻的、尚未確認，同理不記
+    zh_alias = "" if zh_is_machine(cand) else cand.name_zh
+    new_aliases = [n for n in (clean_name(zh_alias), clean_name(en_alias)) if n]
     attrs = dict(target.attributes or {})
     aliases = [a for a in (attrs.get("aliases") or []) if isinstance(a, str)]
     for n in new_aliases:
@@ -319,7 +349,7 @@ async def resolve(
         select(WorkVocabItem).where(WorkVocabItem.kind == kind, WorkVocabItem.status == "candidate",
                                     WorkVocabItem.candidate_sku_id == sku_id, WorkVocabItem.deleted_at.is_(None))
     )).scalars():
-        if normalize(c.name_zh) == key:
+        if key in identity_names(c):
             # AI 推定的候選之後在句子裡被明寫：來源升級成明寫（推定只在完全沒有明寫來源時保留）
             if c.candidate_source == "ai_inferred" and source != "ai_inferred":
                 c.candidate_source = source
@@ -371,7 +401,11 @@ async def promote_for_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, 
     now = datetime.now(timezone.utc)
     promoted = merged = 0
     for c in cands:
-        hit = await _active_match(session, c.kind, normalize(c.name_zh))
+        hit = None
+        for key in sorted(identity_names(c)):  # 機器中文不參與：碰巧同名不能被併到別的詞彙
+            hit = await _active_match(session, c.kind, key)
+            if hit is not None:
+                break
         if hit is not None:
             # 其間有人建了同名（或同義詞相同）的正式詞彙：改指過去
             await merge_into(session, c, hit)

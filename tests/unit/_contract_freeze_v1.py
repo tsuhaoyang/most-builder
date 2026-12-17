@@ -87,7 +87,7 @@ FROZEN_LANGUAGE = frozenset({"zh", "en", "mixed"})
 FROZEN_WI_CONTEXT_SOURCE = frozenset({"manual", "imported", "ai_assisted", "system"})
 # ADR-040 D2（v2_0057）：候選物件的來源
 FROZEN_VOCAB_CANDIDATE_SOURCE = frozenset({"ai", "ai_inferred", "rule", "manual", "import"})
-FROZEN_VOCAB_NAME_EN_STATE = frozenset({"missing", "machine", "unverified", "stale", "reviewed"})
+FROZEN_VOCAB_NAME_EN_STATE = frozenset({"missing", "machine", "unverified", "stale", "reviewed", "original"})
 FROZEN_VOCAB_KIND = frozenset({"object", "component", "tool", "from", "to", "hand"})
 FROZEN_I18N_ENTITY_TYPE = frozenset({"rule_option", "vocab_item", "motion_template", "wi_text"})
 FROZEN_I18N_FIELD_NAME = frozenset({"label", "sentence", "name", "text"})
@@ -227,7 +227,7 @@ FROZEN_ROUTING_REASONS = frozenset({
 #   `FROZEN_ROLE_STATUS` → 別名表 ＋ 欄位表（`RoleValue.status`）
 #   `FROZEN_LANGUAGE`   → `WorkInstructionPlan.language` ＋ `PlannerOutput.language`
 EXPECTED_FROZEN_ALIASES = 16  # +CandidateSource（ADR-040 V2）、+NameEnState（ADR-040 V5）
-EXPECTED_FROZEN_ALIAS_MEMBERS = 72  # +5 CandidateSource（ADR-040 V2）、+5 NameEnState、+wi_text／text（ADR-040 V5）
+EXPECTED_FROZEN_ALIAS_MEMBERS = 73  # +5 CandidateSource（ADR-040 V2）、+5 NameEnState、+wi_text／text（ADR-040 V5）、+original（ADR-040 D4 追記二）
 EXPECTED_FROZEN_FIELDS = 10
 EXPECTED_FROZEN_FIELD_MEMBERS = 42
 EXPECTED_FROZEN_ROLE_KEYS = 11

@@ -105,6 +105,27 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
   - 不加量詞的「16 DIMM」可接受但不建議：該句中文不會被 MOST 的數量規則認出。
 - **部署與資料**：MOST 與 ai_service 都部署在正式環境的 A server。ai_service 以團隊提供的 API key 呼叫另一台 server 上的地端模型。資料流為 MOST → ai_service（A server）→ 團隊地端模型 server，全程在公司內部。目前測試用 Howard 本機的地端模型，正式環境改用團隊 API。
 
+### D4 追記二：英文名稱反向翻成中文（2026-12-17，Howard 選 A，依審查建議，Howard 授權）
+
+修訂 D4 與 ADR-032 的「zh-TW 為權威、只做 zh→en」：**只對詞彙名稱**放寬為雙向。WI 文字（`wi_group`、`sub_activity`）與規則選項標籤不變；WI 文字的英→中是另開的後續項目，**尚未做**。
+
+- **判定**：名稱沒有漢字、且有拉丁字母，視為英文名稱。只有數字的名稱跳過（`no_text`）。
+- **寫入**：
+  - 原文原樣移到 `name_en`（經 `clean_name`；不是機器翻譯，不寫覆核側表列；開頭 `=` `+` `@` 拒，記 `invalid`）。
+  - `attributes.name_origin_lang='en'` 永久記錄。
+  - 機器產生的 zh-TW 寫進 `name_zh`，並記 `attributes.name_zh_machine={from_en, by, note}`，`note` 為 `Chinese: machine translation, pending review`。
+  - 模型輸出沒有中文（如型號）時，只填 `name_en`，`name_zh` 不動。
+  - 中文輸出不合格（過長、空白、公式開頭）記 `invalid` 跳過。
+  - 候選的中文名在同 SKU、同 `kind` 內撞名（先查，再以 savepoint 擋唯一索引）記 `zh_conflict`。
+  - 跳過原因 `no_cjk` 保留為相容值（ADR-011，不收窄）。
+- **機器中文標記**：只有人改了 `name_zh`（值不同），或明確確認（`PATCH /vocab/{id}` 帶 `{confirm_name_zh: true}`）才清除。只改英文名稱不清除。確認與修改都留稽核（`name_zh_confirm`／`name_zh_edit`）。
+- **身分比對**：`vocab_candidate_service.identity_names`＝`names_of` 扣掉未確認的機器中文，用於候選對候選的解析與升格比對。機器中文不用來合併，也不記成同義詞（`merge_into` 記英文原文）。
+- **術語表**：未確認的機器中文不進術語表；英文術語比對為整詞。
+- **狀態**：`name_en_state` 加法新增 `original`（英文原名）。英文原名不進英文覆核分頁（`i18n_service` 的候選 SQL 排除）；機器中文標記不是 `i18n_review_state` 列。
+- **工具**：中文名稱的工具仍不翻英文。英文名稱的工具可由按鈕翻成中文（`name_en` 是原文，LB 的 tool_id 來自原文）；改後第一次匯出，tool_id 可能由 `tool_<key>` 變成原文的 snake_case。自動 worker 仍跳過工具。
+- **查詢與畫面**：`GET /vocab?q` 也比對 `name_en`。`VocabNameCell` 同時顯示兩個名稱與狀態，可改名或確認中文，用在步驟 6 的候選面板與主數據管理「詞彙」頁；後者另有「翻譯名稱（N）」按鈕，對啟用中的詞彙執行。
+- **不擋流程**：機器中文不擋寫入、升格、核准，標記留在詞彙上。譯文不進 TMU。
+
 ### D5 假 DSX
 
 - 歸區用的是**區域**座標，所以假 DSX 只需提供幾個代表區域的錨點（現有 7 個物件即可當錨點），不必為每個物件產生座標。
@@ -254,6 +275,8 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - **與其他 ADR 的關係**：外送範圍屬 ADR-037 D7 的翻譯外送例外（第四刀擴到 WI 語句）；自動翻譯只寫「機器翻譯、待覆核」的顯示文字，不進 TMU，不違反 ADR-037 D4。
 - **實跑**（2026-12-15，測試庫，常駐 ai_service，`qwen2.5:7b`）：一輪 20 句全翻好。例：「掃主板序號」→ Scan the motherboard serial number；「電動起子鎖附 CPU 散熱片螺絲 x4」→ Use an electric screwdriver to tighten the CPU heat sink screws x4；「擕除螢幕保護膜」→ Remove the screen protector film。品質仍須人覆核。
 - **已知限制（未做）**：(1) `sub_activity` 的英文已登記翻譯，畫面尚未顯示。(2) 英文未接 Excel／LB 匯出；要接之前須決定核准時是否凍結譯文快照，因為共用譯文可被事後改動。(3) 編輯區草稿的語句不翻。(4) 翻譯記憶不清理孤兒（沒有任何工時表列再用的句子）。(5) en→zh 未做。(6) ai_service 契約 §10.13 的保留期機制仍未提供，上線前須確認：WI 語句會留在 ai_service 的 provenance 與 job 列。(7) 額度只在程序內計數，多 worker 各自計（同第三刀）。
+
+**V5 追記：英文名稱反向翻成中文**（2026-12-17，Howard 選 A，依審查建議，Howard 授權）：詞彙名稱英→中已實作，規則見「D4 追記二」；WI 文字英→中未做。
 
 **V6 完成狀態**（2026-12-11，接 poc006，依審查建議，Howard 授權）：
 - **上線**：ai_service 2026-12-11 通知 `most-wi-motion-parse-poc006` 上線（`qwen2.5:7b`，shadow）。ai_service 只載 `qwen2.5:7b`，`poc005` 不再使用。

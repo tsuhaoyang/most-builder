@@ -27,6 +27,10 @@ import {
   type TemplateFilters,
 } from './api'
 import { I18nReviewTab } from './I18nReviewTab'
+import { VocabNameCell } from './VocabNameCell'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { apiPost } from '../../shared/api/client'
+import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 
 // ── constants ─────────────────────────────────────────────────────────────────
 
@@ -54,7 +58,7 @@ function useDebouncedState(delay = 300): [string, string, (v: string) => void] {
 // ── Tab 1 ─────────────────────────────────────────────────────────────────────
 
 function VocabTab() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { data: me } = useMe()
   const canModify = canEdit(me)
 
@@ -89,6 +93,25 @@ function VocabTab() {
     patch.mutate({ id, body: { is_active: !current } })
   }
 
+  // 補翻譯正式詞彙的名稱（一次最多 40 個，後端回 remaining）；翻不出來的按「修改名稱」自己填
+  const qc = useQueryClient()
+  const missingCount = items.filter(i => i.is_active && i.name_en_state === 'missing').length
+  const [trNote, setTrNote] = useState<string | null>(null)
+  const translate = useMutation({
+    mutationFn: () => apiPost<{ translated: unknown[]; skipped: unknown[]; remaining: number; ai_error: string | null }>(
+      '/api/v2/vocab/translate-names', {}),
+    onSuccess: (r) => {
+      const parts: string[] = []
+      if (r.ai_error) parts.push(t(`cases.candidates.aiError.${['disabled', 'unreachable', 'timeout', 'quota_exceeded', 'circuit_open'].includes(r.ai_error) ? r.ai_error : 'other'}`))
+      if (r.translated.length) parts.push(t('cases.candidates.translateDone', { count: r.translated.length }))
+      if (r.skipped.length) parts.push(t('cases.candidates.translateSkipped', { count: r.skipped.length }))
+      if (r.remaining) parts.push(t('cases.candidates.translateMore', { count: r.remaining }))
+      setTrNote(parts.join(' ') || t('cases.candidates.translateNone'))
+      qc.invalidateQueries({ queryKey: ['vocab-items'] })
+    },
+    onError: (e) => setTrNote(resolveErrorMessage(e, i18n)),
+  })
+
   if (isLoading) return <div className="p-4 text-slate-500 text-sm">{t('masterData.vocab.loading')}</div>
   if (error) return <div className="p-4 text-red-600 text-sm">{t('masterData.loadError', { message: (error as Error).message })}</div>
 
@@ -112,6 +135,12 @@ function VocabTab() {
             <option key={k} value={k}>{kindLabel(t, k)}</option>
           ))}
         </select>
+        {canModify && missingCount > 0 && (
+          <button type="button" className="px-2 py-1 border rounded text-sm disabled:opacity-40" data-testid="vocab-translate"
+            title={t('vocabName.translateHint')} disabled={translate.isPending} onClick={() => translate.mutate()}>
+            {translate.isPending ? t('cases.candidates.translating') : t('vocabName.translateActive', { count: missingCount })}
+          </button>
+        )}
         {canModify && (
           <button
             className="ml-auto px-3 py-1.5 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 disabled:opacity-40"
@@ -155,12 +184,14 @@ function VocabTab() {
         </div>
       )}
 
+      {trNote && <p className="text-xs text-slate-600" role="status" data-testid="vocab-translate-note">{trNote}</p>}
+
       {/* Table */}
       <div className="bg-white rounded-xl border overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="bg-slate-100 text-left text-xs uppercase tracking-wide text-slate-500">
-              <th className="px-3 py-2">name_zh</th>
+              <th className="px-3 py-2">{t('vocabName.zhLabel')} / {t('vocabName.enLabel')}</th>
               <th className="px-3 py-2">kind</th>
               <th className="px-3 py-2">source_system</th>
               <th className="px-3 py-2">{t('masterData.vocab.colStatus')}</th>
@@ -177,7 +208,7 @@ function VocabTab() {
             )}
             {items.map(item => (
               <tr key={item.id} className={`border-t ${item.is_active ? '' : 'opacity-50'}`}>
-                <td className="px-3 py-2 font-medium">{item.name_zh}</td>
+                <td className="px-3 py-2 font-medium"><VocabNameCell item={item} editable={canModify} /></td>
                 <td className="px-3 py-2">
                   <span className="px-1.5 py-0.5 rounded text-xs bg-slate-100 text-slate-700">
                     {kindLabel(t, item.kind)}

@@ -20,7 +20,8 @@ VocabKind = Literal["object", "component", "tool", "from", "to", "hand"]
 CandidateSource = Literal["ai", "ai_inferred", "rule", "manual", "import"]
 # 英文名的狀態（ADR-040 D4、ADR-032 D5／D6）：missing＝待翻譯；machine＝機器翻譯、待覆核；
 # unverified＝有英文名但沒有覆核紀錄（人填或匯入），未覆核；stale＝覆核後中文或譯文又改了；reviewed＝已覆核
-NameEnState = Literal["missing", "machine", "unverified", "stale", "reviewed"]
+# original＝名稱原本是英文，英文名是原文、不是譯文（2026-12-17 起；英文覆核不審它）
+NameEnState = Literal["missing", "machine", "unverified", "stale", "reviewed", "original"]
 
 
 def _blank_to_none(v: str | None) -> str | None:
@@ -45,6 +46,8 @@ class VocabItemIn(BaseModel):
 
 
 class VocabPatchIn(BaseModel):
+    # 確認機器翻的中文名沒問題（不改字）。改中文名（值有變）也會清掉「機器翻譯、待覆核」；只改英文名不會。
+    confirm_name_zh: bool = False
     name_zh: NameZh | None = None
     name_en: NameEn = None
     external_code: Stripped | None = None
@@ -62,6 +65,8 @@ class VocabItemOut(BaseModel):
     status: Literal["active", "candidate"] = "active"  # ADR-040 D2
     candidate_source: CandidateSource | None = None  # ai｜ai_inferred｜rule｜manual｜import；升格後保留
     name_en_state: NameEnState | None = None  # V5；None＝這個回應沒有算
+    # 中文名是機器從英文原名翻的、待覆核（Howard 2026-12-17）；人改過或確認中文名後為 False
+    name_zh_machine: bool = False
 
 
 class CandidateSimilar(BaseModel):
@@ -79,6 +84,7 @@ class CandidateVocabOut(BaseModel):
     name_en: str | None
     candidate_source: CandidateSource | None
     name_en_state: NameEnState | None = None
+    name_zh_machine: bool = False
     row_count: int        # 工時表列（核准時升格）
     draft_row_count: int  # 未寫入的編輯區草稿（寫入工時表後才算）
     similar: list[CandidateSimilar]
@@ -104,11 +110,13 @@ class VocabTranslateIn(BaseModel):
 class VocabTranslatedOut(BaseModel):
     id: uuid.UUID
     name_en: str
+    name_zh: str | None = None  # 英文原名翻成中文時才有
 
 
 class VocabTranslateSkippedOut(BaseModel):
     id: uuid.UUID
-    reason: Literal["changed", "invalid", "failed", "no_cjk", "excluded"]
+    # no_cjk：舊值（2026-12-17 起英文名改為翻成中文，不再回這個），保留以免既有呼叫端解析失敗（ADR-011）
+    reason: Literal["changed", "invalid", "failed", "no_cjk", "excluded", "no_text", "zh_conflict"]
 
 
 class VocabTranslateOut(BaseModel):

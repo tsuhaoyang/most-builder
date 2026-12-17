@@ -11,13 +11,16 @@ import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { dynKey } from '../wi-workbench/distance/DistancePanel'
 import { draftsKey } from '../wi-workbench/drafts/api'
 import { useWiStore } from '../wi-workbench/store'
+import { VocabNameCell } from '../dictionaries/VocabNameCell'
 
 export interface CandidateVocab {
   id: string
   kind: string
   name_zh: string
   name_en: string | null
-  name_en_state: 'missing' | 'machine' | 'stale' | 'reviewed' | null
+  name_en_state: 'missing' | 'machine' | 'unverified' | 'stale' | 'reviewed' | 'original' | null
+  /** 中文名是機器從英文原名翻的、待覆核 */
+  name_zh_machine?: boolean
   candidate_source: string | null
   row_count: number
   draft_row_count: number
@@ -27,7 +30,7 @@ export interface CandidateVocab {
 const NV_OF_KIND: Record<string, 'obj' | 'from' | 'to' | 'component'> = { object: 'obj', from: 'from', to: 'to', component: 'component' }
 
 interface TranslateResult {
-  translated: { id: string; name_en: string }[]
+  translated: { id: string; name_en: string; name_zh?: string | null }[]
   skipped: { id: string; reason: string }[]
   remaining: number
   ai_error: string | null
@@ -91,8 +94,10 @@ export function CandidateVocabPanel({ worksheetId, editable }: { worksheetId: st
   })
 
   const items = Array.isArray(list.data) ? list.data : []
-  // 工具不翻（LB 匯出用英文名產生工具 ID，未覆核的機器譯名不能進去）
-  const missing = items.filter((c) => c.name_en_state === 'missing' && c.kind !== 'tool').map((c) => c.id)
+  // 中文名的工具不翻成英文（LB 匯出用英文名產生工具 ID，未覆核的機器譯名不能進去）；英文名的工具可以翻成中文
+  const hasCjk = (s: string) => /[\u3400-\u9fff\uf900-\ufaff]/.test(s)
+  const missing = items.filter((c) => c.name_en_state === 'missing' && !(c.kind === 'tool' && hasCjk(c.name_zh)))
+    .map((c) => c.id)
   return (
     <div className="space-y-2" data-testid="candidate-vocab">
       <h2 className="font-semibold">{t('cases.candidates.title')}</h2>
@@ -138,13 +143,8 @@ export function CandidateVocabPanel({ worksheetId, editable }: { worksheetId: st
             {items.map((c) => (
               <tr key={c.id} className="border-t" data-testid={`candidate-${c.id}`}>
                 <td className="py-1">{t(dynKey(i18n, 'cases.candidates.kind', c.kind))}</td>
-                <td>
-                  {c.name_zh}{c.name_en ? <span className="text-slate-400"> / {c.name_en}</span> : null}
-                  {c.name_en_state && c.name_en_state !== 'reviewed' && (
-                    <span className="ml-1 rounded bg-amber-50 px-1 text-[10px] text-amber-700" data-testid={`candidate-state-${c.id}`}>
-                      {t(dynKey(i18n, 'cases.candidates.nameState', c.name_en_state))}
-                    </span>
-                  )}
+                <td data-testid={`candidate-state-${c.id}`}>
+                  <VocabNameCell item={c} editable={editable} />
                 </td>
                 <td>{c.candidate_source ? t(dynKey(i18n, 'cases.candidates.source', c.candidate_source)) : '—'}</td>
                 <td>{c.row_count}</td>

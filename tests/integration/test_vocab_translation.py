@@ -151,11 +151,167 @@ async def test_trailing_period_is_dropped_and_failed_items_are_reported(db_sessi
     assert [t.name_en for t in out.translated] == ["Chassis"] and [s.reason for s in out.skipped] == ["failed"]
 
 
-async def test_name_without_chinese_is_skipped_without_calling(db_session):
-    a = await _vocab(db_session, _u("DIMM-"))
+# ═════════ 名稱本身是英文：翻成中文（Howard 2026-12-17） ═════════
+
+async def test_english_name_moves_to_name_en_and_gets_a_machine_chinese_name(db_session):
+    from ddm_v2.services.v2.vocab_candidate_service import names_of, normalize
+
+    a = await _vocab(db_session, _u("SATA Cable "))
+    original = a.name_zh.strip()
+    fake = FakeClient({original: "SATA 線"})
+    out = await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id], runtime=_rt(fake))
+    assert [(t.id, t.name_en, t.name_zh) for t in out.translated] == [(a.id, original, "SATA 線")]
+    await db_session.refresh(a)
+    assert (a.name_zh, a.name_en) == ("SATA 線", original)
+    assert svc.zh_is_machine(a) and a.attributes[svc.ZH_MACHINE_KEY]["from_en"] == original
+    assert normalize(original) in names_of(a), "之後同一個英文字仍對到這個詞彙"
+    assert await _state(db_session, a) == "original", "英文名是原文，不是機器譯名"
+    assert a.attributes[svc.ORIGIN_KEY] == "en"
+    audit = (await db_session.execute(select(WorkflowAuditLog).where(
+        WorkflowAuditLog.entity_id == a.id, WorkflowAuditLog.action == "name_zh_machine_translate"))).scalars().all()
+    assert len(audit) == 1
+
+
+async def test_english_name_whose_translation_has_no_chinese_only_fills_name_en(db_session):
+    a = await _vocab(db_session, _u("K2X"))
+    out = await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id],
+                                            runtime=_rt(FakeClient({a.name_zh: "K2X"})))
+    assert [(t.name_en, t.name_zh) for t in out.translated] == [(a.name_zh, None)]
+    await db_session.refresh(a)
+    assert a.name_en == a.name_zh and not svc.zh_is_machine(a), "型號：中文名不動、不標機器翻譯"
+
+
+async def test_name_without_letters_or_chinese_is_skipped_without_calling(db_session):
+    a = await _vocab(db_session, f"{uuid.uuid4().int % 10**8}-01")
     fake = FakeClient()
     out = await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id], runtime=_rt(fake))
-    assert [s.reason for s in out.skipped] == ["no_cjk"] and fake.calls == []
+    assert [s.reason for s in out.skipped] == ["no_text"] and fake.calls == []
+
+
+async def test_english_tool_names_are_translated_because_name_en_stays_the_original(db_session):
+    tool = await _vocab(db_session, _u("Screwdriver"), kind="tool")
+    out = await svc.translate_missing_names(db_session, actor="IE1", ids=[tool.id],
+                                            runtime=_rt(FakeClient({tool.name_zh: "起子"})))
+    assert [t.id for t in out.translated] == [tool.id]
+    await db_session.refresh(tool)
+    assert tool.name_en == out.translated[0].name_en and tool.name_zh == "起子"
+
+
+async def test_candidate_chinese_name_collision_is_not_written(db_session, client):
+    sku_id = await _sku(db_session)
+    taken = WorkVocabItem(id=uuid.uuid4(), kind="object", name_zh="線材", status="candidate", candidate_sku_id=sku_id)
+    cand = WorkVocabItem(id=uuid.uuid4(), kind="object", name_zh=_u("Cable"), status="candidate", candidate_sku_id=sku_id)
+    db_session.add_all([taken, cand])
+    await db_session.flush()
+    out = await svc.translate_missing_names(db_session, actor="IE1", ids=[cand.id],
+                                            runtime=_rt(FakeClient({cand.name_zh: "線材"})))
+    assert [s.reason for s in out.skipped] == ["zh_conflict"]
+    await db_session.refresh(cand)
+    assert cand.name_en is None and not svc.zh_is_machine(cand)
+
+
+async def test_machine_chinese_names_are_not_used_as_glossary_terms(db_session):
+    a = await _vocab(db_session, _u("Chassis"))
+    await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id], runtime=_rt(FakeClient({a.name_zh: "機箱甲"})))
+    terms = await svc._reviewed_terms(db_session)  # noqa: SLF001
+    assert a.id not in {t.zh for t in terms} and "機箱甲" not in {t.zh for t in terms}
+
+
+async def test_editing_or_confirming_the_chinese_name_clears_the_machine_mark(client, db_session):
+    a = await _vocab(db_session, _u("Bracket"))
+    reset_for_tests(_rt(FakeClient({a.name_zh: "支架"})))
+    r = await client.post("/api/v2/vocab/translate-names", json={"ids": [str(a.id)]})
+    assert r.status_code == 200 and r.json()["translated"][0]["name_zh"] == "支架", r.text
+    listed = (await client.get("/api/v2/vocab", params={"q": "支架"})).json()
+    assert [x["name_zh_machine"] for x in listed if x["id"] == str(a.id)] == [True]
+    # 只改英文名、或送回一樣的中文名：不算看過中文，標示保留
+    p = await client.patch(f"/api/v2/vocab/{a.id}", json={"name_en": "Mounting bracket"})
+    assert p.status_code == 200 and p.json()["name_en"] == "Mounting bracket" and p.json()["name_zh_machine"] is True
+    p = await client.patch(f"/api/v2/vocab/{a.id}", json={"name_zh": "支架"})
+    assert p.json()["name_zh_machine"] is True
+    # 明確確認：清掉標示並留稽核；英文名仍是原文
+    p = await client.patch(f"/api/v2/vocab/{a.id}", json={"confirm_name_zh": True})
+    assert p.status_code == 200 and p.json()["name_zh_machine"] is False, p.text
+    audit = (await db_session.execute(select(WorkflowAuditLog).where(
+        WorkflowAuditLog.entity_id == a.id, WorkflowAuditLog.action == "name_zh_confirm"))).scalars().all()
+    assert len(audit) == 1
+    # 用英文也找得到
+    found = (await client.get("/api/v2/vocab", params={"q": "Mounting"})).json()
+    assert str(a.id) in {x["id"] for x in found}
+
+
+async def test_editing_the_chinese_name_also_clears_the_mark(client, db_session):
+    a = await _vocab(db_session, _u("Plate"))
+    reset_for_tests(_rt(FakeClient({a.name_zh: "板件"})))
+    await client.post("/api/v2/vocab/translate-names", json={"ids": [str(a.id)]})
+    p = await client.patch(f"/api/v2/vocab/{a.id}", json={"name_zh": "金屬板"})
+    assert p.status_code == 200 and p.json()["name_zh_machine"] is False and p.json()["name_zh"] == "金屬板"
+
+
+async def test_invalid_chinese_output_is_skipped_and_formula_originals_are_not_moved(db_session):
+    a = await _vocab(db_session, _u("Clip"))
+    b = await _vocab(db_session, "=" + _u("cmd"))
+    out = await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id, b.id],
+                                            runtime=_rt(FakeClient({a.name_zh: "=SUM(1)", b.name_zh: "命令"})))
+    assert sorted(s.reason for s in out.skipped) == ["invalid", "invalid"]
+    for v in (a, b):
+        await db_session.refresh(v)
+        assert v.name_en is None and not svc.zh_is_machine(v)
+
+
+async def test_english_origin_items_are_not_in_the_english_review_queue(db_session):
+    a = await _vocab(db_session, _u("Spacer"))
+    await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id], runtime=_rt(FakeClient({a.name_zh: "墊片"})))
+    await db_session.flush()
+    rows = await i18n_service.list_translatable_rows(db_session, entity_type="vocab_item")
+    assert str(a.id) not in {r.scope_key for r in rows}, "英文名是原文：不進英文覆核"
+
+
+async def test_candidates_are_recognised_by_their_english_original_after_translation(db_session, client):
+    from ddm_v2.services.v2 import vocab_candidate_service as cand
+
+    sku_id = await _sku(db_session)
+    c = WorkVocabItem(id=uuid.uuid4(), kind="object", name_zh=_u("Riser"), status="candidate", candidate_sku_id=sku_id)
+    db_session.add(c)
+    await db_session.flush()
+    original = c.name_zh
+    await svc.translate_missing_names(db_session, actor="IE1", ids=[c.id], runtime=_rt(FakeClient({original: "轉接卡甲"})))
+    again = await cand.resolve(db_session, sku_id=sku_id, kind="object", text=original, source="ai")
+    assert again is not None and again.id == c.id, "下一句又寫同一個英文名：對到同一個候選，不另建"
+
+
+async def test_machine_chinese_is_not_used_to_merge_and_not_recorded_as_alias(db_session, client):
+    from ddm_v2.services.v2 import vocab_candidate_service as cand
+
+    sku_id = await _sku(db_session)
+    other = await _vocab(db_session, _u("機殼"))  # 正式詞彙：剛好和機器中文同名
+    c = WorkVocabItem(id=uuid.uuid4(), kind="object", name_zh=_u("Shell"), status="candidate", candidate_sku_id=sku_id)
+    db_session.add(c)
+    await db_session.flush()
+    await svc.translate_missing_names(db_session, actor="IE1", ids=[c.id], runtime=_rt(FakeClient({c.name_zh: other.name_zh})))
+    await db_session.refresh(c)
+    assert svc.zh_is_machine(c) and cand.normalize(other.name_zh) not in cand.identity_names(c)
+    target = await _vocab(db_session, _u("外殼"))
+    await cand.merge_into(db_session, c, target)
+    await db_session.refresh(target)
+    aliases = target.attributes.get("aliases") or []
+    assert other.name_zh not in aliases, "機器中文不記成同義詞"
+    assert c.name_en in aliases, "英文原名（不是譯文）記成同義詞"
+
+
+async def _sku(db):
+    from ddm_v2.models.v2.org import Product, Site, Sku
+
+    site = Site(id=uuid.uuid4(), external_code=_u("S"), name_zh="S")
+    db.add(site)
+    await db.flush()
+    prod = Product(id=uuid.uuid4(), site_id=site.id, name_zh="P")
+    db.add(prod)
+    await db.flush()
+    sku = Sku(id=uuid.uuid4(), product_id=prod.id, sku_code=_u("K"), name_zh="K")
+    db.add(sku)
+    await db.flush()
+    return sku.id
 
 
 @pytest.mark.parametrize("kind", [AiServiceErrorKind.UNREACHABLE, AiServiceErrorKind.TIMEOUT,
@@ -230,7 +386,7 @@ async def test_route_translates_and_list_shows_state(client, db_session):
     r = await client.post("/api/v2/vocab/translate-names", json={"ids": [str(a.id)]})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["translated"] == [{"id": str(a.id), "name_en": "Chassis"}] and body["ai_error"] is None
+    assert body["translated"] == [{"id": str(a.id), "name_en": "Chassis", "name_zh": None}] and body["ai_error"] is None
     listed = (await client.get("/api/v2/vocab", params={"q": a.name_zh})).json()
     assert [(x["name_en"], x["name_en_state"]) for x in listed if x["id"] == str(a.id)] == [("Chassis", "machine")]
     # 覆核走既有分頁：標已覆核後狀態變 reviewed
@@ -299,7 +455,7 @@ async def test_tool_kind_is_not_translated(db_session):
     assert [(s.id, s.reason) for s in explicit.skipped] == [(tool.id, "excluded")]
     assert [t.id for t in explicit.translated] == [obj.id]
     allv = await svc.translate_missing_names(db_session, actor="IE1", runtime=_rt(FakeClient()))
-    assert tool.id not in {t.id for t in allv.translated} | {s.id for s in allv.skipped}
+    assert tool.id not in {t.id for t in allv.translated}
     await db_session.refresh(tool)
     assert tool.name_en is None
 
