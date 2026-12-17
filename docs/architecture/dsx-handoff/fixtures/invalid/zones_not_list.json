@@ -1,0 +1,26 @@
+{
+  "mode": "edit",
+  "ready": true,
+  "operator": {
+    "code": "OP-1",
+    "body_center_cm": {
+      "x": 0,
+      "y": 0,
+      "z": 95
+    }
+  },
+  "zones": {},
+  "scene": {
+    "revision": 7,
+    "nodes": [
+      {
+        "id": "n1",
+        "t": [
+          0,
+          0,
+          0
+        ]
+      }
+    ]
+  }
+}

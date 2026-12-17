@@ -1,0 +1,8 @@
+{
+  "mode": "edit",
+  "ready": true,
+  "zones": [],
+  "scene": {
+    "your_scene": "any JSON object"
+  }
+}
