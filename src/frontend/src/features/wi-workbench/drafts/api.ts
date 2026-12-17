@@ -47,8 +47,7 @@ export const usePatchDraft = (wsId: string) =>
 export const useDeleteDraft = (wsId: string) =>
   useDraftMutation(wsId, (id: string) => apiDelete(`/api/v2/worksheet-drafts/${id}`))
 
-// 逐列／整組確認與「寫入工時表」兩個動作已由「確認全部未確認的列」取代（ADR-041 §1；`workRowsApi.useConfirmAll`）。
-// 後端的 drafts/confirm、drafts/commit 端點仍在（標記為 deprecated，供舊整合與測試），前端不再呼叫。
+// 確認與寫入只有一個入口：「確認全部未確認的列」（ADR-041 §1；`workRowsApi.useConfirmAll`）。
 
 export const useBlankFromImport = (wsId: string) =>
   useDraftMutation(wsId, (importRowIds: string[]) =>

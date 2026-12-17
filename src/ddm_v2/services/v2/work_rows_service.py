@@ -154,7 +154,7 @@ async def confirm_all(session: AsyncSession, worksheet_id: uuid.UUID, *, base_re
         raise RowsBlocked(blocked)
     pending = [d.id for d in drafts if d.status == "pending"]
     if pending:
-        await wd.confirm_drafts(session, worksheet_id, draft_ids=pending, group_key=None, actor=actor)
+        await wd.confirm_drafts(session, worksheet_id, draft_ids=pending, actor=actor)
     return await wd.commit_drafts(session, worksheet_id, base_revision=base_revision, actor=actor)
 
 
