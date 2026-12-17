@@ -1,6 +1,6 @@
 {
  "fixture": "server_node_v1",
- "contract_version": "most-lb-csv-v1.1",
+ "contract_version": "most-lb-csv-v1.2",
  "rule_set_code": "MINIMOST_FACTORY_V2",
  "tmu_to_ms": 36,
  "worksheet": {

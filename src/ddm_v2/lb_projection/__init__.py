@@ -1,6 +1,6 @@
 """LB 投影層（`lb_projection`）：MOST worksheet → LB task CSV 的確定性翻譯。
 
-最高原則：`docs/lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md`（`most-lb-csv-v1.1`）。
+最高原則：`docs/lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md`（`most-lb-csv-v1.2`）。
 邊界：`docs/decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md`。
 
 本層**不 import** SQLAlchemy／FastAPI；唯一外部相依是 `most_engine`（TMU 重算）與

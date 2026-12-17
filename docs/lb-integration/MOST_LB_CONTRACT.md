@@ -6,7 +6,7 @@
 > 不一定 MOST 對或 LB 對，討論出標準 SOP 與規範。
 > **狀態**：討論進行中（2026-09-06 起），逐題定案累積。所有結論以實讀 code 為據。
 > **LB 演算法**：CP-SAT + RCPSP（資源受限排程）；站/worker 是 LB 的**輸出**，MOST 提供帶屬性的 DAG 作**輸入**。
-> **正式化（2026-09-11 晚）**：核心規範已收斂為 [`MOST_LB_DATA_CONTRACT_SPEC.md`](MOST_LB_DATA_CONTRACT_SPEC.md)（**最高原則**，`most-lb-csv-v1.1`）＋ [ADR-035](../decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md)（決策邊界）＋ [`LB_PROJECTION_IMPLEMENTATION_PLAN.md`](LB_PROJECTION_IMPLEMENTATION_PLAN.md)（實作書）＋ [`fixtures/`](fixtures/README.md)（黃金驗收）。本文件自此為**討論紀錄**；D1／D7 有追記、新增 D18；與 Spec 衝突以 Spec 為準。
+> **正式化（2026-09-11 晚）**：核心規範已收斂為 [`MOST_LB_DATA_CONTRACT_SPEC.md`](MOST_LB_DATA_CONTRACT_SPEC.md)（**最高原則**，`most-lb-csv-v1.2`）＋ [ADR-035](../decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md)（決策邊界）＋ [`LB_PROJECTION_IMPLEMENTATION_PLAN.md`](LB_PROJECTION_IMPLEMENTATION_PLAN.md)（實作書）＋ [`fixtures/`](fixtures/README.md)（黃金驗收）。本文件自此為**討論紀錄**；D1／D7 有追記、新增 D18；與 Spec 衝突以 Spec 為準。
 > **狀態更新（2026-09-11 定稿）**：核心對齊 D1–D16 已定案並收斂為下方 **§0 正式 SOP**。中低風險項與待 LB 端資訊列於文末。
 
 ---
@@ -35,7 +35,7 @@
 | `atomic_group` | worker_cub（不可拆動作·同一人連續，v2 新增概念） | D4 |
 | `segment` | 批量分攤向量綁定（依附 group；保證參與者+件數一致、不保證工件級） | D9 |
 | `offline_flag` | 純手動標（不自動推）+ 組內傳染 | D12 |
-| `p2` | **不填**（並行人數交 solver） | D10 |
+| `p2`（v1.2 起欄名 `freeze_worker_count`） | **不填**（並行人數交 solver） | D10 |
 | （SIMO） | **待 LB 端加 SIMO 欄**；過渡：從屬列不輸出、主列 duration 含雙手 max | D15 |
 | ~~machine_count/manpower~~ | **不送**（並行是 LB 職責） | D16 |
 | `source_wi_row_id` | v2 `wi_row.id`（跨系統穩定對應鍵，供雙向同步；task_id 不穩定不作對應） | D13 |
@@ -313,12 +313,12 @@ MOST 端不做橋接、只產含 offline 節點的完整 DAG。
 `quantity=8` + `duration_basis=once` + `qty_scope=cyclic`。接受「不保證同一批物件、只保證 A 插 N 鎖 N 且 A 本人」。
 
 **segment 與 group/atomic_group/p2 的維度區別**（新契約 §4 差異表，務必分開標，避免混淆）：
-- `group`＝空間（同站）；`atomic_group`(worker_cub)＝同一人時間連續；`segment`＝批量分攤向量；`p2`＝批量人數鎖。四者正交。
+- `group`＝空間（同站）；`atomic_group`(worker_cub)＝同一人時間連續；`segment`＝批量分攤向量；`p2`（v1.2 起欄名 `freeze_worker_count`）＝批量人數鎖。四者正交。
 
 **segment UX（MOST 端）**：圈選一組**批量 task（Q>1）**設為同 segment；同 segment 必同 group（依附）、
-且 quantity/duration_basis/p2 須一致（D6 式組內傳染 + 匯出前 CsvContractValidator 驗）。
+且 quantity/duration_basis/`freeze_worker_count`（原 p2）須一致（D6 式組內傳染 + 匯出前 CsvContractValidator 驗）。
 
-### D10 — p2：MOST 不填，由 solver 決定人數
+### D10 — p2（v1.2 起欄名 `freeze_worker_count`）：MOST 不填，由 solver 決定人數
 
 （User 裁決 2026-09-09）
 
@@ -326,7 +326,9 @@ MOST 端不做橋接、只產含 offline 節點的完整 DAG。
   「人數鎖」**——只在 `quantity>1` 生效，凍結「這批剛好 k 個 worker 分攤」（`sum(used[w])==k`）。Q=1 時被忽略。
 - **裁決：MOST 一律不填 p2**——目前批量分攤的人數**由 LB solver 自由決定**（不填 = solver 自決）。
 - 註：先前「捨棄 p2」的理由（以為 p2=多人合力、現場無此情境）已被新契約更正；**正確理由是「人數交 solver 決定」**。
-  未來若現場出現「某批必須固定 k 人分攤」的硬需求，再於該批量列補 `p2=k`（k≥2、同 (group,segment) 一致）。
+  未來若現場出現「某批必須固定 k 人分攤」的硬需求，再於該批量列補 `p2=k`（~~k≥2~~、同 (group,segment) 一致）。
+
+> **追記（2026-12-17，Spec v1.2，依審查建議，Howard 授權）**：LB 已把 `p2` 欄更名為 `freeze_worker_count`（LB ADR-032 Stage 1，2026-10-21；LB 不再認得表頭 `p2`），MOST CSV 表頭同步改名。語意以 LB 現況為準：整數 ≥ 1、僅 `quantity>1` 生效（LB engine 對 Q≤1 強制為 None）、同 `(group, segment)` 一致、`1`＝該批由一個人整批做完；舊「Q=1 的 gang、k≥2」語意已退場。上文「Q=1 時被忽略」仍成立。**MOST 一律不填的裁決不變**，欄值恆空。
 
 ### D11 — Quantity（Q>1）的強制硬規則（投影層 CsvContractValidator 必須擋）
 
@@ -335,7 +337,7 @@ MOST 端不做橋接、只產含 offline 節點的完整 DAG。
 Q>1（batch）的列，投影層匯出前必須保證（否則 LB Fail-Fast 拒整份）：
 - **必須有 `group`**（Q>1 無 group → 拒）。
 - **必須有 `duration_basis`**（建議 `once`，`duration` 為一件工時；缺 → 拒）。
-- **同一 `group` 的 `quantity`/`duration_basis` 一致**；同 `(group,segment)` 的 `p2` 一致（本輪 p2 不填，恆一致）。
+- **同一 `group` 的 `quantity`/`duration_basis` 一致**；同 `(group,segment)` 的 `p2`（v1.2 起 `freeze_worker_count`）一致（本輪不填，恆一致）。
 - **Q>1 與 `divisible=1`、tool merge、`atomic_group` 互斥**。
 - Q>1 只支援 LB 的 MULTI_LINE 模式（MOST 端無須處理，但需知此限制）。
 - `qty_scope`/`duration_basis` 值域正確（`auto|setup|cyclic` / `once|lot_total`）。
@@ -479,7 +481,7 @@ spec §6.2「時間÷N」是教學檔轉述、v2 從未實作，且 §13 Q4「N 
 - **乘數**：`frequency` vs slot `repeat_count` 的投影矩陣（Spec §3.2）；單次工時由引擎重算（§3.3）；compiler `resolve_multiplier`（ADR-035 D4）。
 - **工具生命週期**：chain 內確定性狀態機、Pattern A／B 皆支援、`tool_id` 來自詞彙 `name_en`、acquire 列 `action_type` 恆 `pick`、`adjustable` 預設 1、`merge_lock` 標記（Spec §4）。→ 精確化 D2／D3。
 - **分層 DAG**：Level System 是分層模型；層間邊＝`hi_Y < lo_X` 偏序的傳遞縮減；巢狀 cub 以 seq_no 定位；`a/b` 拒收；general 排除；nb 不輸出（Spec §5）。→ 精確化 D8，並明文 `build_output` edges 不可沿用。
-- **欄位**：24 欄（21 LB 標準 ＋ `source_wi_row_id`、`role_type`、`general_role`）順序凍結；`p2`／`complexity_level` 恆空；`qty_scope` 不輸出 `auto`（Spec §6）。
+- **欄位**：24 欄順序凍結；~~21 LB 標準 ＋ `source_wi_row_id`、`role_type`、`general_role`~~（v1.2 起 24 欄全等於 LB 上傳格式，`general_role` 在 `role_type` 前）；`p2`（v1.2 起 `freeze_worker_count`）／`complexity_level` 恆空；`qty_scope` 不輸出 `auto`（Spec §6）。
 - **資料模型**：`level_entries` 加 8 欄 `worker_cub／offline／segment／station_pin／is_general／general_role／merge_lock／action_type`（ADR-035 D7；migration v2_0046）。
 - **驗證**：MOST 端匯出前 E／W 碼＋報告（Spec §8）；過渡守衛「同 tool_id 不得同時出現於 Q>1 與 Q=1 episode」（LB ADR-001 追記缺口）。
 - **黃金 fixture**：`fixtures/server_node_*`，已實跑 LB 端驗證通過；TMU 守恆 2 603.445 TMU＝93 724 ms。
@@ -506,7 +508,7 @@ IE 領域審查（`IE_REVIEW_MOST_LB_CONTRACT.md`）點出的其餘缺口，狀�
 
 1. **merge 分桶鍵 = `action_type`（不是 `action`）**：更正 D1；D2/D3 的 tool merge 需額外產出 `action_type`
    短標籤（pick/scan/put…）作分桶鍵，`action`（narrative）只用於 General task 判定。
-2. **p2 語義**：非「多人合力」，是「批量人數鎖」→ D10（MOST 不填）。
+2. **p2（v1.2 起 `freeze_worker_count`）語義**：非「多人合力」，是「批量人數鎖」→ D10（MOST 不填）。
 3. **segment 保證程度明確**：參與者+件數一致、不保證工件級 → D9。
 4. **移除欄位**：`eligible_worker_types`、`duration_robot_ms`（MOST 不要輸出，LB 從 CSV 不讀）。
 5. **merge 候選完整資格**（§3.2）：`adjustable=1` + 非 offline + `quantity≤1` + 非 atomic_group + 同 `(tool_id, action_type)` +
@@ -519,14 +521,14 @@ IE 領域審查（`IE_REVIEW_MOST_LB_CONTRACT.md`）點出的其餘缺口，狀�
 > 依 User「一個一個來」的節奏。下列為已識別、尚未定案的對齊題目。
 
 ### T1 — 邏輯對齊表：LB 概念 ↔ MOST 概念（語義對齊，命名後做 mapping）
-把 LB 的 `group` / `atomic_group` / `offline_flag` / `quantity`+`qty_scope` / `p2` / `predecessors`
+把 LB 的 `group` / `atomic_group` / `offline_flag` / `quantity`+`qty_scope` / `p2`（現 `freeze_worker_count`）/ `predecessors`
 逐一與 MOST 的 main/sub/cub/nb/level 自由度/frequency 對齊語義。
 **釐清進度**：
 - ✅ v2 cub ↔ LB `group`（不可拆站）；新增 `worker_cub` ↔ LB `atomic_group`（不可拆動作）——**已定案 D4**（正交分開）。
 - ✅ v2 `frequency` ↔ LB `quantity`（單件內重複次數，同義）；投影須拆乘數＋cyclic/setup 半自動——**已定案 D7**。
 - ✅ v2 level 主序/自由度 → LB `predecessors` 顯式 DAG（`~`用上下界框住、`1/3`不做、浮動軟警示、offline 交 LB 橋接）——**已定案 D8**。
 - ✅ `segment`（批量分攤向量綁定）——**已定案 D9**（保證參與者+件數一致、不保證工件級；依附 group）。
-- ✅ `p2`（批量人數鎖）——**已定案 D10**（MOST 不填，solver 自決人數）。
+- ✅ `p2`（現 `freeze_worker_count`，批量人數鎖）——**已定案 D10**（MOST 不填，solver 自決人數）。
 - ✅ `qty_scope`（cyclic/setup）——**已定案 D7**（tool_action 預設 + 使用者可改）。
 - ✅ Q>1 硬規則——**已定案 D11**（必須 group + duration_basis；一致性；互斥）。
 - ✅ `offline_flag` 單列設定 UX——**已定案 D12**（純手動標、不自動推、組內傳染）。

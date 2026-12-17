@@ -1,14 +1,16 @@
 # Line Balance 系統 — Task CSV 輸入契約（給 MOST 系統的整合規格）
 
+> **2026-12-17 對齊（MOST `most-lb-csv-v1.2`，依審查建議，Howard 授權）**：本檔原為 LB 上傳格式的說明複本，`p2` 欄在 LB 已改名為 `freeze_worker_count`（LB ADR-032 Stage 1，2026-10-21；LB `TASK_CSV_COLUMN_DEFS` commit `eb258beb`）。以下 `p2` 相關段落已依 LB 現況改寫；舊表頭 `p2` LB 不再認得，會被當未知欄忽略。
+>
 > **對象**：MOST（工時標準來源系統）的 agent / 開發者。
 > **目的**：讓 MOST 清楚知道要產出什麼樣的 task CSV，才能餵給 Line Balance（下稱 **LB**）系統做產線平衡優化。
 > **關係**：MOST 是**工時標準與資料來源**（產生 task CSV）；LB 是**消費方**（讀 CSV → CP-SAT 求解 → 產出站別/人力/KPI）。本文只描述「LB 需要什麼輸入」，不描述 LB 內部求解演算法細節。
 > **權威來源**：本文內容取自 LB 程式碼與 ADR。若本文與 LB 程式碼衝突，以程式碼為準。逐欄語意與硬規則的查證出處：
 > - 欄位 SSOT 與 header 別名、跨欄驗證：`src/shared/domain/task_csv_columns.py`（`TASK_CSV_COLUMN_DEFS`、`_HEADER_ALIAS_TO_STD`、`map_csv_row_to_task_row_dict`）
 > - CSV 讀取 schema（哪些欄真的會被讀）：`src/optimization/io/reader.py`（`_process_tasks_v2` 的 `CSVSchema`）
-> - CSV→solver 唯一轉換：`src/optimization/algorithms/multi_line_engine/engine.py`（`_to_solver_task`，含 `p2` 閘門在 line 206）
+> - CSV→solver 唯一轉換：`src/optimization/algorithms/multi_line_engine/engine.py`（`_to_solver_task`，含 `freeze_worker_count` 閘門在 line 195）
 > - Quantity lot 契約驗證（Fail-Fast）與 qty_scope 解析：`src/optimization/features/quantity/policy.py`（`validate_quantity_contract`、`_validate_group_quantity`、`resolve_qty_scope`）；值域解析：`src/shared/domain/quantity.py`（`parse_qty_scope`、`parse_duration_basis`）
-> - Quantity lot 求解語意（segment 保證程度、p2 人數鎖）：`middle-earth-pkg/src/multi_line_solver/solver/quantity_lot.py`（`segment_key`、`collect_quantity_segments`）與 `middle-earth-pkg/src/multi_line_solver/solver/constraints.py`（`QuantityLotConstraint`，line 1097–1150）
+> - Quantity lot 求解語意（segment 保證程度、`freeze_worker_count` 人數鎖）：`middle-earth-pkg/src/multi_line_solver/solver/quantity_lot.py`（`segment_key`、`collect_quantity_segments`）與 `middle-earth-pkg/src/multi_line_solver/solver/constraints.py`（`QuantityLotConstraint`，line 1097–1150）
 > - 工具閉包 merge 候選判定：`middle-earth-pkg/src/multi_line_solver/solver/merge_candidate_detector.py`
 > - 決策背景：ADR-001（tool closure）、ADR-006（兩種 parallel）、ADR-008（quantity lot）、ADR-017（atomic group）
 
@@ -109,7 +111,7 @@ LB 是節拍線（paced line）模型：上游站在前一個節拍就已把半�
 | 標準欄名 | 型別 | 預設 | 別名 | 意義 |
 |---|---|---|---|---|
 | `divisible` | bool（0/1） | 0 | splittable, dividable | 是否可被拆給多人分工（R3 split overlay）。與 `quantity>1` 互斥、與 tool `acquire`/`release` 互斥（皆 Fail-Fast，見 §3.9）。 |
-| `p2` | 整數 ≥2 \| 空 | 空 | p2_share_worker_count | **quantity lot 的可選人數鎖**：只在 `quantity>1` 時生效，凍結該 lot 剛好由 k 個 worker 分攤（見 §3.4）。不是通用的「多人平行」旗標。 |
+| `freeze_worker_count` | 整數 ≥1 \| 空 | 空 | freeze_count, segment_worker_count | **quantity lot 的可選人數鎖**：只在 `quantity>1` 時生效，凍結該 lot 剛好由 k 個 worker 分攤（見 §3.4）；`1`＝一個人整批做完。不是通用的「多人平行」旗標。~~舊欄名 `p2`（整數 ≥2，別名 p2_share_worker_count）~~ 已由 LB 退場，表頭 `p2` 不再被辨識（被忽略）。 |
 
 ---
 
@@ -171,18 +173,18 @@ LB 區分兩種「同時作業」，**MOST 要用不同方式表達**：
 
 - **P1（結構平行）**：由 **DAG fork** 自然產生——兩個沒有 predecessor 關係的 task 可被不同 worker 同時做。**MOST 不需要特別標記**，只要 predecessors 正確反映「沒有先後關係」即可。這是「不同工作各做各的」。
 
-- **P2（quantity lot 人數鎖，`p2` 欄）**：**`p2` 不是通用的「多人平行」旗標，而是掛在 quantity lot 上的可選人數鎖**。實況（`engine.py` line 206：`p2=detail.p2 if detail.quantity > 1 else None`；`constraints.py::QuantityLotConstraint`：`model.add(sum(used[w]) == segment.freeze_worker_count)`，其中 `freeze_worker_count = task.p2`）：
-  - **只在 `quantity>1` 時生效**。對 `quantity=1` 的 task，`p2` 被 `_to_solver_task` 直接改成 `None`（忽略）。
+- **P2（quantity lot 人數鎖，`freeze_worker_count` 欄；v1.1 前表頭為 `p2`）**：**`freeze_worker_count` 不是通用的「多人平行」旗標，而是掛在 quantity lot 上的可選人數鎖**。實況（`engine.py` line 195：`freeze_worker_count=detail.freeze_worker_count if detail.quantity > 1 else None`；`constraints.py::QuantityLotConstraint`：`model.add(sum(used[w]) == segment.freeze_worker_count)`；~~其中 `freeze_worker_count = task.p2`~~ 該欄已有專用 CSV 欄，不再借用 `p2`）：
+  - **只在 `quantity>1` 時生效**。對 `quantity=1` 的 task，`freeze_worker_count` 被 `_to_solver_task` 直接改成 `None`（忽略）。
   - 作用：凍結「這個 quantity lot 剛好由 k 個 worker 分攤」。
-    - **不填 `p2`** → solver 自由決定用幾個 worker 分攤這批件數。
-    - **填 `p2=k`** → 硬約束剛好 k 個 worker 參與這個 lot 的分攤（`sum(used[w]) == k`）。
-  - 約束 `p2 ≥ 2`。
-  - 同一 `(group, segment)` 的 `p2` 必須一致（Fail-Fast）。
+    - **不填 `freeze_worker_count`** → solver 自由決定用幾個 worker 分攤這批件數。
+    - **填 `freeze_worker_count=k`** → 硬約束剛好 k 個 worker 參與這個 lot 的分攤（`sum(used[w]) == k`）。
+  - 約束整數 `≥ 1`（`1`＝該批由一個人整批做完；~~`p2 ≥ 2`、Q=1 的 gang 語意~~ 已退場）。
+  - 同一 `(group, segment)` 的 `freeze_worker_count` 必須一致（Fail-Fast）。
 
 **MOST 要做的**：
-- 一般情況不用管 `p2`——留空即可（P1 由 DAG 自然得到；quantity lot 的人數由 solver 決定）。
-- 只有當某個**批量工序（`quantity>1`）**在現場**必須固定用 k 個人分攤**時，才在該 lot 的列標 `p2=k`。
-- **不要**把 `p2` 拿來標 `quantity=1` 的 task（會被忽略），也不要拿它表達「不同工作各做各的」（那是 P1，靠 DAG）。
+- 一般情況不用管 `freeze_worker_count`——留空即可（P1 由 DAG 自然得到；quantity lot 的人數由 solver 決定）。
+- 只有當某個**批量工序（`quantity>1`）**在現場**必須固定用 k 個人分攤**時，才在該 lot 的列標 `freeze_worker_count=k`。
+- **不要**把 `freeze_worker_count` 拿來標 `quantity=1` 的 task（會被忽略），也不要拿它表達「不同工作各做各的」（那是 P1，靠 DAG）。
 
 ### 3.5 Quantity lot（批量分攤，ADR-008）
 
@@ -205,7 +207,7 @@ LB 區分兩種「同時作業」，**MOST 要用不同方式表達**：
 - **Q>1 與 `divisible=1` 互斥**（Fail-Fast）。
 - **Q>1 只支援 MULTI_LINE 模式**（非多線 + Q>1 → `QuantityNotSupportedError`）。
 - **同一 `group` 的 `quantity` 必須一致、`duration_basis` 必須一致**（Fail-Fast，混值即拒）。
-- **同一 `(group, segment)` 的 `p2` 必須一致**（Fail-Fast）。
+- **同一 `(group, segment)` 的 `freeze_worker_count` 必須一致**（Fail-Fast）。
 
 **segment 的保證程度（最需要講清楚，`quantity_lot.py` + `QuantityLotConstraint`）**：
 - segment key = `{group}:{segment}`（**segment 依附 `group`；無 group 時 segment 失效**，因為 key 就湊不出來）。
@@ -262,18 +264,18 @@ LB 區分兩種「同時作業」，**MOST 要用不同方式表達**：
 
 ---
 
-## 4. 三個「綁定」概念 + p2 差異表（務必看懂）
+## 4. 三個「綁定」概念 + `freeze_worker_count`（原 p2）差異表（務必看懂）
 
-MOST 最容易混淆的是 `group`、`atomic_group`、`segment`、`p2` 這四個東西。它們管的是**完全不同的維度**，必須分開標：
+MOST 最容易混淆的是 `group`、`atomic_group`、`segment`、`freeze_worker_count`（原 `p2`）這四個東西。它們管的是**完全不同的維度**，必須分開標：
 
 | 概念 | 管什麼維度 | 綁定內容 | 硬約束 / 生效條件 | 一句話 |
 |---|---|---|---|---|
 | `group` | **空間（在哪一站）** | 同 group ⇒ 同一 station | 恆定硬約束；同組 offline/quantity/duration_basis 須一致 | 「這幾道必須在同一站做」 |
 | `atomic_group` | **同一人的時間連續性** | 同 atomic_group ⇒ 同一 worker 連續完成、期間不插別的工序 | 恆定硬約束；成員 quantity≤1、不得跨多 group、offline 一致、不參與 merge | 「這幾道必須同一個人一氣呵成、中間不能插別的」 |
 | `segment` | **批量怎麼拆（分攤向量）** | 同 `(group, segment)` ⇒ 共用同一組 `units[w]`/`used[w]`（同組人 + 每人件數一致） | 只對 Q>1 有意義；依附 group（無 group 則失效）；**不保證工件級對應** | 「這幾道批量工序，是同一批人、每人分到的件數也對齊」 |
-| `p2` | **這批用幾個人分攤** | 凍結某 quantity lot 剛好 k 個 worker 分攤（`sum(used[w])==k`） | **只對 Q>1 生效**；`p2≥2`；同 `(group,segment)` 須一致；Q=1 時忽略 | 「這批強制剛好 k 個人分」 |
+| `freeze_worker_count` | **這批用幾個人分攤** | 凍結某 quantity lot 剛好 k 個 worker 分攤（`sum(used[w])==k`） | **只對 Q>1 生效**；整數 `≥1`；同 `(group,segment)` 須一致；Q=1 時忽略 | 「這批強制剛好 k 個人分」 |
 
-**為什麼要分開**：一組工序可能「同站」（group）但不必「同人連續」（atomic_group）；可能「批量」（quantity/segment）但不必「鎖人數」（p2）。把它們合成一欄會讓 solver 少了自由度、或承諾了做不到的保證。MOST 只據實標每個維度，其餘交給 solver 決定。
+**為什麼要分開**：一組工序可能「同站」（group）但不必「同人連續」（atomic_group）；可能「批量」（quantity/segment）但不必「鎖人數」（freeze_worker_count）。把它們合成一欄會讓 solver 少了自由度、或承諾了做不到的保證。MOST 只據實標每個維度，其餘交給 solver 決定。
 
 ---
 
@@ -300,12 +302,12 @@ LB 讀 CSV 時會 Fail-Fast（丟錯、不猜）。MOST 產出前務必逐條自
 - [ ] Q>1 不與 `divisible=1` 併用。
 - [ ] Q>1 只用於 MULTI_LINE 模式。
 - [ ] 同一 `group` 的 `quantity`/`duration_basis` 一致。
-- [ ] 同一 `(group, segment)` 的 `p2` 一致。
+- [ ] 同一 `(group, segment)` 的 `freeze_worker_count` 一致。
 - [ ] `qty_scope`/`duration_basis` 值域正確（`auto|setup|cyclic` / `once|lot_total`）。
 
-**p2（quantity lot 人數鎖）**
-- [ ] 只在 `quantity>1` 的列填 `p2`（Q=1 會被忽略）。
-- [ ] `p2` ≥ 2。
+**freeze_worker_count（quantity lot 人數鎖，原 p2）**
+- [ ] 只在 `quantity>1` 的列填 `freeze_worker_count`（Q=1 會被忽略）。
+- [ ] `freeze_worker_count` ≥ 1。
 
 **group（不可拆站）**
 - [ ] 同 group 的 `offline_flag` 一致、批量欄位一致。
@@ -350,13 +352,13 @@ task_id,action,action_type,duration,predecessors,part_id,group,offline_flag,tool
 - task 2–4 是 group 10（必須同站）、掃描槍 tool merge 候選（分桶鍵 `("scanner","pick")` 由 task 2 的 `action_type=pick` 決定；`adjustable=1`）。
 - task 5–6 是 atomic_group 20（插 HDD + 鎖螺絲必須同一人連續做完），且都 `quantity=1`，符合 atomic_group 成員必須 quantity≤1 的規則。
 
-含批量分攤（quantity lot，需 group；示範 cyclic + p2 人數鎖）：
+含批量分攤（quantity lot，需 group；示範 cyclic + 人數鎖 `freeze_worker_count`）：
 ```csv
-task_id,action,action_type,duration,predecessors,group,segment,quantity,qty_scope,duration_basis,p2
+task_id,action,action_type,duration,predecessors,group,segment,quantity,qty_scope,duration_basis,freeze_worker_count
 1,拿起電批,pick,1500,,30,s1,4,setup,once,2
 2,鎖螺絲,screw,800,1,30,s1,4,cyclic,once,2
 ```
-上例：group 30 的 lot 做 4 件（`duration_basis=once`，一件工時）。task 1 是 setup（拿工具，每人只做一次）、task 2 是 cyclic（每件都鎖）。`(group=30, segment=s1)` 共用同一組分攤向量，`p2=2` 鎖定剛好 2 個 worker 分攤這 4 件。**注意**：批量列不可再帶 `atomic_group`、tool merge 或 `divisible=1`（互斥）。
+上例：group 30 的 lot 做 4 件（`duration_basis=once`，一件工時）。task 1 是 setup（拿工具，每人只做一次）、task 2 是 cyclic（每件都鎖）。`(group=30, segment=s1)` 共用同一組分攤向量，`freeze_worker_count=2` 鎖定剛好 2 個 worker 分攤這 4 件。**注意**：批量列不可再帶 `atomic_group`、tool merge 或 `divisible=1`（互斥）。
 
 ---
 
@@ -365,9 +367,9 @@ task_id,action,action_type,duration,predecessors,group,segment,quantity,qty_scop
 1. **產生拓撲排序、id 單調遞增的 task CSV**（predecessor id < 自己 id）。
 2. **每個 task 的 duration 用一致時間單位、填一件工時**（建議 ms 整數）。
 3. **據實標記工具（tool_id/tool_action/action_type/adjustable）**——讓 LB 決定要不要 merge，MOST 不決定合不合。分桶鍵是 `action_type` 不是 `action`。
-4. **正確區分 P1（DAG fork，不用標）與 p2（只對批量生效的人數鎖，非通用平行旗標）**。
-5. **批量用 quantity（+ group/segment/qty_scope/duration_basis），滿足所有 Q>1 硬規則**；不要用 p2 表達「不同工作各做各的」。
-6. **同站需求用 group、不可拆動作用 atomic_group、批量分攤向量用 segment、人數鎖用 p2**，四者管不同維度（見 §4 差異表）。
+4. **正確區分 P1（DAG fork，不用標）與 `freeze_worker_count`（只對批量生效的人數鎖，非通用平行旗標；原 p2）**。
+5. **批量用 quantity（+ group/segment/qty_scope/duration_basis），滿足所有 Q>1 硬規則**；不要用 `freeze_worker_count` 表達「不同工作各做各的」。
+6. **同站需求用 group、不可拆動作用 atomic_group、批量分攤向量用 segment、人數鎖用 `freeze_worker_count`**，四者管不同維度（見 §4 差異表）。
 7. **不要輸出 `eligible_worker_types` / `duration_robot_ms`**——LB 從 CSV 不讀，標了無作用。
 8. **遵守所有互斥規則**（§5），否則 LB 會拒絕整份輸入。
 9. LB 不猜、不修——資料不合理就 Fail-Fast。MOST 端把資料做對，是整合成功的前提。

@@ -1,7 +1,7 @@
-# MOST ↔ Line Balance 資料契約 Spec（`most-lb-csv-v1.1`）
+# MOST ↔ Line Balance 資料契約 Spec（`most-lb-csv-v1.2`）
 
 > **文件類型**：整合資料契約（Data Contract Spec）——**MOST→LB 整合的最高原則**。
-> **版本**：v1.1（2026-09-11；v1.0 → v1.1：新增第 24 欄 `general_role`，見 §5.7／§6／§10）
+> **版本**：v1.2（2026-12-17；v1.0 → v1.1：新增第 24 欄 `general_role`，見 §5.7／§6／§10；v1.1 → v1.2：表頭逐字逐序對齊 LB 的上傳格式，`p2` 更名為 `freeze_worker_count`、`general_role` 與 `role_type` 對調位置，值不變，見 §6／§10／[ADR-035](../decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md) 追記，2026-12-17，依審查建議，Howard 授權）
 > **修訂（2026-09-12，WP6 裁決）**：`action_type` 的來源改為「IE 選填標籤優先、附錄 A 推導為 fallback」（§4.4／§6／附錄 A）；`lb_tags` 新增 `action_type`。契約版本不變。
 > **修訂（2026-09-12，WP3 裁決）**：§3.2／§3.3 新增「分桶」規則（use 段部分格 repeat 合法、須連續）、新碼 `E_REPEAT_NONCONTIGUOUS`；§4.3 修正 2 列 Pattern B 在 N>1 時 slot 6 的歸屬。契約版本不變（語意精確化，不改欄位）。
 > **狀態**：✅ 依 2026-09-11 User 裁決撰寫；由 [ADR-035](../decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md) 鎖定邊界。
@@ -189,8 +189,8 @@ Kahn 拓撲排序，就緒集合以 `(seq_no, part_index)` 最小者優先（par
 
 ## 6. 欄位契約（輸出 24 欄，順序凍結）
 
-**順序**：`task_id, action, part_id, group, atomic_group, duration, predecessors, station_name, action_type, complexity_level, adjustable, fixed_station, offline_flag, tool_id, tool_action, divisible, p2, quantity, segment, qty_scope, duration_basis, source_wi_row_id, role_type, general_role`
-（前 21 欄 = LB `TASK_CSV_COLUMN_DEFS` 順序；後 3 欄為擴充，LB reader 現況忽略未知欄——已實測。）
+**順序**：`task_id, action, part_id, group, atomic_group, duration, predecessors, station_name, action_type, complexity_level, adjustable, fixed_station, offline_flag, tool_id, tool_action, divisible, freeze_worker_count, quantity, segment, qty_scope, duration_basis, source_wi_row_id, general_role, role_type`
+（**v1.2 起 24 欄全部 = LB `TASK_CSV_COLUMN_DEFS`（LB repo `src/shared/domain/task_csv_columns.py`，commit `eb258beb`）的名稱與順序**；MOST 端以 `tests/contract/lb/lb_task_csv_columns.json` 保留一份複本，由 `test_columns_equal_the_lb_upload_format_copy` 比對。LB 改欄時須手動重抄該複本、再升版。~~前 21 欄 = LB `TASK_CSV_COLUMN_DEFS` 順序；後 3 欄為擴充，LB reader 現況忽略未知欄。~~ v1.1 的「前 21 欄＋後 3 欄擴充」說法已作廢：LB 已把 `source_wi_row_id`、`general_role`、`role_type` 納入自己的欄位定義；LB 自己的 `CSVService.process_uploaded_file` 讀黃金檔（34 列）與實際匯出（99 列、24 欄）皆無被忽略的欄。）
 
 | 欄 | 值域 | MOST 來源／推導 | 空值規則 |
 |---|---|---|---|
@@ -210,14 +210,14 @@ Kahn 拓撲排序，就緒集合以 `(seq_no, part_index)` 最小者優先（par
 | `tool_id` | snake_case | §4.4 | 非工具列空 |
 | `tool_action` | acquire/use/release | §4 | 非工具列空；與 `tool_id` 同空同非空 |
 | `divisible` | 0/1 | `splittable`；tool-held 或 Q>1 motion 標 splittable → `E_SPLITTABLE_CONFLICT`。**追記（2026-09-12）**：`splittable` 只存在於投影層輸入（fixture 路徑，為覆蓋 24 欄）；`level_entries` 無此欄、UI 不提供，**產品路徑恆 0**——LB ADR-023 §4：「MOST 不輸出 `divisible`；與 quantity 收斂另立 ADR」。 | 必填 |
-| `p2` | — | **恆空**（D10：人數交 solver；LB 端可自行填） | 空 |
+| `freeze_worker_count` | 整數 ≥ 1 \| 空 | **恆空**（D10：人數交 solver；LB 端可自行填）。v1.2 起欄名由 `p2` 改為此名（LB ADR-032 Stage 1，2026-10-21；LB 不再認得表頭 `p2`）。LB 語意：僅 `quantity > 1` 時生效（LB engine 對 Q≤1 強制為 None）、同一 `(group, segment)` 須一致、`1` ＝該批由一個人整批做完；舊「Q=1 時 `p2 ≥ 2` 的 gang 語意」已退場。MOST 仍不輸出 | 空 |
 | `quantity` | 正整數 | §3.2 | 必填（預設 1） |
 | `segment` | 字串 | `lb_tags.segment`；Q>1 時建議明填；同 segment 必同 cub（`E_SEGMENT_CROSS_GROUP`） | 空可 |
 | `qty_scope` | setup/cyclic | §3.2；**不輸出 `auto`** | Q=1 空 |
 | `duration_basis` | `once` | Q>1 恆 `once` | Q=1 空 |
 | `source_wi_row_id` | UUID | `wi_rows.id`（D13 對應鍵；同 motion 三列相同） | 必填 |
+| `general_role` | take_unit/scanner/transport | `lb_tags.general_role`；僅 general 列有值（§5.7；LB Phase 2 已改讀） | 非 general 空 |
 | `role_type` | human/machine | ~~CM 的 X 格 `x_seconds ≥ 1`（機台製程）→ `machine`；其餘 `human`（D17；LB 現況忽略）~~ **修訂（2026-09-12，Howard 裁決）**：`machine` ⇔ CM ∧ `x_seconds ≥ 1` ∧ `lb_tags.machine_unattended == true`（IE 明確斷言「人不用顧」）；其餘一律 `human`（含 `machine_unattended` 為 null／false）。理由：X 格只有秒數，不知道人走不走得開（黃金 N2「握著擋板熱熔」即為看顧中的機台時間）；保守預設避免 LB 人力偏樂觀。LB 端另有求解政策 `unattended_machine_policy`（free／busy，ADR-023 D9 追記）決定 `machine` 是否真的不佔人——**事實在 MOST、政策在 LB**。v1 已知近似：`machine` 列的 A B G M I 人工格（黃金三列 0.11–0.65 s）併入機台時間、不佔人；拆列見 §11。 | 必填 |
-| `general_role` | take_unit/scanner/transport | `lb_tags.general_role`；僅 general 列有值（§5.7；LB 現況忽略，Phase 2 改讀） | 非 general 空 |
 
 ---
 
@@ -231,6 +231,7 @@ Kahn 拓撲排序，就緒集合以 `(seq_no, part_index)` 最小者優先（par
 6. **取放等長**：同 `tool_id` 所有 acquire 列 `duration` 相等；release 相等。
 7. **過渡期守衛（LB ADR-001 追記缺口）**：同一 `tool_id` 不得同時出現在 Q>1 episode 與 Q=1 episode → `E_TOOL_ID_SHARED_ACROSS_LOT`（提示：為批量情境另立詞彙，如 `electric_driver_lot`）。**降級條件：LB `feature/most-integration-phase2` 合入 master 後**（`detect_merge_candidates` 修好、過渡缺口消除）方可降為 W；在此之前**維持 E**（擋匯出），不得提前降級。
 8. **表頭凍結**：24 欄名與順序 ＝ §6；任何變動 ＝ `contract_version` 升版 ＋ LB 契約同步。
+9. **表頭須等於 LB 上傳格式**（2026-12-17，Howard：「LB csv 必須長得像 LB 的上傳檔」）：`COLUMNS` 必須與 LB `TASK_CSV_COLUMN_DEFS` 逐字逐序相等；MOST 不得自行增欄、改名或改序。LB 改欄時，先手動重抄 `tests/contract/lb/lb_task_csv_columns.json`，再依 §10 升版。
 
 ---
 
@@ -277,14 +278,14 @@ Kahn 拓撲排序，就緒集合以 `(seq_no, part_index)` 最小者優先（par
 ### 8.2 匯出報告（與 CSV 同時產出）
 
 ```json
-{ "contract_version": "most-lb-csv-v1.1", "worksheet_id": "...", "revision_no": 7, "rule_set_code": "MINIMOST_FACTORY_V2",
+{ "contract_version": "most-lb-csv-v1.2", "worksheet_id": "...", "revision_no": 7, "rule_set_code": "MINIMOST_FACTORY_V2",
   "rows_in": 24, "rows_simo_collapsed": [], "tasks_out": 34,
   "tmu_total_most": 2603.445, "ms_total_lb_one_worker": 93724,
   "groups": {"30": [11,12], "40": [13,14,15], "10": [22,23,24,25,26,27], "11": [28,29,30]},
   "atomic_groups": {"20": [16,17,18], "21": [28,29,30]},
   "tool_episodes": [{"tool_id":"scanner","acquire":4,"use":[5],"release":6}, ...],
   "warnings": [{"code":"W_...","wi_row_id":"...","message":"..."}],
-  "nb_dropped": [], "columns": ["task_id", "...", "role_type"] }
+  "nb_dropped": [], "columns": ["task_id", "...", "general_role", "role_type"] }
 ```
 
 > **報告加法欄位（2026-09-12，實作書 `LEVEL_SYSTEM_JOB_UX`）：** `errors[]`／`warnings[]` 各項可帶 `params`（結構化參數，供前端組使用者語言句；訊息字串不變）；新增 `rows[]`（每列摘要：`wi_row_id`／`task_ids`／`tool_id`／`parts`／`repeat_n`／`frequency`／`quantity`／`qty_scope`／`x_seconds`／`is_general`／`general_role`／`duration_ms_total`）、`hints[]`（確定性提示，種類見實作書 §7.2）、`tasks[]`（僅 `include_tasks=true` 時）。皆為加法欄位——**CSV 24 欄與 `contract_version` 不變**。（§6 `divisible` 列的追記已由架構師加，不重寫。）
@@ -303,9 +304,10 @@ Kahn 拓撲排序，就緒集合以 `(seq_no, part_index)` 最小者優先（par
 
 ## 10. 版本規則
 
-- `contract_version` 字串進匯出報告；CSV 本體無 metadata。**版本字串的唯一權威是本檔 §0 的標題**（現為 `most-lb-csv-v1.1`）；`emit.CONTRACT_VERSION`、§8.2 報告、fixture `contract_version`、freeze test 四處必須與之相等。
+- `contract_version` 字串進匯出報告；CSV 本體無 metadata。**版本字串的唯一權威是本檔 §0 的標題**（現為 `most-lb-csv-v1.2`）；`emit.CONTRACT_VERSION`、§8.2 報告、fixture `contract_version`、freeze test 四處必須與之相等。
 - **加欄**（尾端、LB 忽略）＝ minor（v1.x），仍須同步 LB 契約「保留欄位」表。**改名／改序／改語意／刪欄**＝ major（v2），須新 ADR ＋ LB 端同步落地後才切換。
-- 表頭凍結測試（實作書 WP10）是升版的唯一開關。
+- **v1.2 的升版屬「追上 LB 已落地的格式」（catch-up）**：LB 已在自己的上傳格式把 `p2` 改名為 `freeze_worker_count` 並定了欄序，MOST 為對齊而改名、改序，依上條字面是 major；Howard 2026-12-17 授權記為 minor v1.2，理由是 LB 早已採用此格式（LB 不再認得 `p2` 表頭），MOST 只是補上，沒有任何值或語意由 MOST 單方改動，也沒有「LB 端同步落地後才切換」的先後問題。此為單次例外，依據見 [ADR-035](../decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md) 追記；之後 MOST 單方改名／改序仍照上條走 major。
+- 表頭凍結測試（實作書 WP10）是升版的唯一開關；v1.2 起另有 `test_columns_equal_the_lb_upload_format_copy` 比對 LB 欄位定義複本。
 
 ---
 
@@ -316,12 +318,12 @@ Kahn 拓撲排序，就緒集合以 `(seq_no, part_index)` 最小者優先（par
 | `source_wi_row_id` | v1 已輸出 | ~~LB 需保留並在回寫（D13）帶回~~ **LB Phase 2 已消費，並經回寫 `rows[].source_wi_row_id` 帶回**（LB `5082aa6`、`adb750b`＋`631e3a5`；於 `feature/most-integration-phase2`，尚未合入 LB master） |
 | `role_type` | v1 已輸出；2026-09-12 規則修訂為需 `machine_unattended` 斷言（§6） | ~~LB Phase 2 WP-L9 消費：`machine` 不佔 worker、仍進站 makespan；求解政策 `unattended_machine_policy` 可整批降級為 busy（ADR-023 D9 追記）~~ **LB Phase 2 已消費**：`machine` 不佔 worker、進站節拍；求解政策 `unattended_machine_policy`（free／busy）；回寫帶 `unattended_machine_policy` 與 `unattended_machine_policy_source`（`persisted`／`defaulted`）（LB `dee1809..d267e43`、`e4e626c`、`02dba21`） |
 | `machine` 列拆成「人工前段（A B G M）／X／人工後段（I A）」 | 未做（v1 近似：整列不佔人） | Phase 3：沿工具拆列的分桶機制（§3.3）新增 machine 分解；黃金 task 數會變 |
-| `general_role` | v1.1 已輸出 | ~~LB Phase 2 以此取代 `part_id=General` ∧ 無 pred ∧ `action` 關鍵字三欄魔術值~~ **LB Phase 2 已以此取代 `part_id=General`＋關鍵字判定**（舊路徑降為相容路徑並記警告）（LB `2b5b961`） |
+| `general_role` | v1.1 已輸出；v1.2 起位置在 `role_type` 之前（對齊 LB） | ~~LB Phase 2 以此取代 `part_id=General` ∧ 無 pred ∧ `action` 關鍵字三欄魔術值~~ **LB Phase 2 已以此取代 `part_id=General`＋關鍵字判定**（舊路徑降為相容路徑並記警告）（LB `2b5b961`） |
 | `simo_group` | 未輸出 | ~~LB 加欄＋max 計算後，MOST 從屬列改為輸出（D15）~~ **LB 暫緩、不實作（ADR-023 D10 追記）**：LB 原設計取 max，與 MOST ADR-020「SIMO 標記列貢獻 0」相反。MOST **維持不輸出從屬列，此為定案而非過渡**。重啟前提：MOST 持久化 `simo_with_row_id`、代表＝主列、不取 max（LB `c3ee94a`） |
 | `nb`（不可同站） | 丟棄＋W | LB 加 `max_per_station` 類約束 |
 | `wi_group` | 未輸出 | 待 WI 層物件在 worksheet 情境有穩定 id |
-| `p2` | 恆空 | ~~LB 端規劃者覆蓋~~ **MOST 維持恆空**；LB 值域：Q=1 需 `p2 ≥ 2`、Q>1 可 `p2 ≥ 1`（LB `e3fb862`） |
-| 「lot 必須同一人一氣完成」 | ~~不可表達~~ **LB 已支援** | ~~LB 允許 `p2=1` 或 atomic 對 Q>1 定義為 Σused=1~~ **LB 已支援 Q>1 的 `p2=1`（該批由恰一人完成）**（LB `e3fb862`） |
+| `freeze_worker_count`（v1.1 前稱 `p2`） | 恆空 | ~~LB 端規劃者覆蓋~~ **MOST 維持恆空**；~~LB 值域：Q=1 需 `p2 ≥ 2`、Q>1 可 `p2 ≥ 1`（LB `e3fb862`）~~ **LB 現值域（ADR-032 Stage 1，2026-10-21）**：整數 ≥ 1，僅 `quantity > 1` 時生效，同 `(group, segment)` 一致；Q=1 的舊 gang 語意已退場 |
+| 「lot 必須同一人一氣完成」 | ~~不可表達~~ **LB 已支援** | ~~LB 允許 `p2=1` 或 atomic 對 Q>1 定義為 Σused=1~~ **LB 已支援 Q>1 的 `freeze_worker_count=1`（該批由恰一人完成；原稱 `p2=1`）**（LB `e3fb862`） |
 | `complexity_level` | 恆空 | ~~LB 擬刪~~ **LB 已退出求解路徑，僅顯示**（LB `139c9fe`） |
 | **回寫契約 `lb-most-writeback-v1`** | ~~MOST 端消費尚未實作~~ **MOST 端已消費**（[ADR-036](../decisions/ADR-036-lb-writeback-consumption.md)；實作見 [`LB_WRITEBACK_CONSUMPTION_IMPLEMENTATION_SPEC.md`](LB_WRITEBACK_CONSUMPTION_IMPLEMENTATION_SPEC.md)；分支 `feature/lb-writeback`，未合入） | **LB 已提供純讀端點 `GET …/results/{result_id}/writeback`**（扁平 `rows[]`，每 task 一筆；`workers` 為清單；不含結構欄與 SIMO 從屬列）（LB `adb750b`、`631e3a5`、`02dba21`）。~~待 LB 補：`rows[].qty_scope`（補上前 MOST 件數為推算值）~~ **LB 已補**（`64e4abd`，2026-09-21；MOST 件數改走 cyclic 確定值，見 ADR-036 §2「D6 件數修訂」）。~~**待 MOST 消費**：LB 頂層 `export_warnings`（LB `bb0d340`）→ [BL-ENG-10](../BACKLOG.md)~~ **MOST 已消費** LB 頂層 `export_warnings`（LB `bb0d340`；MOST `707d0c0`，2026-09-22）：規則見實作書 §2 B4-6，仍存在的已知限制見實作書 §7 (h) |
 

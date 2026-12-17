@@ -2,12 +2,12 @@
 // 才有）原封不動列成 24 欄表格。純顯示，不寫回。表頭順序＝後端 emit.COLUMNS（前端硬編，後端才是權威）。
 import type { LbReport } from './api'
 
-// 後端 emit.COLUMNS 的 24 欄（順序凍結，ADR-035 契約）。
+// 後端 emit.COLUMNS 的 24 欄（順序凍結，＝LB 上傳格式，契約 most-lb-csv-v1.2）。
 const COLUMNS = [
   'task_id', 'action', 'part_id', 'group', 'atomic_group', 'duration', 'predecessors',
   'station_name', 'action_type', 'complexity_level', 'adjustable', 'fixed_station',
-  'offline_flag', 'tool_id', 'tool_action', 'divisible', 'p2', 'quantity', 'segment',
-  'qty_scope', 'duration_basis', 'source_wi_row_id', 'role_type', 'general_role',
+  'offline_flag', 'tool_id', 'tool_action', 'divisible', 'freeze_worker_count', 'quantity', 'segment',
+  'qty_scope', 'duration_basis', 'source_wi_row_id', 'general_role', 'role_type',
 ] as const
 
 interface Props {

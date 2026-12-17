@@ -56,12 +56,12 @@ src/ddm_v2/lb_projection/
 - 新建 `src/ddm_v2/lb_projection/` 上述檔案（可先空實作）。
 - `emit.py`：
   ```python
-  CONTRACT_VERSION = "most-lb-csv-v1.1"   # Spec §0 標題為版本權威；報告 §8.2 同字串
+  CONTRACT_VERSION = "most-lb-csv-v1.2"   # Spec §0 標題為版本權威；報告 §8.2 同字串（v1.2，2026-12-17：表頭對齊 LB 上傳格式）
   COLUMNS: tuple[str, ...] = ("task_id","action","part_id","group","atomic_group","duration","predecessors",
       "station_name","action_type","complexity_level","adjustable","fixed_station","offline_flag","tool_id",
-      "tool_action","divisible","p2","quantity","segment","qty_scope","duration_basis","source_wi_row_id","role_type","general_role")
+      "tool_action","divisible","freeze_worker_count","quantity","segment","qty_scope","duration_basis","source_wi_row_id","general_role","role_type")   # v1.2：~~"p2"~~ 改名 freeze_worker_count；general_role 在 role_type 前
   ```
-- 測試 `tests/unit/test_lb_projection_contract_freeze.py`：`COLUMNS` 與上列**逐字相等**；`server_node_tasks.expected.csv` 第一行 == `",".join(COLUMNS)`。任何人動表頭必先改這個測試＝升版（Spec §10）。
+- 測試 `tests/unit/test_lb_projection_contract_freeze.py`：`COLUMNS` 與上列**逐字相等**，並與 LB 欄位定義複本 `tests/contract/lb/lb_task_csv_columns.json` 相等（`test_columns_equal_the_lb_upload_format_copy`）；`server_node_tasks.expected.csv` 第一行 == `",".join(COLUMNS)`。任何人動表頭必先改這個測試＝升版（Spec §10）。
 - 出處：Spec §6、§10。
 
 ### WP1 資料模型：`level_entries` 八個 LB 標記欄
@@ -285,7 +285,7 @@ WP1／WP9 與投影層核心（WP2–7）互不相依，可平行。**WP6 golden
 
 1. 投影層**不得**做 TMU 加減乘除以外的推導（單次工時只能來自引擎重算或 fixture 靜態值）。
 2. **不得**用敘事文字、`sub_activity`、`key_parts` 猜工具／群組／setup-cyclic；唯一訊號是 `kind='tool'`、`countersignature`、`repeat_count`、`frequency`、六個 LB 標記欄。
-3. **不得**輸出 `p2`、`complexity_level`、`qty_scope=auto`、`machine_count`、`manpower`。
+3. **不得**輸出（填值）`freeze_worker_count`（v1.1 前稱 `p2`；欄在、值恆空）、`complexity_level`、`qty_scope=auto`、`machine_count`、`manpower`。
 4. **不得**沿用 `level.build_output().precedence_edges`。
 5. **不得**改 `COLUMNS` 順序／名稱而不升 `CONTRACT_VERSION`。
 6. **不得**為了測試變綠修改 `fixtures/*.expected.csv`；先對照 Spec 找出哪一條規則說應該不同，回報 User。

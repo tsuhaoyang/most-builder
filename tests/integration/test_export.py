@@ -186,7 +186,7 @@ async def test_export_lb_report_200_with_warnings(client):
     body = rep.json()
     assert "tasks_out" in body and "groups" in body and "atomic_groups" in body
     assert "errors" in body and "warnings" in body
-    assert body["contract_version"] == "most-lb-csv-v1.1"
+    assert body["contract_version"] == "most-lb-csv-v1.2"
 
 
 async def test_export_lb_api_payload_shape(client):
