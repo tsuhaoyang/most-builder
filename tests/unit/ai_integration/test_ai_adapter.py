@@ -174,7 +174,7 @@ async def test_unexpected_mapper_exception_degrades_to_contract_mismatch(
     """mapper 對不預期的形狀拋任何例外，都要變成該筆 failed，不能穿出 port（ADR-037 D2）。"""
     import ddm_v2.ai_integration.adapter as adapter_mod
 
-    def boom(_content, _allow):
+    def boom(_content, _allow, **_kw):
         raise KeyError("SECRET-RESPONSE-VALUE")
 
     monkeypatch.setattr(adapter_mod, "map_content", boom)
@@ -202,3 +202,43 @@ async def test_poc004_sends_its_constrained_schema():
     assert body["bundle_code"] == "most-wi-motion-parse-poc004"
     assert body["json_schema"] == wi_motion_parse_schema("most-wi-motion-parse-poc004")
     assert body["json_schema"] != wi_motion_parse_schema("most-wi-motion-parse-poc003")
+
+
+def _poc007_reply(**motion_extra) -> Reply:
+    from fakes.ai_service_app import golden_cases
+
+    body = golden_cases()["fewshot-zh-0"]["response"]
+    motion = {**body["content"]["motions"][0], "from": "料架", "to": "流水線", "component": None, **motion_extra}
+    prov = {**body["provenance"], "bundle_code": "most-wi-motion-parse-poc007", "model_requested": "qwen2.5:7b",
+            "model_served": "qwen2.5:7b"}
+    return Reply(200, {**body, "content": {"motions": [motion]}, "provenance": prov})
+
+
+async def _poc007_parser(fake: FakeAiService) -> AiServiceWiParser:
+    async def no_sleep(_s: float) -> None:
+        return None
+
+    cfg = load_config({**ENV, "DDM_AI_SERVICE_BUNDLE_CODE": "most-wi-motion-parse-poc007"})
+    return AiServiceWiParser(AiServiceClient(cfg, transport=httpx.ASGITransport(app=fake.app()), resolver=_private,
+                                             sleep=no_sleep))
+
+
+async def test_poc007_sends_the_v3_schema_and_derives_inferred_from_the_sentence():
+    fake = FakeAiService(script=[_poc007_reply()])
+    parser = await _poc007_parser(fake)
+    (res,) = await parser.parse([_req(text="從料架拿取假DIMM")], allow_lists=ALLOW, lane="interactive")
+    body = fake.received[0]["body"]
+    assert body["bundle_code"] == "most-wi-motion-parse-poc007"
+    assert body["json_schema"] == wi_motion_parse_schema("most-wi-motion-parse-poc007")
+    assert body["json_schema"] != wi_motion_parse_schema("most-wi-motion-parse-poc006")
+    (m,) = res.motions
+    assert (m.from_text, m.from_inferred) == ("料架", False), "原句有『料架』"
+    assert (m.to_text, m.to_inferred) == ("流水線", True), "原句沒寫『流水線』"
+
+
+async def test_poc007_simplified_chinese_422_degrades_the_item_to_the_rule_parser():
+    """ai_service 的簡體 validator 重試後仍違規 → 422 SCHEMA_VALIDATION_FAILED；MOST 降級為規則解析，不讓例外穿出。"""
+    fake = FakeAiService(script=[Reply(422, error_body("SCHEMA_VALIDATION_FAILED"))])
+    parser = await _poc007_parser(fake)
+    (res,) = await parser.parse([_req(text="从料架拿取螺丝")], allow_lists=ALLOW, lane="interactive")
+    assert res.status == "failed" and res.error_kind is AiServiceErrorKind.MODEL_OUTPUT_INVALID

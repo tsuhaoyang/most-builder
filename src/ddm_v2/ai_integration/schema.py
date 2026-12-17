@@ -11,6 +11,9 @@ ai_service 的 `structured-completion` 要求呼叫端送 `json_schema`（服務
   上游若讓 poc005 的 schema 與 poc004 分岔，要拆成獨立複本檔。
 - poc006：`wi-motion-parse-v2.constrained.schema.json`，ai_service main `658d5d4`（2026-12-11 複製；S-097）。
   motion 多 `from`／`to`／`component`（string|null）與 `from_inferred`／`to_inferred`（boolean），其他不變。
+- poc007：`wi-motion-parse-v3.constrained.schema.json`，ai_service main `6ee900d`（檔案最後修改於 `0af29e0`，2026-12-17 複製；
+  S-106）。motion 拿掉 `from_inferred`／`to_inferred`，GM 的 `to` 必填非 null，CM 有移動起點時可填 `from`。
+  「推定」改由 MOST 以原句判斷（`mapper.is_inferred`，依 ai_service 契約 §3.5.6 的比對規則），所以這個 bundle 的 `derive_inferred=True`。
 
 複本是漂移風險：ai_service 改 schema＝發新 bundle code（ai_service ADR-011 D5）。換 bundle 時
 必須在 `SCHEMAS` 加上該 bundle 的複本、sha256 與來源 commit；`tests/contract/ai_service/` 會在 hash 不符時變紅。
@@ -36,6 +39,9 @@ class VendoredSchema:
     source_commit: str
     # bundle 的用途：`validate_config` 依此擋「把翻譯 bundle 設成解析 bundle」這類設定錯誤
     kind: str = WI_MOTION_PARSE
+    # True＝輸出沒有 `*_inferred`，「句子沒寫、模型推定」由 MOST 拿原句比對判斷（poc007 起；ai_service 契約 §3.5.6）。
+    # False＝沿用模型自報的旗標（poc006，不可靠，只用來標示）。
+    derive_inferred: bool = False
 
 
 _DIR = Path(__file__).parent / "schemas"
@@ -69,6 +75,14 @@ SCHEMAS: dict[str, VendoredSchema] = {
         _DIR / "wi-motion-parse-v2.constrained.schema.json",
         "738bfc9e827906455dd5651bb864bc1f67ae1c9d16aad62e4556c3ae0f9506fc",
         "658d5d4",
+    ),
+    # S-106（ADR-040 V6 後續）：拿掉 *_inferred（MOST 以原句判斷）、GM `to` 必填、CM 有移動起點可填 `from`、中文輸出一律繁體
+    # （簡體經 ai_service validator 檢查，重試後仍違規回 422，MOST 降級為規則解析）。只走路徑 A；路徑 B 不得用。
+    "most-wi-motion-parse-poc007": VendoredSchema(
+        _DIR / "wi-motion-parse-v3.constrained.schema.json",
+        "e6b328bb78eace6da376250b725e66352209af93f26e042cf630e61921faa862",
+        "6ee900d",
+        derive_inferred=True,
     ),
     # V5（ADR-040 D4）：中↔英短文字翻譯。ai_service main 064e88c（檔案最後修改於 15293b7），2026-12-12 複製。
     # 輸出只有 {"translation": string}（1–8000 字元）。只供流程驗證（qwen2.5:7b），譯文標「機器翻譯、待覆核」。
@@ -125,3 +139,8 @@ def bundle_schema(bundle_code: str) -> dict[str, Any]:
 
 def bundle_kind(bundle_code: str) -> str:
     return _entry(bundle_code).kind
+
+
+def derives_inferred(bundle_code: str) -> bool:
+    """這個 bundle 的輸出沒有 `*_inferred`，推定要由 MOST 拿原句判斷（poc007 起）。"""
+    return _entry(bundle_code).derive_inferred

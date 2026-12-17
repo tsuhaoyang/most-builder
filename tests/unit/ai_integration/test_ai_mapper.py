@@ -249,3 +249,46 @@ def test_poc006_bad_values_become_none_with_issue():
 def test_old_bundles_without_the_new_keys_still_map():
     (a,), _ = map_content(_content(GM), ALLOW)
     assert (a.from_text, a.to_text, a.component_text, a.from_inferred, a.to_inferred) == (None, None, None, False, False)
+
+
+# ═════════ poc007（S-106）：沒有 *_inferred，推定由原句比對決定 ═════════
+
+from ddm_v2.ai_integration.mapper import is_inferred  # noqa: E402
+
+
+@pytest.mark.parametrize(("value", "sentence", "expected"), [
+    ("料盒", "從料盒拿取螺絲", False),            # 句中有寫＝明文
+    ("料盒", "從料架拿取螺絲", True),             # 句中沒寫＝模型推定
+    ("DIMM 槽", "放到ＤＩＭＭ槽", False),         # 全形轉半形、去空白、英文不分大小寫
+    ("dimm槽", "放到 DIMM 槽", False),
+    ("治具", "放到 治 具", False),                # 句中夾空白也算有寫
+    (None, "任何句子", False),                    # 沒有值就沒有「推定」可言
+    ("料盒", "從料\u200b盒拿取", False),          # 原句夾零寬字元（貼自 Excel）仍算有寫
+    ("\u3164\u200b", "任何句子", True),          # 正規化後什麼都不剩＝沒有可比對的字，當推定
+    ("place", "Place on the fixture", False),
+    ("治具", "place on the fixture", True),       # 英文句配中文值：值不在句中＝推定（偏安全）
+    ("槽", "放到主板的插槽", False),               # 已知限制：短字串碰巧命中會被判明文（只影響標示，不進 TMU）
+])
+def test_is_inferred_compares_the_normalized_value_with_the_sentence(value, sentence, expected):
+    assert is_inferred(value, sentence) is expected
+
+
+def test_with_a_source_text_the_inferred_flags_come_from_the_sentence_not_from_the_model():
+    gm = {**GM, "from": "料盒", "to": "主板", "component": None, "from_inferred": False, "to_inferred": True}
+    cm = {**CM, "from": "治具", "to": "機箱", "component": None}
+    (a, b), _ = map_content({"motions": [gm, cm]}, ALLOW, source_text="從料盒拿取螺絲放到機箱")
+    assert (a.from_inferred, a.to_inferred) == (False, True), "模型自報被忽略：『主板』句中沒有 → 推定"
+    assert (b.from_inferred, b.to_inferred) == (True, False), "CM 的 from 也照樣比對（poc007 起 CM 可填 from）"
+
+
+def test_without_a_source_text_the_model_reported_flags_are_still_used():
+    gm = {**GM, "from": "料盒", "to": "主板", "component": None, "from_inferred": True, "to_inferred": False}
+    ((a,), _) = map_content({"motions": [gm]}, ALLOW)
+    assert (a.from_inferred, a.to_inferred) == (True, False)
+
+
+def test_with_a_source_text_a_missing_flag_is_not_an_issue_and_a_null_location_is_never_inferred():
+    gm = {**GM, "from": None, "to": "主板", "component": None}
+    ((a,), _) = map_content({"motions": [gm]}, ALLOW, source_text="放到主板")
+    assert a.from_text is None and a.from_inferred is False
+    assert not [i for i in a.issues if i.startswith("flag_invalid")]
