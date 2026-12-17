@@ -46,7 +46,7 @@
 
 ## 絕對禁止（見實作書 §6）
 
-投影層做 TMU 算術；用敘事文字猜語意；輸出 `p2`／`complexity_level`／`auto`／`machine_count`／`manpower`；沿用 `build_output.precedence_edges`；改表頭不升版；改 expected CSV 求綠；碰 LB repo；在 ADR 未涵蓋處自行定語意。
+投影層做 TMU 算術；用敘事文字猜語意；填值輸出 `freeze_worker_count`（v1.1 前稱 `p2`）／`complexity_level`／`auto`／`machine_count`／`manpower`；沿用 `build_output.precedence_edges`；改表頭不升版；改 expected CSV 求綠；碰 LB repo；在 ADR 未涵蓋處自行定語意。
 
 ## 開始
 

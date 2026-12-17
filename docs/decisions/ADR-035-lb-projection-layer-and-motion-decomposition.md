@@ -3,7 +3,7 @@
 - **狀態**：🟢 **accepted**（2026-09-12，Howard 核可；撰寫內容依 2026-09-11 User 整合討論裁決，另含 2026-09-12 (c) 分桶／(A) 傳遞縮減／(B) action_type 三項裁決）。實作 agent 遇本 ADR 未涵蓋處停下詢問，不得自行擴張
 - **日期**：2026-09-11
 - **決策者**：Howard（IE／兩系統 owner）＋ 整合架構師（論證與規格）
-- **最高原則**：[`docs/lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md`](../lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md)（`most-lb-csv-v1.1`）。本 ADR 記錄「為什麼」，Spec 記錄「是什麼」；衝突時 Spec 為準並回修本 ADR。
+- **最高原則**：[`docs/lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md`](../lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md)（`most-lb-csv-v1.2`；見 D9 後 2026-12-17 追記）。本 ADR 記錄「為什麼」，Spec 記錄「是什麼」；衝突時 Spec 為準並回修本 ADR。
 - **關聯**：
   - [`MOST_LB_CONTRACT.md`](../lb-integration/MOST_LB_CONTRACT.md) D1／D2／D3／D7／D8（本 ADR 修訂 D1 的 1:1、精確化 D3／D7／D8，新增 D18）
   - [ADR-011](ADR-011-schema-evolution-and-contract-stability.md)（加法演進：level_entries 加欄、CSV 尾端加欄）
@@ -84,6 +84,14 @@
 每條在 LB Phase 2 對應修正落地後，於 Spec §11 降級或移除。
 
 > **追記（2026-09-16）**：第 4 條 SIMO 從屬列不輸出**改為定案、非過渡**（LB ADR-023 D10 暫緩：LB 原設計取 max，與 ADR-020「SIMO 標記列貢獻 0」相反）。MOST 維持不輸出從屬列；重啟前提＝MOST 持久化 `simo_with_row_id`、代表＝主列、不取 max。同步見 Spec §11 `simo_group` 列、§2 粒度表 SIMO 列、§8.1 `W_SIMO_COLLAPSED`（皆改「定案（LB ADR-023 D10 暫緩）」）。其餘守衛（第 1 條 `E_TOOL_ID_SHARED_ACROSS_LOT`、第 2 條 `p2` 恆空、第 3 條 `complexity_level` 恆空）**維持過渡不變**（守衛保護的是 MOST 匯出實際餵入的 LB 線上 master，該版尚無對應修正；`feature/most-integration-phase2` 未合入）。
+
+> **追記（2026-12-17，CSV 表頭對齊 LB 上傳格式，v1.2，依審查建議，Howard 授權）**：Howard：「LB csv 必須長得像 LB 的上傳檔。」MOST 的 CSV 表頭改為逐字逐序等於 LB 的 `TASK_CSV_COLUMN_DEFS`（LB repo `src/shared/domain/task_csv_columns.py`，commit `eb258beb`）。
+> 1. **改了什麼**：`p2` 更名為 `freeze_worker_count`（LB ADR-032 Stage 1，2026-10-21；LB 不再辨識表頭 `p2`）；`general_role` 與 `role_type` 對調（現為 `…source_wi_row_id, general_role, role_type`）。24 欄各列的值與語意不變，黃金 fixture 只重排欄序、值不變。`CONTRACT_VERSION` ＝ `most-lb-csv-v1.2`。
+> 2. **版本判定**：依 Spec §10 字面，改名與改序是 major。這次是追上 LB 已落地的格式，LB 早已不認 `p2`，MOST 沒有單方改動任何值或語意，故記為 minor v1.2（單次例外，Spec §10 已加註）。之後 MOST 單方改名／改序仍走 major。
+> 3. **D1 的「21 LB 標準欄＋三個擴充欄」說法作廢**：LB 已把 `source_wi_row_id`、`general_role`、`role_type` 納入自己的欄位定義，24 欄全等於 LB 上傳格式。LB 自己的 `CSVService.process_uploaded_file` 讀過黃金檔（34 列）與實際匯出（99 列、24 欄），沒有被忽略的欄。
+> 4. **D9.2 `p2` 恆空**：欄名改為 `freeze_worker_count`，仍恆空（人數交 solver，D10）。LB 現語意：整數 ≥ 1、僅 `quantity > 1` 生效（LB engine 對 Q≤1 強制 None）、同 `(group, segment)` 一致、`1`＝一個人整批做完；舊「Q=1 的 gang、`p2 ≥ 2`」語意已退場。
+> 5. **防漂移機制**：MOST 端保留 LB 欄位定義的複本 `tests/contract/lb/lb_task_csv_columns.json`，`test_columns_equal_the_lb_upload_format_copy` 比對 `COLUMNS`；LB 改欄時須手動重抄複本，再依 Spec §10 升版。Spec §7 新增第 9 條不變量。
+> 6. **給 Howard 的備忘（LB 端漂移，未從 MOST 修）**：LB 的 `docs/TASK_CSV_AUTHORING_GUIDE.md` 與 LB 端 most_integration 整合測試的 fixture `server_node_tasks.csv`（在 LB repo 的 test/backend/integration 底下）仍是舊欄序、沒有 `freeze_worker_count` 欄。這兩份在 LB repo，MOST 不動，需要時由 LB 端更新。
 
 ### D10 UI：Level System 增加 LB 標記層（建議設計，可於實作時調整）
 - 既有：`sub`（↕ 天藍）、`cub`（🔒 琥珀）。新增：`worker_cub`（👤 紫，圈選成組，設組即傳染 offline／擋 Q>1）、`offline`（列級切換，組內傳染提示）、`segment`（Q>1 列的 chip，依附 cub）、`station pin`（📍 站號）、`general`（線頭／線尾通用列）、`merge_lock`（🔧🔒 此工具取放不可省）。
