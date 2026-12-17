@@ -181,7 +181,7 @@ CREATE INDEX ix_row_events_ws  ON row_events (worksheet_id, occurred_at);
 | parse | 解析完 | done（外部 AI 或規則解析）／degraded（降級）／failed（空白匯入草稿）／skipped（手填） | `{"bundle":"…","model":"…"}`，ref_id＝ai_parse_runs |
 | link | 連到詞彙 | done | `{"linked":3,"candidates":1}` |
 | compute | 算 A、B | done（一律 done；stale 由讀取時比指紋判斷，不寫入，見 F1 第一部分完成狀態） | `{"policy_version":"…"}`，fingerprint |
-| human_edit | 人改內容 | done | changes 記前後值 |
+| human_edit | 人改內容；也記「已核對代碼」（`changes={reviewed_ai_unknown_code:[false,true]}`，不改內容，見〈F5 追記二〉） | done | changes 記前後值 |
 | confirm | 最後確認、寫入工時表 | done | |
 | level | 工序關係存檔且這列的 level 有變 | done | |
 | approve | 工時表核准 | done | `{"process_version_id":"…"}` |
@@ -211,7 +211,7 @@ CREATE INDEX ix_row_events_ws  ON row_events (worksheet_id, occurred_at);
 > |---|---|---|
 > | `object_not_zoned` | 擋下 | 目標物／從哪裡／到哪裡在**釘住的設置版本**沒有歸區；工時表未釘版時看最新版且不寫入；距離狀態為「此動作無距離」（`not_applicable`）不擋 |
 > | `parse_incomplete` | 擋下 | 同上表 |
-> | `ai_unknown_code` | 擋下（新增） | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有「距離狀態以外」的 `human_edit` 紀錄（`row_checks.substantive_edits`：看 `row_events` 完整歷史，`changes` 有距離狀態以外的鍵才算；只改距離狀態，例如批量標「此動作無距離」，不算人處理過；2026-12-16，F4b，依審查建議，Howard 授權）。依 nlp-compiler 不變量「無人確認的採用捷徑必須排除帶此旗標的列」；一次確認是批次確認，所以加這條 |
+> | `ai_unknown_code` | 擋下（新增） | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有「距離狀態以外」的 `human_edit` 紀錄（`row_checks.substantive_edits`：看 `row_events` 完整歷史，`changes` 有距離狀態以外的鍵才算；只改距離狀態，例如批量標「此動作無距離」，不算人處理過；2026-12-16，F4b，依審查建議，Howard 授權；2026-12-17 起「已核對」事件〔`changes` 含 `reviewed_ai_unknown_code`〕同樣算人處理過，見〈F5 追記二〉）。依 nlp-compiler 不變量「無人確認的採用捷徑必須排除帶此旗標的列」；一次確認是批次確認，所以加這條 |
 > | `distance_missing` | 擋下 | 沒有未歸區的物件、計算也不待重算，但距離狀態為空。實際會擋下的是「沒有位置的動作」與「算了但有格位算不出」，要人標「手動」或「此動作無距離」。比原文「A 有格位算不出」寬 |
 > | `compute_stale` | 自動重算 | 待確認草稿有位置但從沒算過，或輸入指紋不同；標「此動作無距離」的不算 |
 > | `ai_inferred` | 提示 | 同上表 |
@@ -506,7 +506,7 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 **後端修正**：`ai_unknown_code` 的「人處理過」改為看 `row_events` 中 `human_edit` 是否改過距離狀態以外的欄位（`substantive_edits`）。只改距離狀態（例如批量標「此動作無距離」）不算，避免不看格位就放行。
 
 **已知限制**
-- 人核對後格位確實正確時，仍須改一個欄位才能解除 `ai_unknown_code`；目前沒有「已核對」按鈕，後續可加。
+- ~~人核對後格位確實正確時，仍須改一個欄位才能解除 `ai_unknown_code`；目前沒有「已核對」按鈕，後續可加。~~ 已被取代：2026-12-17 加「已核對」按鈕，不必為解除而改欄位（見〈F5 追記二〉）。
 - 已寫入列仍在下方舊表編輯，抽屜在 F4c 接上。
 - 步驟列的待處理數仍由前端自行統計；F4c 改以 `work-rows` 的 `summary` 為準（取代 F4a 段「F4b 起改以 `work-rows`」的預告）。
 
@@ -558,7 +558,7 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 **待 Howard 決定**
 - (a) 是否拿掉舊表與距離面板：須先把排序、刪除已寫入列、手動 WI 分組大綱搬進統一表，或確定不要。
 - ~~(b) 舊 `drafts/confirm`、`drafts/commit` 要移除，還是補上 `row_checks` 擋下。~~ 已決定（2026-12-17，Howard）：移除。
-- (c) 要不要加「已核對」按鈕（F4b 追記：目前人核對後格位正確，仍須改一個欄位才解除 `ai_unknown_code`）。
+- (c) ~~要不要加「已核對」按鈕（F4b 追記：目前人核對後格位正確，仍須改一個欄位才解除 `ai_unknown_code`）。~~ 已決定：加（2026-12-17，見〈F5 追記二：「已核對」按鈕〉）。
 - (d) 真 DSX 與畫面層（真 AI＋真 DSX 的瀏覽器）驗收。
 
 ## F5 追記：移除舊端點（2026-12-17，依審查建議，Howard 授權）
@@ -576,3 +576,28 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 - **`row_checks`**：不再有繞過 `row_checks` 的寫入路徑，〈F5 完成狀態〉所述「這兩個端點不跑 `row_checks`」的情形已不存在。整份存檔（PUT）仍不跑 `row_checks`。
 
 **後續（已記錄，尚未做）**：在確認前，對 `pending` 草稿加「來源已變」的提示檢查（`row_checks`）。原因是確認會重設比對基準，`pending` 草稿的規則版本或 Excel 列變動不再由 `DRAFT_STALE` 提醒。另開 PR，依審查建議。
+
+## F5 追記二：「已核對」按鈕（2026-12-17，已核對按鈕，依審查建議，Howard 授權）
+
+**決定**：Howard 2026-12-17 核可加「已核對」按鈕，解決〈F4b〉的已知限制：人核對後格位本來就正確時，不必為了解除 `ai_unknown_code` 而改一個欄位。
+
+**端點**：`POST /api/v2/worksheets/{worksheet_id}/rows/{row_id}/review`，analyst（viewer 403），回 `{row_id, recorded}`；服務 `work_rows_service.review_ai_unknown_code`。
+- 只適用 `parse_snapshot.issues` 含 `ai_unknown_code` 的**草稿**。其他情形 409 `CONFLICT`（「這一列沒有需要核對的代碼」）；已寫入的列 409；已凍結版本 409；列不存在或屬於別張工時表 404。
+- 先鎖工時表與草稿列（`FOR UPDATE`，同 `patch_draft`）再判斷。兩人同時核對的並發靠這把列鎖，沒有專屬測試。
+
+**紀錄**：在 `row_events` 追加一筆 `stage=human_edit`、`outcome=done`，`changes={reviewed_ai_unknown_code:[false,true]}`，並帶 `detail.fields`。
+- 以 `rr.record(touch_stage=False)` 寫入，**不寫也不覆蓋 `row_stages`**：先前真正修改的人與時間、步驟條的 `human_edit` 圓點都不變。
+- 沿用 `human_edit` 階段，不新增階段，避免改 `ck_row_events_stage`／`ck_row_stages_stage` 的 CHECK 而需要 migration（依審查建議）。`reviewed_ai_unknown_code` 是標記鍵，不是內容欄位。
+- 歷史分頁以「已核對代碼」顯示。
+
+**對檢查的影響**：`row_checks.substantive_edits` 把 `changes` 含「距離狀態以外的鍵」的 `human_edit` 都算人處理過，所以已核對的列不再被 `ai_unknown_code` 擋下，與改欄位同效。只改距離狀態仍不算。
+- **冪等**：該列已有這種事件時回 `recorded=false`，不再寫入。
+- 設定草稿的 `updated_by`／`updated_at`，因此 `add_parsed_drafts`（重新解析同一 Excel 列）不再取代已核對的草稿（有人動過）。
+- 不改內容、狀態、TMU（AI 推定不進 TMU）。
+
+**限制與邊界**
+- 逐列手動，不得做批次或自動核對（ADR-037 D4）。
+- 系統無法驗證使用者真的看過：這是問責標記，不是證據。
+- 前端：`DraftDrawer` 在 work-rows 回報該列有 `ai_unknown_code` 時顯示琥珀色核對框（按鈕「已核對，沒問題」）；`WorkTable` 的未知代碼提示改取 work-rows 的檢查結果（讀取時算），核對或修改後即消失。
+
+**後續（未做）**：抽屜尚未列出被丟掉的代碼（`parse_snapshot` 沒保存清單），日後可改進。

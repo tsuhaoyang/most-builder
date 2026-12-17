@@ -18,6 +18,20 @@ export const useWorkRows = (wsId: string, enabled = true) =>
     refetchOnWindowFocus: false,
   })
 
+/** 「已核對」：看過 AI 解析出的不認得代碼、確認沒問題（不必改內容）。只有帶這個提示的草稿可核對。 */
+export const useReviewRow = (wsId: string) => {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (rowId: string) =>
+      apiPost<components['schemas']['RowReviewOut']>(`/api/v2/worksheets/${wsId}/rows/${rowId}/review`, {}),
+    onSettled: (_data, _err, rowId) => {
+      qc.invalidateQueries({ queryKey: workRowsKey(wsId) })
+      qc.invalidateQueries({ queryKey: draftsKey(wsId) })
+      qc.invalidateQueries({ queryKey: ['row-events', wsId, rowId] })
+    },
+  })
+}
+
 /** 確認全部未確認的列並寫入工時表（只確認一次）。有擋下的列 → 409 ROWS_BLOCKED（detail.rows）。 */
 export const useConfirmAll = (wsId: string) => {
   const qc = useQueryClient()

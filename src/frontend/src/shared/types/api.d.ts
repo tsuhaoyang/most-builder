@@ -1956,6 +1956,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/worksheets/{worksheet_id}/rows/{row_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Row
+         * @description 「已核對」：人看過這一列 AI 解析出的不認得代碼、確認沒問題（不必改內容）。只有草稿、且帶 `ai_unknown_code`
+         *     提示的列可以核對；記一筆人工處理，之後「確認全部」不再因這個提示擋下。重複核對不會重複記（`recorded=false`）。
+         */
+        post: operations["review_row_api_v2_worksheets__worksheet_id__rows__row_id__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/worksheets/{worksheet_id}/rows/{row_id}/events": {
         parameters: {
             query?: never;
@@ -4394,6 +4415,19 @@ export interface components {
             detail?: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * RowReviewOut
+         * @description 「已核對」的結果。`recorded=False`＝這一列早已核對或被人改過，這次沒有新增紀錄。
+         */
+        RowReviewOut: {
+            /**
+             * Row Id
+             * Format: uuid
+             */
+            row_id: string;
+            /** Recorded */
+            recorded: boolean;
         };
         /** RowStageOut */
         RowStageOut: {
@@ -9707,6 +9741,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WiDraftCommitOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_row_api_v2_worksheets__worksheet_id__rows__row_id__review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+                row_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RowReviewOut"];
                 };
             };
             /** @description Validation Error */

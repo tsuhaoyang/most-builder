@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -26,6 +27,17 @@ OPEN_STATUSES = ("pending", "confirmed")
 
 class RowNotFound(Exception):
     """列不屬於這份工時表，也沒有紀錄。"""
+
+
+class NothingToReview(Exception):
+    """這一列沒有「不認得的代碼」要核對（409）。"""
+
+    def __init__(self) -> None:
+        super().__init__("這一列沒有需要核對的代碼")
+
+
+# 「已核對」寫進處理紀錄的欄位名：`row_checks.substantive_edits` 把它算成人看過並處理（與改內容同等）
+REVIEWED_AI_UNKNOWN_CODE = "reviewed_ai_unknown_code"
 
 
 class RowsBlocked(Exception):
@@ -156,6 +168,36 @@ async def confirm_all(session: AsyncSession, worksheet_id: uuid.UUID, *, base_re
     if pending:
         await wd.confirm_drafts(session, worksheet_id, draft_ids=pending, actor=actor)
     return await wd.commit_drafts(session, worksheet_id, base_revision=base_revision, actor=actor)
+
+
+async def review_ai_unknown_code(session: AsyncSession, worksheet_id: uuid.UUID, row_id: uuid.UUID, *,
+                                 actor: str) -> bool:
+    """人看過 AI 解析出的不認得代碼、確認沒問題（不必改內容）：在處理紀錄記一筆人工處理，之後 `ai_unknown_code` 不再擋下。
+
+    回傳 True＝這次新記錄；False＝這一列早已核對或被人改過（冪等，不重複記）。只有草稿、而且真的有這個提示才能核對。
+    """
+    from ddm_v2.services.v2 import wi_draft_service as wd
+
+    await wd.get_editable_worksheet(session, worksheet_id)  # 找不到 → WorksheetNotFound；凍結 → NotEditable
+    d = (await session.execute(select(WiDraftRow).where(WiDraftRow.id == row_id, WiDraftRow.worksheet_id == worksheet_id)
+                               .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+    if d is None:
+        raise RowNotFound(f"{worksheet_id}/{row_id}")
+    await wd.get_editable_worksheet(session, worksheet_id)  # 拿到列鎖後再看一次：並行核准時前一次檢查可能已過期
+    if d.status == "committed":
+        raise wd.DraftStateConflict("已寫入工時表的列不能核對")
+    if "ai_unknown_code" not in ((d.parse_snapshot or {}).get("issues") or []):
+        raise NothingToReview()
+    if row_id in await rc.substantive_edits(session, worksheet_id, [row_id]):
+        return False
+    # 只追加事件：不是「改內容」，所以不蓋掉 row_stages.human_edit（上一次真正修改的人與時間），也不讓這列多一個修改點
+    await rr.record(session, row_id=row_id, worksheet_id=worksheet_id, stage="human_edit", outcome="done", actor=actor,
+                    changes={REVIEWED_AI_UNKNOWN_CODE: [False, True]}, detail={"fields": [REVIEWED_AI_UNKNOWN_CODE]},
+                    touch_stage=False)
+    # 人動過這一列：重新解析同一個 Excel 列時不再整列取代（add_parsed_drafts 以 updated_by 判斷）
+    d.updated_by = actor
+    d.updated_at = datetime.now(timezone.utc)
+    return True
 
 
 async def row_events(session: AsyncSession, worksheet_id: uuid.UUID, row_id: uuid.UUID) -> list[dict[str, Any]]:

@@ -6,6 +6,7 @@
 - POST work-rows/confirm：有擋下 → 409 ROWS_BLOCKED（列出列與代碼、整筆不做、revision 不變）；
   沒有 → 確認＋寫入一次做完（草稿 id 沿用為工時表列 id）；計算過期的先自動重算。
 - 處理紀錄端點；viewer 403。
+- 「已核對」：看過不認得的代碼、不必改內容就能放行（記一筆人工處理，冪等；只有帶這個提示的草稿可核對）。
 """
 from __future__ import annotations
 
@@ -209,3 +210,146 @@ async def test_marking_only_the_distance_does_not_count_as_handling_an_unknown_c
                            json={"content": {**w.gm(), "distance_status": "not_applicable", "wi_group": "核對過"}})
     assert p.status_code == 200, p.text
     assert _codes((await _rows(client, w.ws_id))["items"][0]) == []
+
+
+# ═════════ 「已核對」：看過不認得的代碼、確認沒問題（不必改內容） ═════════
+
+async def _unknown_code_draft(client, db_session, w, **extra):
+    (d,) = await _add(client, w.ws_id, [{**w.gm(), "distance_status": "not_applicable"}])
+    row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]))
+    row.parse_snapshot = {"complete": True, "issues": ["ai_unknown_code"], **extra}
+    await db_session.commit()
+    return d
+
+
+def _review_url(w, row_id) -> str:
+    return f"/api/v2/worksheets/{w.ws_id}/rows/{row_id}/review"
+
+
+async def test_review_clears_the_unknown_code_block_without_editing_content(client, db_session):
+    w = await World().build(db_session)
+    d = await _unknown_code_draft(client, db_session, w)
+    assert _codes((await _rows(client, w.ws_id))["items"][0]) == ["ai_unknown_code"]
+
+    r = await client.post(_review_url(w, d["id"]))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"row_id": d["id"], "recorded": True}
+    assert _codes((await _rows(client, w.ws_id))["items"][0]) == []
+    # 內容與狀態沒動；處理紀錄多一筆「人工修改」，欄位名說明是核對
+    (after,) = (await client.get(f"/api/v2/worksheets/{w.ws_id}/drafts")).json()["items"]
+    assert after["status"] == "pending" and after["content"]["narrative"] == d["content"]["narrative"]
+    events = (await client.get(f"/api/v2/worksheets/{w.ws_id}/rows/{d['id']}/events")).json()["items"]
+    ev = next(e for e in events if e["stage"] == "human_edit")
+    assert ev["actor"] == "IEC141289" and list(ev["changes"]) == ["reviewed_ai_unknown_code"]
+    # 之後「確認全部」不再因這個提示擋下
+    c = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": await _rev(client, w.ws_id)})
+    assert c.status_code == 200, c.text
+
+
+async def test_review_is_idempotent(client, db_session):
+    w = await World().build(db_session)
+    d = await _unknown_code_draft(client, db_session, w)
+    assert (await client.post(_review_url(w, d["id"]))).json()["recorded"] is True
+    again = await client.post(_review_url(w, d["id"]))
+    assert again.status_code == 200 and again.json()["recorded"] is False
+    events = (await client.get(f"/api/v2/worksheets/{w.ws_id}/rows/{d['id']}/events")).json()["items"]
+    assert sum(1 for e in events if e["stage"] == "human_edit") == 1
+
+
+async def test_review_only_adds_an_event_it_does_not_touch_the_row_stages_or_the_content(client, db_session):
+    """核對不是改內容：不蓋掉上一次真正修改的人與時間、步驟列上不多一個「人工修改」點；但這一列算人動過（重新解析不整列取代）。"""
+    w = await World().build(db_session)
+    d = await _unknown_code_draft(client, db_session, w)
+    assert "human_edit" not in (await _rows(client, w.ws_id))["items"][0]["stages"]
+    assert (await client.post(_review_url(w, d["id"]))).status_code == 200
+    item = (await _rows(client, w.ws_id))["items"][0]
+    assert "human_edit" not in item["stages"], "只追加事件，不寫現況"
+    (after,) = (await client.get(f"/api/v2/worksheets/{w.ws_id}/drafts")).json()["items"]
+    assert after["updated_by"] == "IEC141289" and after["content"] == d["content"]
+
+
+async def test_review_keeps_the_stage_of_an_earlier_real_edit(client, db_session):
+    w = await World().build(db_session)
+    d = await _unknown_code_draft(client, db_session, w)
+    p = await client.patch(f"/api/v2/worksheet-drafts/{d['id']}",
+                           json={"content": {**w.gm(), "distance_status": "not_applicable", "narrative": "先改內容"}})
+    assert p.status_code == 200, p.text
+    before = (await _rows(client, w.ws_id))["items"][0]["stages"]["human_edit"]
+    assert (await client.post(_review_url(w, d["id"]))).json()["recorded"] is False, "改過內容就已算處理過，不再記"
+    assert (await _rows(client, w.ws_id))["items"][0]["stages"]["human_edit"] == before
+
+
+async def test_a_patch_after_the_review_keeps_the_review_and_the_row_confirmable(client, db_session):
+    w = await World().build(db_session)
+    d = await _unknown_code_draft(client, db_session, w)
+    assert (await client.post(_review_url(w, d["id"]))).status_code == 200
+    p = await client.patch(f"/api/v2/worksheet-drafts/{d['id']}",
+                           json={"content": {**w.gm(), "distance_status": "not_applicable", "narrative": "核對後再改"}})
+    assert p.status_code == 200, p.text
+    assert _codes((await _rows(client, w.ws_id))["items"][0]) == []
+    c = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": await _rev(client, w.ws_id)})
+    assert c.status_code == 200, c.text
+
+
+async def test_review_works_on_a_draft_left_confirmed_by_the_old_flow(client, db_session):
+    w = await World().build(db_session)
+    d = await _unknown_code_draft(client, db_session, w)
+    row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]))
+    row.status, row.confirmed_by = "confirmed", "IEC141289"
+    row.confirmed_at = row.created_at
+    await db_session.commit()
+    assert (await client.post(_review_url(w, d["id"]))).json()["recorded"] is True
+    assert _codes((await _rows(client, w.ws_id))["items"][0]) == []
+
+
+async def test_review_is_refused_when_there_is_nothing_to_review(client, db_session):
+    w = await World().build(db_session)
+    (plain,) = await _add(client, w.ws_id, [{**w.gm(), "distance_status": "not_applicable"}])
+    r = await client.post(_review_url(w, plain["id"]))
+    assert r.status_code == 409 and r.json()["error"]["detail"]["code"] == "CONFLICT", r.text
+    assert r.json()["error"]["message"] == "這一列沒有需要核對的代碼", "訊息是給人看的，不是列 id"
+    events = (await client.get(f"/api/v2/worksheets/{w.ws_id}/rows/{plain['id']}/events")).json()["items"]
+    assert all(e["stage"] != "human_edit" for e in events)
+
+
+async def test_review_only_clears_the_row_it_was_given(client, db_session):
+    """一列的核對不影響另一列。"""
+    w = await World().build(db_session)
+    a = await _unknown_code_draft(client, db_session, w)
+    b = await _unknown_code_draft(client, db_session, w)
+    assert (await client.post(_review_url(w, a["id"]))).status_code == 200
+    by_id = {i["id"]: i for i in (await _rows(client, w.ws_id))["items"]}
+    assert _codes(by_id[a["id"]]) == [] and _codes(by_id[b["id"]]) == ["ai_unknown_code"]
+
+
+async def test_review_rejects_unknown_rows_other_worksheets_and_viewers(client, db_session):
+    w = await World().build(db_session)
+    other = await World().build(db_session)
+    d = await _unknown_code_draft(client, db_session, w)
+    assert (await client.post(_review_url(w, uuid.uuid4()))).status_code == 404
+    assert (await client.post(_review_url(other, d["id"]))).status_code == 404, "別張工時表的列不能核對"
+    assert (await client.post(f"/api/v2/worksheets/{uuid.uuid4()}/rows/{d['id']}/review")).status_code == 404
+    assert (await client.post(_review_url(w, d["id"]), headers=await _viewer(client))).status_code == 403
+    assert _codes((await _rows(client, w.ws_id))["items"][0]) == ["ai_unknown_code"], "被拒絕的核對不留紀錄"
+
+
+async def test_review_rejects_written_rows(client, db_session):
+    w = await World().build(db_session)
+    d = await _unknown_code_draft(client, db_session, w)
+    assert (await client.post(_review_url(w, d["id"]))).status_code == 200
+    c = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": await _rev(client, w.ws_id)})
+    assert c.status_code == 200, c.text
+    r = await client.post(_review_url(w, d["id"]))
+    assert r.status_code == 409 and r.json()["error"]["detail"]["code"] == "CONFLICT", r.text
+
+
+async def test_review_is_refused_on_a_frozen_version(client, db_session):
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
+
+    w = await World().build(db_session)
+    d = await _unknown_code_draft(client, db_session, w)
+    ws = await db_session.get(MostWorksheet, w.ws_id)
+    pv = await db_session.get(ProcessVersion, ws.process_version_id)
+    pv.status = "approved"
+    await db_session.commit()
+    assert (await client.post(_review_url(w, d["id"]))).status_code == 409

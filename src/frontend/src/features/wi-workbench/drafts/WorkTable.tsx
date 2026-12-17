@@ -289,7 +289,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                   )}
                   {d.stale_reason && <div className="text-amber-700" data-testid="draft-stale">{t(`workbench.drafts.stale.${d.stale_reason}`)}</div>}
                   {parsedIncomplete(d) && <div className="text-red-600" data-testid="draft-incomplete">{t('workbench.drafts.incomplete')}</div>}
-                  {issues.includes('ai_unknown_code') && (
+                  {r.issues.some(i => i.code === 'ai_unknown_code') && (  // 後端讀取時算的檢查：人核對或改過就不再顯示
                     <div className="text-amber-700" data-testid="draft-unknown-code">{t('workbench.drafts.unknownCode')}</div>
                   )}
                   {wiGroupTruncated(d) && <div className="text-slate-500">{t('workbench.drafts.wiGroupTruncated')}</div>}

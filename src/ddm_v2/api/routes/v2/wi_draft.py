@@ -11,6 +11,7 @@ POST   /api/v2/worksheets/{worksheet_id}/drafts/compute-distances  算待確認�
 GET    /api/v2/worksheets/{worksheet_id}/work-rows       步驟 4 統一列表（已寫入的列＋草稿，帶處理紀錄與檢查）
 POST   /api/v2/worksheets/{worksheet_id}/work-rows/confirm  確認全部未確認的列並寫入工時表（ADR-041 §1）
 GET    /api/v2/worksheets/{worksheet_id}/rows/{row_id}/events  一列的處理紀錄
+POST   /api/v2/worksheets/{worksheet_id}/rows/{row_id}/review  「已核對」：不認得的代碼人看過了（不必改內容）
 
 寫入檢查（W3，ADR-037 D3）：解析出的草稿不完整、而且 cycle 沒被人補過 → 「確認全部」回 409 `ROWS_BLOCKED`（`parse_incomplete`）；`DRAFT_INCOMPLETE` 只在寫入當下的第二道檢查才會出現。
 過期（ADR-037 D5）：寫入時的草稿若工時表改綁規則版本、或來源 Excel 列變了 → 409 `DRAFT_STALE`，
@@ -37,6 +38,7 @@ from ddm_v2.schemas.v2.wi_draft import (
     DraftObjectOut,
     DraftObjectsOut,
     RowEventsOut,
+    RowReviewOut,
     WiDraftBlankFromImportIn,
     WiDraftCommitOut,
     WiDraftCreateIn,
@@ -411,6 +413,27 @@ async def confirm_work_rows(
         revision_no=int(out["revision_no"]),
         committed=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts],
     )
+
+
+@router.post("/worksheets/{worksheet_id}/rows/{row_id}/review", response_model=RowReviewOut)
+async def review_row(
+    worksheet_id: uuid.UUID,
+    row_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    user: CurrentUser = Depends(require_role("analyst")),
+) -> RowReviewOut:
+    """「已核對」：人看過這一列 AI 解析出的不認得代碼、確認沒問題（不必改內容）。只有草稿、且帶 `ai_unknown_code`
+    提示的列可以核對；記一筆人工處理，之後「確認全部」不再因這個提示擋下。重複核對不會重複記（`recorded=false`）。"""
+    try:
+        recorded = await wr.review_ai_unknown_code(session, worksheet_id, row_id, actor=user.employee_no)
+    except WorksheetNotFound:
+        raise _not_found_ws(worksheet_id) from None
+    except wr.RowNotFound:
+        raise NotFoundError("列不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "row",
+                                               "row_id": str(row_id)}) from None
+    except (NotEditable, svc.DraftStateConflict, wr.NothingToReview) as exc:
+        raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
+    return RowReviewOut(row_id=row_id, recorded=recorded)
 
 
 @router.get("/worksheets/{worksheet_id}/rows/{row_id}/events", response_model=RowEventsOut)

@@ -89,6 +89,7 @@ MOST：① 讀 header 取身分(員工編號)  ② 查本地 app_users 取 MOST 
 | `GET /worksheets/{id}/work-rows`（工作列與檢查，ADR-041 F2） | **analyst**（viewer 得 403） |
 | `POST /worksheets/{id}/work-rows/confirm`（一次確認並寫入；有擋下檢查 409 `ROWS_BLOCKED`） | analyst |
 | `GET /worksheets/{id}/rows/{row_id}/events`（一列的處理紀錄；列不屬於該工時表 404） | **analyst**（viewer 得 403） |
+| `POST /worksheets/{id}/rows/{row_id}/review`（草稿「已核對」`ai_unknown_code`，ADR-041〈F5 追記二〉；回 `{row_id, recorded}`；列不存在或屬於別張工時表 404；非草稿、無需核對的列、凍結版本 409 `CONFLICT`） | **analyst**（viewer 得 403） |
 | `GET /imports/{id}/parse-jobs/{job_id}/items`（parse job 逐列結果，W5） | analyst（viewer 得 403） |
 
 - **讀取例外**：ADR-019「讀取全開 viewer+」只適用工時表正本。編輯區含未確認的 AI 草稿與匯入原文，讀取也需 analyst（與上表「看審核佇列含原文 analyst」一致）。
