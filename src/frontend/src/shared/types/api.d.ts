@@ -1834,47 +1834,6 @@ export interface paths {
         patch: operations["patch_draft_api_v2_worksheet_drafts__draft_id__patch"];
         trace?: never;
     };
-    "/api/v2/worksheets/{worksheet_id}/drafts/confirm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Confirm Drafts
-         * @deprecated
-         */
-        post: operations["confirm_drafts_api_v2_worksheets__worksheet_id__drafts_confirm_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/worksheets/{worksheet_id}/drafts/commit": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Commit Drafts
-         * @deprecated
-         * @description 版本衝突走 `WorksheetRevisionConflict`（ConflictError，REVISION_CONFLICT），草稿維持已確認、整筆回滾。
-         */
-        post: operations["commit_drafts_api_v2_worksheets__worksheet_id__drafts_commit_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v2/worksheets/{worksheet_id}/drafts/from-sentence": {
         parameters: {
             query?: never;
@@ -1988,7 +1947,7 @@ export interface paths {
         /**
          * Confirm Work Rows
          * @description 確認全部未確認的列並寫入工時表（ADR-041 §1 只確認一次）。計算過期的先自動重算；
-         *     有「擋下」的檢查 → 409 `ROWS_BLOCKED`（列出列與代碼，整筆不做）。其他錯誤同 `drafts/commit`。
+         *     有「擋下」的檢查 → 409 `ROWS_BLOCKED`（列出列與代碼，整筆不做）。其他錯誤見 `_commit_error`。
          */
         post: operations["confirm_work_rows_api_v2_worksheets__worksheet_id__work_rows_confirm_post"];
         delete?: never;
@@ -4818,14 +4777,6 @@ export interface components {
             /** Import Row Ids */
             import_row_ids: string[];
         };
-        /**
-         * WiDraftCommitIn
-         * @description 寫入工時表：把所有已確認的列追加到表尾。必帶 `base_revision`（樂觀鎖，ADR-027 §2）。
-         */
-        WiDraftCommitIn: {
-            /** Base Revision */
-            base_revision: number;
-        };
         /** WiDraftCommitOut */
         WiDraftCommitOut: {
             /**
@@ -4837,16 +4788,6 @@ export interface components {
             revision_no: number;
             /** Committed */
             committed: components["schemas"]["WiDraftOut"][];
-        };
-        /**
-         * WiDraftConfirmIn
-         * @description 確認一些列或一整組。`draft_ids` 與 `group_key` 擇一。
-         */
-        WiDraftConfirmIn: {
-            /** Draft Ids */
-            draft_ids?: string[] | null;
-            /** Group Key */
-            group_key?: string | null;
         };
         /**
          * WiDraftContent
@@ -9564,76 +9505,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WiDraftOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    confirm_drafts_api_v2_worksheets__worksheet_id__drafts_confirm_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                worksheet_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["WiDraftConfirmIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WiDraftListOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    commit_drafts_api_v2_worksheets__worksheet_id__drafts_commit_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                worksheet_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["WiDraftCommitIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WiDraftCommitOut"];
                 };
             };
             /** @description Validation Error */

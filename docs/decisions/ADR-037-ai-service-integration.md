@@ -171,11 +171,11 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
   > - **整份存檔保留既有列來源的規則改為列 id 比對**：存檔時列 id 沿用的列，保留原 `provenance`、`source_import_id`、`source_module_id`、`source_module_version`；新 id 的列為 `manual`。**不再以「內容雜湊未變」判斷是否維持 `ai_external`**（上一段後半的雜湊條件由本條取代）。
   >   列是否被人改過（供 stale 判定「引用列被改動」）由 W3 另記內容雜湊處理，不靠 provenance。
   >   後果：人改過內容的 AI 列仍標 `ai_external`（過度標示，方向安全）。
-  > - **「採用流程」的落盤入口由 ADR-038 的 `POST /worksheets/{id}/drafts/commit` 取代**（上面第 2、3 步的前端追加＋`save_worksheet`）。該入口仍共用 save 的元件：revision CAS、`compute_rows_for_save`、`persist_computed_rows`、`finalize_content_change`，沒有第二套計算或寫入。
+  > - **「採用流程」的落盤入口由 ADR-038 的 `POST /worksheets/{id}/drafts/commit` 取代**（上面第 2、3 步的前端追加＋`save_worksheet`）。~~該端點~~ 2026-12-17 起該端點已移除，唯一入口是 `POST /worksheets/{id}/work-rows/confirm`（確認與寫入同一交易，ADR-041 §1、〈F5 追記：移除舊端點〉；依審查建議，Howard 授權）。落盤仍共用 save 的元件：revision CAS、`compute_rows_for_save`、`persist_computed_rows`、`finalize_content_change`，沒有第二套計算或寫入。
   > - **外部 AI 草稿（`source='ai_service'`）在 W3 補上 engine_gate 檢查前，寫入時 Fail-Fast 拒絕**（409，`field=source`）。
   > **2026-11-24，W3，依審查建議，Howard 授權（W3 追記，ADR-038 D3）**：
   > - **W1 追記的「外部 AI 草稿在 W3 補上 engine_gate 檢查前 Fail-Fast 拒絕」已移除**，由上列 D3 的 W3 追記取代。
-  > - **stale 條件在草稿層實作兩個**：工時表 `default_rule_set_id` 改變（`rule_set_changed`）、來源 Excel 列 `input_hash` 改變或被刪（`import_row_changed`）→ 409 `DRAFT_STALE`，整筆寫入作廢，草稿退回 pending 並記 `stale_reason`。「引用列被改動」不適用（草稿追加表尾）。
+  > - **stale 條件在草稿層實作兩個**：工時表 `default_rule_set_id` 改變（`rule_set_changed`）、來源 Excel 列 `input_hash` 改變或被刪（`import_row_changed`）→ 409 `DRAFT_STALE`，整筆寫入作廢，草稿退回 pending 並記 `stale_reason`。（2026-12-17，依審查建議，Howard 授權：`work-rows/confirm` 會在同一交易內重設 `pending` 草稿的比對基準，故 `DRAFT_STALE` 只適用舊流程留下的 `confirmed` 列；確認前的「來源已變」提示檢查列為後續 PR，尚未做。）「引用列被改動」不適用（草稿追加表尾）。
   > - **provenance**：`ai_service` → `ai_external`；來自 Excel 列的 `rule_based` 草稿 → `imported`（帶 `source_import_id`）；其餘照 W1。
   > - Excel 批量的外部 AI 與 D6 的 Excel 數量權威延後到 W3b（見 [交付計畫](../roadmap/adr-038-delivery-plan.md)）。
 - 一句 N 個 motion → N 列 WiRow＋N 個 cycle（`most_cycle.wi_row_id` 1:1 不變）。審核項的落盤參照存 `wi_row_id` 陣列（cycle id 每次存檔重建，不可作參照）。

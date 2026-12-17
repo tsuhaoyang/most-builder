@@ -13,6 +13,7 @@ import uuid
 
 import pytest
 from _layout_builders import assign, make_layout
+from sqlalchemy import text
 
 from ddm_v2.models.v2.wi_draft import WiDraftRow
 
@@ -158,8 +159,11 @@ async def test_confirmed_and_human_edited_slots_are_kept(client, db_session):
     w = await World().build(db_session)
     a, b = await _add(client, w.ws_id, [w.gm(frm=w.v_mid, to=w.v_mid), w.gm(frm=w.v_mid, to=w.v_mid)])
     await _as_parsed(db_session, [a, b])
-    assert (await client.post(f"/api/v2/worksheets/{w.ws_id}/drafts/confirm",
-                              json={"draft_ids": [a["id"]]})).status_code == 200
+    # 改版前已確認、還沒寫入的草稿（舊資料）：計算不動它
+    await db_session.execute(text(
+        "UPDATE wi_draft_rows SET status='confirmed', confirmed_by='IEC141289', confirmed_at=NOW() WHERE id=:i"),
+        {"i": uuid.UUID(a["id"])})
+    await db_session.commit()
     assert (await _compute(client, w.ws_id)).status_code == 200
     d = await _drafts(client, w.ws_id)
     assert d[a["id"]]["content"]["cycle"]["a0"]["reach_cm"] == 99, "已確認的不動"
@@ -186,8 +190,10 @@ async def test_unfilled_incomplete_draft_stays_blocked_after_compute(client, db_
     row.parse_snapshot = {"complete": False, "cycle_hash": cycle_hash(row.content["cycle"])}
     await db_session.commit()
     assert (await _compute(client, w.ws_id)).status_code == 200
-    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/drafts/confirm", json={"draft_ids": [d["id"]]})
-    assert r.status_code == 409 and r.json()["error"]["detail"]["code"] == "DRAFT_INCOMPLETE", r.text
+    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1})
+    assert r.status_code == 409 and r.json()["error"]["detail"]["code"] == "ROWS_BLOCKED", r.text
+    codes = {c for x in r.json()["error"]["detail"]["rows"] for c in x["codes"]}
+    assert "parse_incomplete" in codes
 
 
 async def test_compute_needs_analyst_and_draft_version(client, db_session):

@@ -11,6 +11,8 @@
 
 **追記（2026-12-12，ADR-041，Howard 核可）**：12 月底上線的畫面以 [ADR-041](../decisions/ADR-041-six-step-flow-and-row-lifecycle.md) 的六步流程為準（工作站、輸入、物件歸區、草稿與工時表、工序關係、審核發布，編輯一律用右側抽屜），交付依該 ADR §4 的 F1–F5（F1 資料與處理紀錄、F2 檢查與統一列表端點、F3 右側抽屜、F4 六步分頁、F5 拿掉舊步驟 2 與 ADR-040 子步驟畫面並整體驗收）。本檔 W1–W8 的後端規則與驗收條件仍有效；畫面部分（W4、W5、W8）與下方「整體驗收」中對四步分頁的描述，若與 ADR-041 §2 衝突，以 ADR-041 為準。試用原型：`docs/prototypes/adr-041-flow.html`。
 
+**追記（2026-12-17，依審查建議，Howard 授權）**：後端 `drafts/confirm`、`drafts/commit` 已移除，確認並寫入的唯一入口是 `POST /worksheets/{id}/work-rows/confirm`（[ADR-041](../decisions/ADR-041-six-step-flow-and-row-lifecycle.md)〈F5 追記：移除舊端點〉）。本檔其餘出現「整組確認」「寫入工時表」「`drafts/commit`」處為當時的歷史紀錄，不改。
+
 ## 工作方式（Howard 2026-11-23）
 
 - 每個 PR 由主 context 開、驗證、合併，不逐一詢問；**只有需要 Howard 決策的事項才停下來問**。主 context 有建議的，照建議做，記在本檔〈決策紀錄〉。

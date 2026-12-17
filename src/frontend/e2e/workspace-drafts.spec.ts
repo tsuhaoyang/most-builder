@@ -2,12 +2,12 @@
  * ADR-038 W4：工作區畫面（編輯區、三種輸入、寫入工時表）。
  *
  * 全部 /api/** 由 page.route 攔截，編輯區由一個記憶體內的假後端（FakeDrafts）模擬狀態機：
- * 新增→pending、確認→confirmed、寫入→committed。非 GET 的未預期端點一律 500（不讓前端靜默打錯端點）。
+ * 新增→pending、「確認全部」→（確認並）committed。非 GET 的未預期端點一律 500（不讓前端靜默打錯端點）。
  *
  * 涵蓋（delivery plan〈W4〉第 6、7 項）：
  * - 手動新增 → 進編輯區（不是直接進工時表）→ 確認 → 寫入（帶 base_revision）
- * - 單句 → 一組草稿 → 整組確認 → 寫入；AI 降級訊息
- * - 寫入 409（版本衝突）→ 提示並保留已確認；409 DRAFT_INCOMPLETE 顯示對應文案
+ * - 單句 → 一組草稿 → 確認全部（確認並寫入）；AI 降級訊息
+ * - 確認全部時 409（版本衝突）→ 提示並保留草稿；409 ROWS_BLOCKED 顯示對應文案
  * - 過期與不完整的標示；編輯草稿 → PATCH；表上有未存檔修改時擋寫入
  * - 畫面上不再有「採用到編輯器」
  */
@@ -135,15 +135,6 @@ function install(page: Page, fake: FakeDrafts) {
       const items = (body().items as Array<{ content: Record<string, unknown> }>).map(i => fake.add(i.content))
       return json(route, { worksheet_id: WS, items }, 201)
     }
-    if (path === `/api/v2/worksheets/${WS}/drafts/confirm` && method === 'POST') {
-      const b = body()
-      const hit = fake.drafts.filter(d => (b.draft_ids ? b.draft_ids.includes(d.id) : d.group_key === b.group_key))
-      const incomplete = hit.filter(d => d.status === 'pending' && d.parse_snapshot?.complete === false)
-      if (incomplete.length)
-        return err(route, 409, 'DRAFT_INCOMPLETE', { incomplete_count: incomplete.length, draft_ids: incomplete.map(d => d.id) })
-      for (const d of hit) if (d.status === 'pending') { d.status = 'confirmed'; d.confirmed_by = 'IEC141289'; d.confirmed_at = 'x' }
-      return json(route, { worksheet_id: WS, items: hit })
-    }
     if (path === `/api/v2/worksheets/${WS}/work-rows` && method === 'GET') return json(route, fake.workRows())
     if (path === `/api/v2/worksheets/${WS}/work-rows/confirm` && method === 'POST') {
       // 一次確認（ADR-041 §1）：有擋下 → 409 ROWS_BLOCKED；否則確認全部再寫入
@@ -157,15 +148,6 @@ function install(page: Page, fake: FakeDrafts) {
         .filter(x => x.codes.length)
       if (blocked.length) return err(route, 409, 'ROWS_BLOCKED', { blocked_count: blocked.length, rows: blocked })
       for (const d of open) { d.status = 'confirmed'; d.confirmed_by = 'IEC141289'; d.confirmed_at = 'x' }
-    }
-    if ((path === `/api/v2/worksheets/${WS}/drafts/commit` || path === `/api/v2/worksheets/${WS}/work-rows/confirm`) && method === 'POST') {
-      if (path.endsWith('/drafts/commit')) {
-        const b = body()
-        fake.commits.push(b)
-        const fail = fake.commitFails.shift()
-        if (fail) return err(route, fail.status, fail.code, { current_revision: String(fake.revision + 1) })
-        if (b.base_revision !== fake.revision) return err(route, 409, 'WORKSHEET_REVISION_CONFLICT')
-      }
       const done = fake.drafts.filter(d => d.status === 'confirmed')
       for (const d of done) {
         d.status = 'committed'; d.committed_by = 'IEC141289'; d.committed_at = 'x'; d.committed_wi_row_id = `r-${d.id}`
@@ -323,7 +305,7 @@ test('手動新增進編輯區（不直接進工時表）→ 確認 → 寫入�
   await expect(page.getByRole('cell', { name: '已寫入 d1' })).toBeVisible()  // 重新讀回工時表（同一步驟的表）
 })
 
-test('單句 → 一組草稿 → 整組確認 → 寫入；AI 降級時提示', async ({ page }) => {
+test('單句 → 一組草稿 → 確認全部（確認並寫入）；AI 降級時提示', async ({ page }) => {
   const fake = new FakeDrafts()
   fake.sentence.status = 'degraded'
   fake.sentence.reason = { error_kind: 'no_motion' }

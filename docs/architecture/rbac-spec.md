@@ -82,8 +82,6 @@ MOST：① 讀 header 取身分(員工編號)  ② 查本地 app_users 取 MOST 
 | `GET /worksheets/{id}/drafts`（列出） | **analyst**（viewer 得 403） |
 | `POST /worksheets/{id}/drafts`（新增） | analyst |
 | `PATCH`／`DELETE /worksheet-drafts/{id}` | analyst |
-| `POST /worksheets/{id}/drafts/confirm` | analyst |
-| `POST /worksheets/{id}/drafts/commit`（寫入工時表） | analyst |
 | `POST /worksheets/{id}/drafts/from-sentence`（單句解析，W3） | analyst（viewer 得 403） |
 | `POST /worksheets/{id}/drafts/blank-from-import`（沒有草稿的 Excel 列建空白草稿，W5） | analyst（viewer 得 403） |
 | `GET /worksheets/{id}/drafts/objects`（未寫入草稿用到的物件，ADR-040 V3） | analyst（viewer 得 403） |
@@ -96,8 +94,8 @@ MOST：① 讀 header 取身分(員工編號)  ② 查本地 app_users 取 MOST 
 - **讀取例外**：ADR-019「讀取全開 viewer+」只適用工時表正本。編輯區含未確認的 AI 草稿與匯入原文，讀取也需 analyst（與上表「看審核佇列含原文 analyst」一致）。
 - **單句解析寫進編輯區**（2026-11-24，W3，依審查建議，Howard 授權）：`POST /worksheets/{id}/drafts/from-sentence` 最低角色 **analyst**（viewer 得 403）。與 `nl-draft` 不同：它不「依角色分流」，viewer 不能用。外部 AI 分流沿用 `wi_ai_service.external_for`（analyst 以上且整合可用才外送）。
 - **整份上傳進編輯區**（2026-11-24，W5，依審查建議，Howard 授權）：`GET /imports/{id}/parse-jobs/{job_id}/items` 回匯入描述前 200 字，與編輯區讀取同理需 **analyst**；`POST /worksheets/{id}/drafts/blank-from-import` 只接受綁這份工時表的匯入列，否則 404。建 job 時綁了工時表的匯入另有 404／409／422 檢查（ADR-038 D3 W5 追記）；角色不變。
-- 寫入（`drafts/commit`）與確認（`drafts/confirm`）新增兩個 409：`DRAFT_INCOMPLETE`、`DRAFT_STALE`（ADR-038 D3 W3 追記）；角色不變。
-- 編輯區不做 ownership 與站點限制（ADR-038、BL-ENG-19）：任一 analyst 可改、刪、確認、寫入別人建的草稿。已寫入（`committed`）的草稿不可改刪。
+- 確認並寫入（`POST /worksheets/{id}/work-rows/confirm`，同一交易）可回 409：`ROWS_BLOCKED`（含解析不完整 `parse_incomplete`）、`REVISION_CONFLICT`，以及寫入當下的 `DRAFT_INCOMPLETE`（第二道防線）、`DRAFT_STALE`（只適用舊流程留下的已確認列）（ADR-038 D3 W3 追記、2026-12-17 追記；ADR-041 〈F5 追記：移除舊端點〉）；角色 analyst，viewer 得 403。~~`drafts/confirm`、`drafts/commit`~~ 兩個舊端點已於 2026-12-17 移除（依審查建議，Howard 授權）。
+- 編輯區不做 ownership 與站點限制（ADR-038、BL-ENG-19）：任一 analyst 可改、刪、確認、寫入別人建的草稿。已寫入（`committed`）的草稿不可改刪。（任一 analyst 可確認並寫入別人建的草稿，指 `work-rows/confirm`。）
 - 刪除尚未寫入的草稿不寫稽核表，只留伺服器 log；寫入工時表經 worksheet revision 留 actor。
 
 本專案目前沒有站點層級的存取控制，見 [BL-ENG-19](../BACKLOG.md#bl-eng-19--worksheet-路由沒有站點層級的存取控制延後)。

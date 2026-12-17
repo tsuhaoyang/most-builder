@@ -159,7 +159,7 @@ erDiagram
 | `study_date` | date | DATE 欄 |
 | `default_rule_set_version_id` | UUID FK→rule_sets | 此單預設採用的規則版本 |
 | `status` | text | 與 version 同步或獨立（草稿/完成） |
-| `distance_check_required` | boolean NOT NULL 預設 false | 距離完成檢查開關（[ADR-038](../decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md) D6，migration `v2_0052`）。為 true 時，核准要求每一列都有 `distance_status`，否則 `409 DISTANCE_STATUS_MISSING`。只在 `POST /worksheets/{id}/drafts/commit` 打開，之後不關；clone 複製此值；既有工時表為 false、不檢查 |
+| `distance_check_required` | boolean NOT NULL 預設 false | 距離完成檢查開關（[ADR-038](../decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md) D6，migration `v2_0052`）。為 true 時，核准要求每一列都有 `distance_status`，否則 `409 DISTANCE_STATUS_MISSING`。只在 `commit_drafts` 內打開（現只經 `POST /worksheets/{id}/work-rows/confirm`；舊 `drafts/commit` 端點已於 2026-12-17 移除，ADR-041〈F5 追記：移除舊端點〉），之後不關；clone 複製此值；既有工時表為 false、不檢查 |
 
 ### 2.6 `wi_rows`（方法步 / 工序列）— **穩定 id 是關鍵**
 | 欄位 | 型別 | 說明 |

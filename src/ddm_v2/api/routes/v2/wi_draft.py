@@ -4,15 +4,16 @@ GET    /api/v2/worksheets/{worksheet_id}/drafts          列出編輯區
 POST   /api/v2/worksheets/{worksheet_id}/drafts          新增手動草稿列
 PATCH  /api/v2/worksheet-drafts/{draft_id}               修改一列（回到 pending）
 DELETE /api/v2/worksheet-drafts/{draft_id}               刪除一列（已寫入的不能刪）
-POST   /api/v2/worksheets/{worksheet_id}/drafts/confirm  確認一些列或一整組
-POST   /api/v2/worksheets/{worksheet_id}/drafts/commit   寫入工時表（已確認的列追加到表尾）
 POST   /api/v2/worksheets/{worksheet_id}/drafts/from-sentence  單句解析（AI 或規則）→ 同一組草稿（W3）
 POST   /api/v2/worksheets/{worksheet_id}/drafts/blank-from-import  沒有草稿的 Excel 列 → 空白草稿（W5）
 GET    /api/v2/worksheets/{worksheet_id}/drafts/objects  草稿用到的物件與歸區（ADR-040 V3 物件歸區子步驟）
 POST   /api/v2/worksheets/{worksheet_id}/drafts/compute-distances  算待確認草稿的 A、B 並填入（V3 計算子步驟）
+GET    /api/v2/worksheets/{worksheet_id}/work-rows       步驟 4 統一列表（已寫入的列＋草稿，帶處理紀錄與檢查）
+POST   /api/v2/worksheets/{worksheet_id}/work-rows/confirm  確認全部未確認的列並寫入工時表（ADR-041 §1）
+GET    /api/v2/worksheets/{worksheet_id}/rows/{row_id}/events  一列的處理紀錄
 
-寫入檢查（W3，ADR-037 D3）：解析出的草稿不完整、而且 cycle 沒被人補過 → 確認與寫入都回 409 `DRAFT_INCOMPLETE`。
-過期（ADR-037 D5）：寫入時已確認的草稿若工時表改綁規則版本、或來源 Excel 列變了 → 409 `DRAFT_STALE`，
+寫入檢查（W3，ADR-037 D3）：解析出的草稿不完整、而且 cycle 沒被人補過 → 「確認全部」回 409 `ROWS_BLOCKED`（`parse_incomplete`）；`DRAFT_INCOMPLETE` 只在寫入當下的第二道檢查才會出現。
+過期（ADR-037 D5）：寫入時的草稿若工時表改綁規則版本、或來源 Excel 列變了 → 409 `DRAFT_STALE`，
 這次寫入作廢，那些草稿退回待確認並記原因。
 """
 from __future__ import annotations
@@ -37,9 +38,7 @@ from ddm_v2.schemas.v2.wi_draft import (
     DraftObjectsOut,
     RowEventsOut,
     WiDraftBlankFromImportIn,
-    WiDraftCommitIn,
     WiDraftCommitOut,
-    WiDraftConfirmIn,
     WiDraftCreateIn,
     WiDraftDegradeReason,
     WiDraftFromSentenceIn,
@@ -113,7 +112,7 @@ async def _commit_error(exc: Exception, session: AsyncSession, worksheet_id: uui
         return _map_common(exc, worksheet_id)
     if isinstance(exc, svc.NothingToCommit):
         return ValidationError(
-            "編輯區沒有已確認的列可寫入", detail={"code": ErrorCode.VALIDATION_ERROR, "field": "status"}
+            "編輯區沒有未寫入的列可確認", detail={"code": ErrorCode.VALIDATION_ERROR, "field": "status"}
         )
     if isinstance(exc, svc.DraftIncomplete):
         return _incomplete(exc)
@@ -221,48 +220,6 @@ async def delete_draft(
     except (WorksheetNotFound, svc.DraftNotFound, NotEditable, svc.DraftStateConflict) as exc:
         raise _map_common(exc) from None
     return Response(status_code=204)
-
-
-@router.post("/worksheets/{worksheet_id}/drafts/confirm", response_model=WiDraftListOut, deprecated=True)
-async def confirm_drafts(
-    worksheet_id: uuid.UUID,
-    payload: WiDraftConfirmIn,
-    session: AsyncSession = Depends(get_db_session, scope="function"),
-    user: CurrentUser = Depends(require_role("analyst")),
-) -> WiDraftListOut:
-    try:
-        drafts = await svc.confirm_drafts(
-            session, worksheet_id, draft_ids=payload.draft_ids, group_key=payload.group_key, actor=user.employee_no
-        )
-    except (WorksheetNotFound, svc.DraftNotFound, NotEditable, svc.DraftStateConflict) as exc:
-        raise _map_common(exc, worksheet_id) from None
-    except svc.DraftIncomplete as exc:
-        raise _incomplete(exc) from None
-    return WiDraftListOut(worksheet_id=worksheet_id, items=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts])
-
-
-@router.post("/worksheets/{worksheet_id}/drafts/commit", response_model=WiDraftCommitOut, deprecated=True)
-async def commit_drafts(
-    worksheet_id: uuid.UUID,
-    payload: WiDraftCommitIn,
-    session: AsyncSession = Depends(get_db_session, scope="function"),
-    user: CurrentUser = Depends(require_role("analyst")),
-) -> WiDraftCommitOut:
-    """版本衝突走 `WorksheetRevisionConflict`（ConflictError，REVISION_CONFLICT），草稿維持已確認、整筆回滾。"""
-    try:
-        out, drafts = await svc.commit_drafts(
-            session, worksheet_id, base_revision=payload.base_revision, actor=user.employee_no
-        )
-    except Exception as exc:  # noqa: BLE001  逐類對應見 _commit_error；不認得的原樣往外拋
-        mapped = await _commit_error(exc, session, worksheet_id, user.employee_no)
-        if mapped is exc:
-            raise
-        raise mapped from None
-    return WiDraftCommitOut(
-        worksheet_id=worksheet_id,
-        revision_no=int(out["revision_no"]),
-        committed=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts],
-    )
 
 
 @router.post(
@@ -434,7 +391,7 @@ async def confirm_work_rows(
     user: CurrentUser = Depends(require_role("analyst")),
 ) -> WiDraftCommitOut:
     """確認全部未確認的列並寫入工時表（ADR-041 §1 只確認一次）。計算過期的先自動重算；
-    有「擋下」的檢查 → 409 `ROWS_BLOCKED`（列出列與代碼，整筆不做）。其他錯誤同 `drafts/commit`。"""
+    有「擋下」的檢查 → 409 `ROWS_BLOCKED`（列出列與代碼，整筆不做）。其他錯誤見 `_commit_error`。"""
     try:
         out, drafts = await wr.confirm_all(session, worksheet_id, base_revision=payload.base_revision,
                                            actor=user.employee_no)
@@ -444,7 +401,7 @@ async def confirm_work_rows(
             detail={"code": ErrorCode.ROWS_BLOCKED, "blocked_count": len(exc.rows),
                     "rows": [{"row_id": str(r), "codes": codes} for r, codes in exc.rows[:MAX_REPORTED_DRAFTS]]},
         ) from None
-    except Exception as exc:  # noqa: BLE001  同 drafts/commit
+    except Exception as exc:  # noqa: BLE001  逐類對應見 _commit_error
         mapped = await _commit_error(exc, session, worksheet_id, user.employee_no)
         if mapped is exc:
             raise

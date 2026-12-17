@@ -152,12 +152,25 @@ async def _drafts(client, ws_id) -> list[dict]:
     return r.json()["items"]
 
 
-async def _confirm(client, ws_id, ids):
-    return await client.post(f"/api/v2/worksheets/{ws_id}/drafts/confirm", json={"draft_ids": ids})
+async def _confirm_all(client, ws_id, base_revision=1):
+    """唯一的確認與寫入入口（ADR-041 §1）。"""
+    return await client.post(f"/api/v2/worksheets/{ws_id}/work-rows/confirm", json={"base_revision": base_revision})
 
 
-async def _commit(client, ws_id, base_revision=1):
-    return await client.post(f"/api/v2/worksheets/{ws_id}/drafts/commit", json={"base_revision": base_revision})
+async def _no_distance(db_session, ws_id):
+    """這些測試不談距離：把工時表所有未寫入草稿標成「此動作無距離」，免得被 distance_missing 擋下。"""
+    await db_session.execute(text(
+        "UPDATE wi_draft_rows SET content = content || '{\"distance_status\": \"not_applicable\"}'::jsonb "
+        "WHERE worksheet_id=:w AND status <> 'committed'"), {"w": ws_id})
+    await db_session.commit()
+
+
+async def _mark_confirmed(db_session, *draft_ids):
+    """改版前先確認、還沒寫入的草稿（舊資料）：直接改資料庫造出那個狀態。"""
+    await db_session.execute(text(
+        "UPDATE wi_draft_rows SET status='confirmed', confirmed_by='IEC141289', confirmed_at=NOW() WHERE id = ANY(:ids)"),
+        {"ids": [uuid.UUID(str(i)) for i in draft_ids]})
+    await db_session.commit()
 
 
 def _result(drafts: list[CycleDraft], *, provenance: dict | None = None) -> ParseRunResult:
@@ -251,41 +264,50 @@ async def test_incomplete_parse_cannot_be_confirmed_until_filled(client, db_sess
     ws, _ = await _seed_ws(db_session)
     complete, incomplete = await _backend_parsed(db_session, ws.id, [COMPLETE, INCOMPLETE])
     assert complete.parse_snapshot["complete"] is True and incomplete.parse_snapshot["complete"] is False
+    await _no_distance(db_session, ws.id)
 
-    r = await _confirm(client, ws.id, [str(complete.id), str(incomplete.id)])
+    r = await _confirm_all(client, ws.id)
     assert r.status_code == 409, r.text
-    assert _error(r)["code"] == "DRAFT_INCOMPLETE"
-    assert _error(r)["detail"]["draft_ids"] == [str(incomplete.id)]
-    assert _error(r)["detail"]["incomplete_count"] == 1
+    assert _error(r)["code"] == "ROWS_BLOCKED"
+    assert _error(r)["detail"]["rows"] == [{"row_id": str(incomplete.id), "codes": ["parse_incomplete"]}]
     assert {d["status"] for d in await _drafts(client, ws.id)} == {"pending"}, "整筆不確認"
-    r = await client.post(f"/api/v2/worksheets/{ws.id}/drafts/confirm", json={"group_key": complete.group_key})
-    assert r.status_code == 409 and _error(r)["code"] == "DRAFT_INCOMPLETE", "整組確認也擋"
 
     # 只改敘述不算補齊
-    content = dict(incomplete.content, narrative="改了敘述")
+    content = dict(incomplete.content, narrative="改了敘述", distance_status="not_applicable")
     assert (await client.patch(f"/api/v2/worksheet-drafts/{incomplete.id}", json={"content": content})).status_code == 200
-    assert (await _confirm(client, ws.id, [str(incomplete.id)])).status_code == 409
+    r = await _confirm_all(client, ws.id)
+    assert r.status_code == 409 and _error(r)["detail"]["rows"][0]["codes"] == ["parse_incomplete"]
 
-    # 補齊 cycle → 可確認、可寫入；外部 AI 草稿寫入後標 ai_external
-    content = dict(incomplete.content, cycle=dict(GM_CYCLE))
+    # 補齊 cycle → 可確認並寫入；外部 AI 草稿寫入後標 ai_external
+    content = dict(incomplete.content, cycle=dict(GM_CYCLE), distance_status="not_applicable")
     assert (await client.patch(f"/api/v2/worksheet-drafts/{incomplete.id}", json={"content": content})).status_code == 200
-    r = await client.post(f"/api/v2/worksheets/{ws.id}/drafts/confirm", json={"group_key": complete.group_key})
-    assert r.status_code == 200, r.text
-    r = await _commit(client, ws.id)
+    r = await _confirm_all(client, ws.id)
     assert r.status_code == 200, r.text
     rows = (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == ws.id))).scalars().all()
     assert len(rows) == 2 and {x.provenance for x in rows} == {"ai_external"}
 
 
-async def test_commit_rechecks_incomplete_drafts(client, db_session):
-    """確認的檢查被繞過（例：直接改 DB）時，寫入當下仍擋。"""
+async def test_the_write_step_still_refuses_incomplete_drafts_on_its_own(db_session):
+    """第二道防線：就算列檢查被繞過（例：直接改 DB 把不完整的草稿標成已確認），寫入當下仍擋。"""
+    from ddm_v2.services.v2 import wi_draft_service as svc
+
+    ws, _ = await _seed_ws(db_session)
+    ws_id = ws.id
+    (d,) = await _backend_parsed(db_session, ws_id, [INCOMPLETE])
+    await _mark_confirmed(db_session, d.id)
+    with pytest.raises(svc.DraftIncomplete):
+        await svc.commit_drafts(db_session, ws_id, base_revision=1, actor="IEC141289")
+    await db_session.rollback()
+    assert (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == ws_id))).scalars().all() == []
+
+
+async def test_confirm_all_blocks_a_confirmed_incomplete_draft_left_by_the_old_flow(client, db_session):
     ws, _ = await _seed_ws(db_session)
     (d,) = await _backend_parsed(db_session, ws.id, [INCOMPLETE])
-    await db_session.execute(text(
-        "UPDATE wi_draft_rows SET status='confirmed', confirmed_by='X', confirmed_at=NOW() WHERE id=:i"), {"i": d.id})
-    await db_session.commit()
-    r = await _commit(client, ws.id)
-    assert r.status_code == 409 and _error(r)["code"] == "DRAFT_INCOMPLETE", r.text
+    await _mark_confirmed(db_session, d.id)
+    await _no_distance(db_session, ws.id)
+    r = await _confirm_all(client, ws.id)
+    assert r.status_code == 409 and _error(r)["code"] == "ROWS_BLOCKED", r.text
     assert (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == ws.id))).scalars().all() == []
 
 
@@ -317,12 +339,13 @@ def test_long_sentence_is_truncated_for_wi_group():
 async def test_rule_set_baseline_change_makes_confirmed_drafts_stale(client, db_session):
     ws, _ = await _seed_ws(db_session)
     (d,) = await _backend_parsed(db_session, ws.id, [COMPLETE])
-    assert (await _confirm(client, ws.id, [str(d.id)])).status_code == 200
+    await _no_distance(db_session, ws.id)
+    await _mark_confirmed(db_session, d.id)  # 改版前已確認、還沒寫入的草稿
     # 模擬工時表改綁規則版本：草稿的基準與工時表不同
     await db_session.execute(text("UPDATE wi_draft_rows SET source_rule_set_id = NULL WHERE id=:i"), {"i": d.id})
     await db_session.commit()
 
-    r = await _commit(client, ws.id)
+    r = await _confirm_all(client, ws.id)
     assert r.status_code == 409, r.text
     assert _error(r)["code"] == "DRAFT_STALE"
     assert _error(r)["detail"]["drafts"] == [{"draft_id": str(d.id), "reason": "rule_set_changed"}]
@@ -330,11 +353,11 @@ async def test_rule_set_baseline_change_makes_confirmed_drafts_stale(client, db_
     assert after["status"] == "pending" and after["stale_reason"] == "rule_set_changed"
     assert (await client.get(f"/api/v2/worksheets/{ws.id}")).json()["revision_no"] == 1, "這次寫入整筆作廢"
 
-    # 重新確認＝以現在的規則版本為基準 → 可寫入
-    assert (await _confirm(client, ws.id, [str(d.id)])).status_code == 200
+    # 再按一次「確認全部」＝以現在的規則版本為基準重新確認 → 寫入
+    assert (await _confirm_all(client, ws.id)).status_code == 200
     (again,) = await _drafts(client, ws.id)
-    assert again["stale_reason"] is None and again["source_rule_set_id"] == str(ws.default_rule_set_id)
-    assert (await _commit(client, ws.id)).status_code == 200
+    assert again["stale_reason"] is None and again["status"] == "committed"
+    assert again["source_rule_set_id"] == str(ws.default_rule_set_id)
 
 
 async def _import_row(db_session, ws_id=None, *, description="拿起零件放到治具", hand="RH"):
@@ -358,14 +381,14 @@ async def test_changed_import_row_makes_drafts_stale_and_imported_provenance(cli
     rec, row = await _import_row(db_session)
     (d,) = await _backend_parsed(db_session, ws.id, [COMPLETE], ai_status="rule_based", import_row=row)
     assert d.import_row_id == row.id and d.parse_snapshot["import_input_hash"] == "h-1"
-    assert (await _confirm(client, ws.id, [str(d.id)])).status_code == 200
+    await _no_distance(db_session, ws.id)
+    await _mark_confirmed(db_session, d.id)  # 改版前已確認、還沒寫入的草稿
     await db_session.execute(text("UPDATE import_rows SET input_hash='h-2' WHERE id=:i"), {"i": row.id})
     await db_session.commit()
 
-    r = await _commit(client, ws.id)
+    r = await _confirm_all(client, ws.id)
     assert r.status_code == 409 and _error(r)["detail"]["drafts"][0]["reason"] == "import_row_changed", r.text
-    assert (await _confirm(client, ws.id, [str(d.id)])).status_code == 200
-    assert (await _commit(client, ws.id)).status_code == 200
+    assert (await _confirm_all(client, ws.id)).status_code == 200
     wr = (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == ws.id))).scalar_one()
     assert wr.provenance == "imported" and wr.source_import_id == rec.id
 
@@ -775,8 +798,10 @@ async def test_blank_drafts_from_import_rows(client, db_session):
     assert d["content"]["hand"] == "LH" and d["content"]["wi_group"] == "上料"
     assert len(d["content"]["narrative"]) == 2000
     assert d["parse_snapshot"]["complete"] is False
-    r = await client.post(f"/api/v2/worksheets/{ws.id}/drafts/confirm", json={"draft_ids": [d["id"]]})
-    assert r.status_code == 409 and _error(r)["code"] == "DRAFT_INCOMPLETE", "補齊格位前不能確認"
+    await _no_distance(db_session, ws.id)
+    r = await _confirm_all(client, ws.id)
+    assert r.status_code == 409 and _error(r)["code"] == "ROWS_BLOCKED", "補齊格位前不能確認"
+    assert _error(r)["detail"]["rows"] == [{"row_id": d["id"], "codes": ["parse_incomplete"]}]
     again = await client.post(url, json={"import_row_ids": [row["import_row_id"]]})
     assert again.status_code == 201 and again.json()["items"] == [], "已有草稿：不重複建"
     items = (await client.get(f"/api/v2/imports/{rec.id}/parse-jobs/{body['job']['id']}/items")).json()["items"]
@@ -788,10 +813,9 @@ async def test_blank_drafts_from_import_rows(client, db_session):
     assert r.status_code == 404, "別的工時表的匯入列不能拿來建"
 
     # 補齊後確認、寫入：來源是 imported、帶匯入出處
-    content = dict(d["content"], cycle=dict(GM_CYCLE))
+    content = dict(d["content"], cycle=dict(GM_CYCLE), distance_status="not_applicable")
     assert (await client.patch(f"/api/v2/worksheet-drafts/{d['id']}", json={"content": content})).status_code == 200
-    assert (await client.post(f"/api/v2/worksheets/{ws.id}/drafts/confirm", json={"draft_ids": [d["id"]]})).status_code == 200
-    assert (await _commit(client, ws.id)).status_code == 200
+    assert (await _confirm_all(client, ws.id)).status_code == 200
     wr = (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == ws.id))).scalar_one()
     assert wr.provenance == "imported" and wr.source_import_id == rec.id
 

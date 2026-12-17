@@ -79,7 +79,8 @@ async def _ws_rows(client, ws_id) -> dict:
 async def test_manual_draft_lifecycle_keeps_one_id_and_records_every_stage(client, db_session):
     ws_id, rs_code = await _seed_ws(db_session)
     r = await client.post(f"/api/v2/worksheets/{ws_id}/drafts",
-                          json={"items": [{"content": {"hand": "RH", "cycle": GM, "narrative": "n"}}]})
+                          json={"items": [{"content": {"hand": "RH", "cycle": GM, "narrative": "n",
+                                                        "distance_status": "not_applicable"}}]})
     assert r.status_code == 201, r.text
     d = r.json()["items"][0]
     rid = uuid.UUID(d["id"])
@@ -96,8 +97,7 @@ async def test_manual_draft_lifecycle_keeps_one_id_and_records_every_stage(clien
     assert st["human_edit"].detail["fields"] == ["cycle.a0", "frequency"]
     assert ev.changes["frequency"] == [1.0, 3.0] and ev.changes["cycle.a0"][1]["reach_cm"] == 35
 
-    assert (await client.post(f"/api/v2/worksheets/{ws_id}/drafts/confirm", json={"draft_ids": [str(rid)]})).status_code == 200
-    c = await client.post(f"/api/v2/worksheets/{ws_id}/drafts/commit", json={"base_revision": 1})
+    c = await client.post(f"/api/v2/worksheets/{ws_id}/work-rows/confirm", json={"base_revision": 1})
     assert c.status_code == 200, c.text
     ws = await _ws_rows(client, ws_id)
     assert [row["wi_row_id"] for row in ws["rows"]] == [str(rid)], "寫入後的工時表列沿用草稿 id"

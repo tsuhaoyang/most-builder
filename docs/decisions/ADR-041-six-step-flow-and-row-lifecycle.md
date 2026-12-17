@@ -29,6 +29,7 @@
 
 - **只確認一次**：不再分「確認」與「寫入」。使用者在步驟 4 逐列看過、可修改，最後一次確認全部。
   確認時有「擋下」的檢查就不准確認，列出那些列，點一下打開抽屜處理（見 §3.4）。
+  > **追記（2026-12-17，F5 移除舊端點，依審查建議，Howard 授權）**：「確認並寫入」的唯一入口是 `POST /worksheets/{id}/work-rows/confirm`；舊 `drafts/confirm`、`drafts/commit` 已移除（見〈F5 追記：移除舊端點〉）。確認與寫入在同一個交易裡完成；沒有部分確認、整組確認，也沒有「先留著晚點再寫」：一列草稿只會是被擋下、被刪除或被寫入。
 - **TMU 只在距離算完後顯示**。手填時選的物件已歸區就當場算；還沒歸區的顯示「距離待歸區」，不先給會變的值。
 - **步驟 4 冒出新物件**（使用者手填加的）：表上方顯示「有 N 個物件未歸區」，可就地批量歸區，不必回步驟 3。
 - **步驟 4 是同一張表**：未確認的草稿與已寫入的工時表列一起顯示，新的標「未確認」。原 ADR-039 的步驟 2「動作與距離」拿掉。
@@ -197,7 +198,7 @@ CREATE INDEX ix_row_events_ws  ON row_events (worksheet_id, occurred_at);
 | 代碼 | 嚴重度 | 條件 |
 |---|---|---|
 | `object_not_zoned` | 擋下 | 列上的物件／從哪裡／到哪裡在這個 SKU 沒有歸區，且距離狀態不是「此動作無距離」 |
-| `parse_incomplete` | 擋下 | 解析不完整且格位沒被人補過（同現行 DRAFT_INCOMPLETE） |
+| `parse_incomplete` | 擋下 | 解析不完整且格位沒被人補過（使用者看到的是 409 `ROWS_BLOCKED` 帶此代碼；`DRAFT_INCOMPLETE` 只剩 `commit_drafts` 的第二道防線，見〈F5 追記：移除舊端點〉） |
 | `distance_missing` | 擋下 | A 有格位算不出，且距離狀態為空 |
 | `compute_stale` | 系統自動重算 | `row_stages.compute.fingerprint` ≠ 現在的輸入指紋 |
 | `ai_inferred` | 提示 | 位置是 AI 推定（不擋） |
@@ -328,7 +329,7 @@ Specification        ObjectNotZoned、ParseIncomplete、DistanceMissing、Comput
 | F2 | 檢查：Specification、統一列表端點（草稿＋工時表列＋處理紀錄＋檢查）、確認時擋下 |
 | F3 | 右側抽屜元件（步驟 2 手填、步驟 4、步驟 5 共用） |
 | F4 | 六步分頁：工作站、輸入、物件歸區（自動重算）、草稿與工時表（篩選、批量）、工序關係（固定面板）、審核發布 |
-| F5 | 拿掉舊的步驟 2 與 ADR-040 子步驟畫面；整體驗收（2026-12-16 實際：只拿掉未使用的前端 hook 與空 i18n 鍵，舊表、距離面板、舊 confirm／commit 端點保留，待 Howard 決定；見〈F5 完成狀態〉，依審查建議，Howard 授權） |
+| F5 | 拿掉舊的步驟 2 與 ADR-040 子步驟畫面；整體驗收（2026-12-16 實際：只拿掉未使用的前端 hook 與空 i18n 鍵，舊表、距離面板保留；~~舊 confirm／commit 端點保留~~ 舊端點已於 2026-12-17 移除；見〈F5 完成狀態〉與〈F5 追記：移除舊端點〉，依審查建議，Howard 授權） |
 | F1c | SKU 設置版本制（§3.5〈修訂：SKU 設置版本制〉）：migration `v2_0060`、版本／擷取／釘版服務與端點、假 DSX sessions、步驟 1 內嵌 DSX 與擷取、步驟 3 歸區改按釘住版本 |
 
 每項各自 checkpoint、CI、合併；migration 驗 upgrade → downgrade → upgrade。
@@ -438,7 +439,7 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 
 **一次確認的順序與交易**：先鎖工時表 → 先判斷凍結與 `revision` → 鎖草稿 → 待重算的自動重算 → 跑檢查。有擋下就回 409 `ROWS_BLOCKED`，列出 `{row_id, codes}`（最多 200 筆），整筆回滾。沒有擋下才確認，再寫入；寫入沿用 `commit_drafts`。
 
-**舊端點**：`drafts/confirm`、`drafts/commit` 不變，F5 才移除。`commit` 的錯誤對應抽成 `_commit_error` 共用，行為不變。
+**舊端點**：~~`drafts/confirm`、`drafts/commit` 不變，F5 才移除。~~ 兩端點已於 2026-12-17 移除（見〈F5 追記：移除舊端點〉）。`commit_drafts` 的錯誤對應抽成 `_commit_error`，現由 `work-rows/confirm` 共用。
 
 **已知限制**
 - 列表沒有分頁：`read_worksheet` 每列 2 次查詢，列數很多時會慢。
@@ -499,7 +500,7 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 - **篩選**：全部、待處理（有擋下或自動問題，或草稿被退回過期）、未確認、AI 推定、人改過、計算過期、被擋下。
 - **批量動作**：勾選草稿後可批量刪除、批量標「此動作無距離」；只作用在畫面上看得到（符合篩選）的列；中途失敗回報已處理筆數。
 - **一次確認**：「確認全部未確認的列」呼叫 `work-rows/confirm`（確認＋寫入）。表上有未存檔修改時擋下並要求先存，不自動存（與舊行為相同）。409 `ROWS_BLOCKED` 或 `DRAFT_STALE` 時，表自動篩出那些列並標紅。
-- **拿掉**：逐列確認、整組確認、「寫入工時表」按鈕。舊 `drafts/confirm`、`drafts/commit` 端點仍在，F5 才拿掉。
+- **拿掉**：逐列確認、整組確認、「寫入工時表」按鈕。~~舊 `drafts/confirm`、`drafts/commit` 端點仍在，F5 才拿掉。~~ 兩端點已於 2026-12-17 移除（見〈F5 追記：移除舊端點〉）。
 - 表上方「有 N 個物件未歸區」可前往步驟 3。
 
 **後端修正**：`ai_unknown_code` 的「人處理過」改為看 `row_events` 中 `human_edit` 是否改過距離狀態以外的欄位（`substantive_edits`）。只改距離狀態（例如批量標「此動作無距離」）不算，避免不看格位就放行。
@@ -529,11 +530,11 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 
 **對照 §2，還剩（F5 拿掉）**
 - 步驟 4 下方舊的距離面板與舊表。
-- 舊 `drafts/confirm`、`drafts/commit` 端點。
+- ~~舊 `drafts/confirm`、`drafts/commit` 端點。~~（已於 2026-12-17 移除，見〈F5 追記：移除舊端點〉）
 - 空的 ADR-040 子步驟 i18n 鍵。
 - 整體驗收。
 
-（F5 實際結果見下段：i18n 鍵已刪、驗收已跑；舊表、距離面板、兩個舊端點決定保留。）
+（F5 實際結果見下段：i18n 鍵已刪、驗收已跑；舊表、距離面板決定保留；~~兩個舊端點決定保留~~ 兩個舊端點後來於 2026-12-17 移除。）
 
 ## F5 完成狀態（2026-12-16，依審查建議，Howard 授權）
 
@@ -543,7 +544,7 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 
 **保留了什麼（取代 F4b、F4c 段「F5 拿掉」的預告）**
 - **步驟 4 下方的舊表與距離面板保留。** 舊表仍組織著統一表沒有的功能：拖曳排序、列上直接改頻率／作業名稱、刪除已寫入列、手動 WI 分組大綱、儲存按鈕。距離面板服務舊工時表（`distance_check_required` 為 false）的距離建議套用。拿掉它們是功能取捨，需 Howard 決定；統一表內可排序、可刪除已寫入列之前不移除。
-- **後端 `drafts/confirm`、`drafts/commit` 保留，標 `deprecated=True`**（前端不再呼叫；`test_wi_drafts*.py` 等測試仍用）。這兩個端點不跑 `row_checks`：不會回 `ROWS_BLOCKED`，也不擋未經人改的 `ai_unknown_code`（`group_key` 整組確認是批次確認）。距離完整性仍由核准檢查把關。這點與 PUT 整份存檔相同（同樣不跑 `row_checks`）。
+- ~~**後端 `drafts/confirm`、`drafts/commit` 保留，標 `deprecated=True`**（前端不再呼叫；`test_wi_drafts*.py` 等測試仍用）。這兩個端點不跑 `row_checks`：不會回 `ROWS_BLOCKED`，也不擋未經人改的 `ai_unknown_code`（`group_key` 整組確認是批次確認）。距離完整性仍由核准檢查把關。這點與 PUT 整份存檔相同（同樣不跑 `row_checks`）。~~ **已取代**：2026-12-17 這兩個端點已移除（見〈F5 追記：移除舊端點〉）。原文保留作歷史。
 
 **驗收結果**（2026-12-16；真 ai_service qwen2.5:7b（poc006）＋假 DSX＋拋棄式資料庫；座標是假的，只驗流程）：**13/13 通過**。
 - 步驟 1：開 DSX session，擷取設置第 1 版（6 個區域）。
@@ -556,6 +557,22 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 
 **待 Howard 決定**
 - (a) 是否拿掉舊表與距離面板：須先把排序、刪除已寫入列、手動 WI 分組大綱搬進統一表，或確定不要。
-- (b) 舊 `drafts/confirm`、`drafts/commit` 要移除，還是補上 `row_checks` 擋下。
+- ~~(b) 舊 `drafts/confirm`、`drafts/commit` 要移除，還是補上 `row_checks` 擋下。~~ 已決定（2026-12-17，Howard）：移除。
 - (c) 要不要加「已核對」按鈕（F4b 追記：目前人核對後格位正確，仍須改一個欄位才解除 `ai_unknown_code`）。
 - (d) 真 DSX 與畫面層（真 AI＋真 DSX 的瀏覽器）驗收。
+
+## F5 追記：移除舊端點（2026-12-17，依審查建議，Howard 授權）
+
+**決定**：Howard 2026-12-17：「legacy 務必清乾淨，不要留著造成誤會」。`POST /worksheets/{id}/drafts/confirm` 與 `POST /worksheets/{id}/drafts/commit` 已從後端移除。確認並寫入的唯一入口是 `POST /worksheets/{id}/work-rows/confirm`（§1）。取代上面〈F5 完成狀態〉「後端 `drafts/confirm`、`drafts/commit` 保留」一條與其「待 Howard 決定 (b)」。
+
+**例外於 ADR-011 的「先標廢止、後移除」分階段**：這兩個端點自 F4b 起已標 `deprecated=True`，唯一的呼叫端是前端，其 hook（`useConfirmDrafts`、`useCommitDrafts`）已在 F5 移除；沒有其他消費者。因此直接移除，不再多留一個版本。
+
+**行為**
+- **單一交易**：確認與寫入在同一個交易內完成。409 `REVISION_CONFLICT` 或任何失敗都整筆回滾，草稿維持 `pending`（不再有「草稿維持 `confirmed`」的中間狀態）。
+- **沒有的功能**：部分確認（`draft_ids`）、整組確認（`group_key`）、「只寫入已確認的列」。「先留著晚點再寫」也沒有了：一列草稿只會是被擋下、被刪除或被寫入。`group_key` 只剩畫面分組顯示的用途。
+- **草稿狀態 `confirmed`**：現在只在 `confirm_all` 內短暫出現，加上舊流程留在資料裡的列。舊的 `confirmed` 列照樣容忍，由下一次「確認全部」一起寫入；不做資料遷移。
+- **錯誤碼**：解析不完整且沒被人補過，使用者看到的是 409 `ROWS_BLOCKED`（代碼 `parse_incomplete`）。`DRAFT_INCOMPLETE` 只剩 `commit_drafts` 的第二道防線。`DRAFT_STALE` 實際只會發生在舊的 `confirmed` 列：確認時會在同一個交易內重設 `pending` 草稿的比對基準。
+- **距離完成檢查**：`distance_check_required` 仍在 `commit_drafts` 內打開，現在只經 `work-rows/confirm` 到達（ADR-038 D6）。
+- **`row_checks`**：不再有繞過 `row_checks` 的寫入路徑，〈F5 完成狀態〉所述「這兩個端點不跑 `row_checks`」的情形已不存在。整份存檔（PUT）仍不跑 `row_checks`。
+
+**後續（已記錄，尚未做）**：在確認前，對 `pending` 草稿加「來源已變」的提示檢查（`row_checks`）。原因是確認會重設比對基準，`pending` 草稿的規則版本或 Excel 列變動不再由 `DRAFT_STALE` 提醒。另開 PR，依審查建議。

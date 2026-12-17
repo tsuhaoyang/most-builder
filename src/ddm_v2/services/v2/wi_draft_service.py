@@ -1,16 +1,17 @@
 """工作區編輯區服務（ADR-038 D2／D3，W1）。
 
-編輯區是工時表的草稿層：人工、單句 AI、整份上傳的產出都先進這裡；「確認」只是標記，
-`commit_drafts`（寫入工時表）才把已確認的列一次**追加到工時表最後面**。
+編輯區是工時表的草稿層：人工、單句 AI、整份上傳的產出都先進這裡。對外只有一個動作「確認全部未確認的列」
+（`work_rows_service.confirm_all`，ADR-041 §1）：它在同一交易內先 `confirm_drafts`、再 `commit_drafts`，把列一次**追加到工時表最後面**。
+因此 `confirmed` 只是交易內的中間狀態；舊資料裡留有 `confirmed` 的列，下次「確認全部」會一併寫入。
 
 寫入走既有的存檔元件，沒有第二套計算或寫入：
-- 版本鎖：`bump_worksheet_revision`（CAS，ADR-027 §2）；不符 → 409，草稿維持已確認。
+- 版本鎖：`bump_worksheet_revision`（CAS，ADR-027 §2）；不符 → 409，整筆回滾，草稿維持待確認。
 - TMU：`compute_rows_for_save`（與整份存檔、LB 預覽同一套），以**目標工時表的規則版本**重算，不沿用任何預覽值
   （ADR-037 D3：預覽不是可接受的依據；ADR-038 D3：寫入前重算）。
 - 落盤：`persist_computed_rows`＋`finalize_content_change`（與整份存檔共用；content hash、level 驗證、outbox）。
 - level 欄位留空，由人事後標註（ADR-037 D5）；不支援插入中間，一律追加到表尾（Howard 2026-11-23）。
 
-只在**草稿版本**的工序上可以新增、修改、確認、寫入；讀取不限。
+只在**草稿版本**的工序上可以新增、修改、確認並寫入；讀取不限。
 """
 from __future__ import annotations
 
@@ -52,7 +53,7 @@ from ddm_v2.services.v2.worksheet_service import (
 logger = logging.getLogger(__name__)
 
 # 一份工時表的編輯區最多幾列（含已寫入的紀錄）。整份上傳上限 1000 列 Excel、一句通常拆 2–3 個 motion，
-# 5000 留了餘裕；寫入一次處理所有已確認的列，所以總數上限也是單次寫入的上限（擋住用大量草稿讓寫入超時）。
+# 5000 留了餘裕；「確認全部」一次處理所有未寫入的列，所以總數上限也是單次寫入的上限（擋住用大量草稿讓寫入超時）。
 MAX_DRAFTS_PER_WORKSHEET = 5000
 
 # 草稿來源 → 寫入工時表後的 `wi_rows.provenance`。rule_based（含 AI 降級）是 MOST 自己的解析、經人確認，
@@ -82,7 +83,7 @@ class TooManyDrafts(Exception):
 
 
 class DraftIncomplete(Exception):
-    """解析出的草稿不完整（或引擎算不過）且沒有人補過 cycle，不能確認或寫入（ADR-037 D3）。"""
+    """解析出的草稿不完整（或引擎算不過）且沒有人補過 cycle，不能寫入（ADR-037 D3）。對使用者，「確認全部」先以 `ROWS_BLOCKED`（`parse_incomplete`）擋下；這裡是寫入當下的第二道防線。"""
 
     def __init__(self, draft_ids: Sequence[uuid.UUID]) -> None:
         self.draft_ids = sorted(draft_ids, key=str)
@@ -90,7 +91,7 @@ class DraftIncomplete(Exception):
 
 
 class DraftsStale(Exception):
-    """已確認的草稿過期（ADR-037 D5）：draft_id → 原因。"""
+    """留在 `confirmed` 的舊草稿過期（ADR-037 D5）：draft_id → 原因。新流程的草稿確認與寫入同一交易，確認時已重設基準，不會走到這裡。"""
 
     def __init__(self, reasons: dict[uuid.UUID, str]) -> None:
         self.reasons = reasons
@@ -418,11 +419,10 @@ async def confirm_drafts(
     session: AsyncSession,
     worksheet_id: uuid.UUID,
     *,
-    draft_ids: Sequence[uuid.UUID] | None,
-    group_key: str | None,
+    draft_ids: Sequence[uuid.UUID],
     actor: str,
 ) -> list[WiDraftRow]:
-    """確認一些列或一整組（ADR-038 D2 整組確認）。已確認的列維持不變；已寫入的列不能再確認。"""
+    """確認指定的草稿（只由 `work_rows_service.confirm_all` 呼叫，與寫入同一交易）。已確認的列維持不變；已寫入的列不能再確認。"""
     ws = await _get_worksheet(session, worksheet_id)
     await _require_editable(session, ws)
     # 鎖定順序與 commit_drafts 相同，避免兩邊交錯取鎖而死鎖
@@ -430,19 +430,13 @@ async def confirm_drafts(
         select(WiDraftRow)
         .where(WiDraftRow.worksheet_id == worksheet_id)
         .order_by(WiDraftRow.sort_order, WiDraftRow.order_in_group, WiDraftRow.created_at, WiDraftRow.id)
+        .where(WiDraftRow.id.in_(list(draft_ids)))
         .with_for_update()
     )
-    if draft_ids is not None:
-        stmt = stmt.where(WiDraftRow.id.in_(list(draft_ids)))
-    else:
-        stmt = stmt.where(WiDraftRow.group_key == group_key)
     drafts = list((await session.execute(stmt)).scalars())
-    if draft_ids is not None:
-        missing = set(draft_ids) - {d.id for d in drafts}
-        if missing:
-            raise DraftNotFound(", ".join(sorted(str(m) for m in missing)))
-    elif not drafts:
-        raise DraftNotFound(f"group_key={group_key}")
+    missing = set(draft_ids) - {d.id for d in drafts}
+    if missing:
+        raise DraftNotFound(", ".join(sorted(str(m) for m in missing)))
     committed = [d for d in drafts if d.status == "committed"]
     if committed:
         raise DraftStateConflict(f"已寫入工時表的草稿不能再確認：{sorted(str(d.id) for d in committed)}")
@@ -899,7 +893,7 @@ async def add_blank_import_drafts(
     session: AsyncSession, worksheet_id: uuid.UUID, import_row_ids: Sequence[uuid.UUID], *, actor: str
 ) -> list[WiDraftRow]:
     """為沒有產生草稿的 Excel 列建空白草稿（ADR-038 W5）。由後端建：帶 import_row_id 與出處，cycle 是佔位，
-    `parse_snapshot.complete=False`——人沒補齊格位前不能確認或寫入（DRAFT_INCOMPLETE），也納入過期判斷。
+    `parse_snapshot.complete=False`——人沒補齊格位前不能確認並寫入（`ROWS_BLOCKED`／`parse_incomplete`），也納入過期判斷。
 
     已經有草稿的列跳過（重按不會重複建）。只接受綁定這份工時表的匯入的列。
     """

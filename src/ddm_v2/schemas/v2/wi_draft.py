@@ -103,29 +103,6 @@ class WiDraftPatchIn(BaseModel):
     content: WiDraftContent
 
 
-class WiDraftConfirmIn(BaseModel):
-    """確認一些列或一整組。`draft_ids` 與 `group_key` 擇一。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    draft_ids: list[uuid.UUID] | None = Field(default=None, min_length=1, max_length=MAX_DRAFTS_PER_REQUEST)
-    group_key: str | None = Field(default=None, min_length=1, max_length=200)
-
-    @model_validator(mode="after")
-    def _exactly_one(self) -> WiDraftConfirmIn:
-        if (self.draft_ids is None) == (self.group_key is None):
-            raise ValueError("exactly one of draft_ids or group_key is required")
-        return self
-
-
-class WiDraftCommitIn(BaseModel):
-    """寫入工時表：把所有已確認的列追加到表尾。必帶 `base_revision`（樂觀鎖，ADR-027 §2）。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    base_revision: int = Field(ge=1)
-
-
 class WiDraftOut(BaseModel):
     id: uuid.UUID
     worksheet_id: uuid.UUID
