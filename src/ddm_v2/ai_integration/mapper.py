@@ -141,7 +141,7 @@ def _p_slot(value: Any, allow_lists: AllowLists, issues: list[str], where: str) 
     return PSlotSuggestion(base=base, addon=tuple(addon))
 
 
-def _motion(index: int, raw: Any, allow_lists: AllowLists) -> MotionSuggestion:
+def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str | None) -> MotionSuggestion:
     issues: list[str] = []
     m = raw if isinstance(raw, dict) else {}
     if not isinstance(raw, dict):
@@ -180,9 +180,10 @@ def _motion(index: int, raw: Any, allow_lists: AllowLists) -> MotionSuggestion:
     # seq_kind 無效時中段無法解讀：三格一律留空（issue 已記 seq_kind_invalid）
     from_text = _optional_text(m, "from", issues)
     to_text = _optional_text(m, "to", issues)
-    for flag in ("from_inferred", "to_inferred"):
-        if flag in m and not isinstance(m[flag], bool):
-            issues.append(f"flag_invalid:{flag}")
+    if source_text is None:  # 模型自報旗標的 bundle（poc006）：檢查型別
+        for flag in ("from_inferred", "to_inferred"):
+            if flag in m and not isinstance(m[flag], bool):
+                issues.append(f"flag_invalid:{flag}")
 
     return MotionSuggestion(
         index=index,
@@ -194,11 +195,36 @@ def _motion(index: int, raw: Any, allow_lists: AllowLists) -> MotionSuggestion:
         to_text=to_text,
         component_text=_optional_text(m, "component", issues),
         # 推定旗標只在有值時才有意義（null 的位置沒有「推定」可言）
-        from_inferred=from_text is not None and m.get("from_inferred") is True,
-        to_inferred=to_text is not None and m.get("to_inferred") is True,
+        from_inferred=(is_inferred(from_text, source_text) if source_text is not None
+                       else from_text is not None and m.get("from_inferred") is True),
+        to_inferred=(is_inferred(to_text, source_text) if source_text is not None
+                     else to_text is not None and m.get("to_inferred") is True),
         issues=tuple(issues),
         **fields,
     )
+
+
+# 比對時一律丟掉：空白類、控制字元、零寬／bidi 等格式字元、行段分隔符、孤立 surrogate、填充字元。
+# 模型回的 from／to 在 `_clean_text` 已丟掉這些；原句也要丟，否則貼自 Excel 的句子夾一個零寬字元，明文就會被判成推定。
+_DROP_IN_COMPARE = frozenset({"Zs", "Zl", "Zp", "Cc", "Cf", "Cs"})
+
+
+def _normalize(text: str) -> str:
+    """比對用正規化（契約 §3.5.6）：全形轉半形（NFKC）、去掉所有空白、英文不分大小寫。
+
+    契約只寫這三項；MOST 另外丟掉不可見字元（`_DROP_IN_COMPARE`），結果只會讓「明文」多認出一些，不會多標推定。"""
+    return "".join(
+        c for c in unicodedata.normalize("NFKC", text)
+        if unicodedata.category(c) not in _DROP_IN_COMPARE and c not in _BLANK_FILLERS
+    ).casefold()
+
+
+def is_inferred(value: str | None, source_text: str) -> bool:
+    """`from`／`to` 的值是原句的子字串＝句子有寫（明文）；否則是模型推定。沒有值就沒有「推定」可言。"""
+    if value is None:
+        return False
+    needle = _normalize(value)
+    return not needle or needle not in _normalize(source_text)  # 正規化後什麼都不剩＝沒有可比對的字，當推定
 
 
 def _optional_text(m: dict[str, Any], key: str, issues: list[str]) -> str | None:
@@ -210,8 +236,12 @@ def _optional_text(m: dict[str, Any], key: str, issues: list[str]) -> str | None
     return text or None
 
 
-def map_content(content: Any, allow_lists: AllowLists) -> tuple[list[MotionSuggestion], list[str]]:
-    """回傳 (motions, result 層 issues)。形狀不可解讀或超過上限時丟 `AiServiceError(CONTRACT_MISMATCH)`。"""
+def map_content(content: Any, allow_lists: AllowLists, *, source_text: str | None = None,
+                ) -> tuple[list[MotionSuggestion], list[str]]:
+    """回傳 (motions, result 層 issues)。形狀不可解讀或超過上限時丟 `AiServiceError(CONTRACT_MISMATCH)`。
+
+    `source_text` 有值（poc007 起的 bundle）：輸出沒有 `*_inferred`，`from`／`to` 是不是推定由原句比對決定；
+    沒給（poc003–poc006）：沿用模型自報的旗標。"""
     if not isinstance(content, dict) or not isinstance(content.get("motions"), list):
         raise AiServiceError(AiServiceErrorKind.CONTRACT_MISMATCH, upstream_code="motions_missing")
     result_issues: list[str] = []
@@ -223,5 +253,5 @@ def map_content(content: Any, allow_lists: AllowLists) -> tuple[list[MotionSugge
         raise AiServiceError(AiServiceErrorKind.NO_MOTION, upstream_code="NO_MOTION")
     if len(raw_motions) > MAX_MOTIONS:
         raise AiServiceError(AiServiceErrorKind.CONTRACT_MISMATCH, upstream_code="too_many_motions")
-    motions = [_motion(i, raw, allow_lists) for i, raw in enumerate(raw_motions)]
+    motions = [_motion(i, raw, allow_lists, source_text) for i, raw in enumerate(raw_motions)]
     return motions, result_issues

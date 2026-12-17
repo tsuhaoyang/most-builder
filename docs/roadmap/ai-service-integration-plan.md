@@ -272,6 +272,10 @@ DB 欄位不動；寫入端不再產生 `kind='llm'`，但**舊 `kind='llm'` 列
 
 ai_service 通知 `most-wi-motion-parse-poc006`（`qwen2.5:7b`，shadow）上線，`poc005` 不再使用。MOST 複本 `wi-motion-parse-v2.constrained.schema.json`（sha256 `738bfc9e…`，ai_service main `658d5d4`）登記在 `SCHEMAS`；切換只改 `DDM_AI_SERVICE_BUNDLE_CODE`，程式預設仍 `poc003`。量測（拋棄式庫，路徑 A）：smoke 4 句全部 ai_service；30 句 0 降級、0 失敗、4 句命中快取，p50 4.2 s、p95 7.7 s、max 12.0 s。細節與限制見 ADR-040 §4「V6 完成狀態」。
 
+### 2026-12-17 poc007 切換（2026-12-17，ADR-040 V6 追記，依審查建議，Howard 授權）
+
+MOST 已支援 `most-wi-motion-parse-poc007`（`qwen2.5:7b`，shadow，只適用路徑 A）。複本 `wi-motion-parse-v3.constrained.schema.json`（sha256 `e6b328bb…`，ai_service `6ee900d`）登記在 `SCHEMAS`，`derive_inferred=True`：MOST 自己判斷 from／to 是否「推定」，不依賴模型旗標。程式預設仍是 `poc003`，部署須設 `DDM_AI_SERVICE_BUNDLE_CODE=most-wi-motion-parse-poc007`。真 ai_service 實測 4 句 ok（含簡體中文句，3–8 s）；簡體輸出經重試仍不合會回 422 並降級為規則解析。細節與限制見 ADR-040「V6 追記」。**待辦**：ai_service 契約 §3.5.6 仍寫「MOST 切換確認尚未收到」，確認須由 Howard 送給 ai_service（尚未送出）。
+
 ### 路徑 B（延後）（2026-11-24，W3b，依審查建議，Howard 授權）
 
 整份上傳改走 ai_service 的批次端點（flow）時的需求清單。W3b 不做；做之前需 ai_service 先滿足或確認：

@@ -29,7 +29,7 @@ from ddm_v2.ai_integration.ports import (
     WiParseRequest,
     WiParseResult,
 )
-from ddm_v2.ai_integration.schema import wi_motion_parse_schema
+from ddm_v2.ai_integration.schema import derives_inferred, wi_motion_parse_schema
 from ddm_v2.nlp.normalization import MAX_PARSE_TEXT_CHARS
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,9 @@ class AiServiceWiParser:
                 request_id=request_id,
             )
             try:
-                motions, issues = map_content(completion.content, allow_lists)
+                motions, issues = map_content(
+                    completion.content, allow_lists,
+                    source_text=req.wi_statement if derives_inferred(self._client.bundle_code) else None)
             except AiServiceError:
                 raise
             except Exception as exc:  # noqa: BLE001  mapper 對不預期的形狀拋什麼都轉成降級，不讓例外穿出 port（D2）
