@@ -24,7 +24,7 @@ def test_fixture_24_rows_validate() -> None:
     # vocab 含三個工具（Spec §4 tool-held 判準 kind='tool'）
     tools = {k for k, v in vocab.items() if v.kind == "tool"}
     assert tools == {"scanner", "electric_driver", "torque_driver"}
-    assert meta["contract_version"] == "most-lb-csv-v1.1"
+    assert meta["contract_version"] == "most-lb-csv-v1.2"
 
 
 def test_fixture_row_shapes() -> None:

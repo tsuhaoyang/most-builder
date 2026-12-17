@@ -28,7 +28,7 @@ def test_report_golden_shape():
     # 既有鍵（回歸 lb_export_report 形狀）
     for k in ("contract_version", "groups", "atomic_groups", "tool_episodes", "errors", "warnings"):
         assert k in rep
-    assert rep["contract_version"] == "most-lb-csv-v1.1"
+    assert rep["contract_version"] == "most-lb-csv-v1.2"
     # 加法鍵
     assert "rows" in rep and "hints" in rep
 

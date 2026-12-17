@@ -8,10 +8,13 @@ WP0：僅定義凍結表頭（`COLUMNS`）與 `CONTRACT_VERSION`；`to_row`/`wri
 """
 from __future__ import annotations
 
-# Spec §0：v1.0 → v1.1 新增第 24 欄 general_role。以 Spec 標題宣告的版本為準（權威順序 Spec ＞ 實作書）。
-CONTRACT_VERSION = "most-lb-csv-v1.1"
+# Spec §0：v1.0 → v1.1 新增第 24 欄 general_role；v1.1 → v1.2（2026-12-17）表頭逐字逐序對齊 LB 的上傳格式
+# （`TASK_CSV_COLUMN_DEFS`）：`p2` 改名 `freeze_worker_count`（LB ADR-032 Stage 1），`general_role` 移到 `role_type` 前。
+# 以 Spec 標題宣告的版本為準（權威順序 Spec ＞ 實作書）。
+CONTRACT_VERSION = "most-lb-csv-v1.2"
 
-# Spec §6：輸出 24 欄，順序凍結。前 21 欄 = LB TASK_CSV_COLUMN_DEFS 順序；後 3 欄為擴充（LB reader 現況忽略）。
+# Spec §6：輸出 24 欄，順序與名稱＝LB `src/shared/domain/task_csv_columns.py` 的 TASK_CSV_COLUMN_DEFS（全部 24 欄）。
+# MOST 端的複本在 tests/contract/lb/lb_task_csv_columns.json（含 LB 來源 commit），測試逐字比對。
 COLUMNS: tuple[str, ...] = (
     "task_id",
     "action",
@@ -29,14 +32,14 @@ COLUMNS: tuple[str, ...] = (
     "tool_id",
     "tool_action",
     "divisible",
-    "p2",
+    "freeze_worker_count",
     "quantity",
     "segment",
     "qty_scope",
     "duration_basis",
     "source_wi_row_id",
-    "role_type",
     "general_role",
+    "role_type",
 )
 
 __all__ = ["CONTRACT_VERSION", "COLUMNS", "LbTask", "to_row", "write_csv"]
@@ -73,7 +76,7 @@ class LbTask:
     duration_basis: str | None = None
     general_role: str | None = None
     complexity_level: str | None = None  # 恆空
-    p2: str | None = None  # 恆空
+    freeze_worker_count: int | None = None  # 恆空（LB ADR-032；原 p2，人數交 solver 決定，ADR-035 D10）
 
 
 def _cell(v: object) -> str:
@@ -104,14 +107,14 @@ def to_row(task: LbTask) -> dict[str, str]:
         "tool_id": _cell(task.tool_id),
         "tool_action": _cell(task.tool_action),
         "divisible": _cell(task.divisible),
-        "p2": _cell(task.p2),
+        "freeze_worker_count": _cell(task.freeze_worker_count),
         "quantity": _cell(task.quantity),
         "segment": _cell(task.segment),
         "qty_scope": _cell(task.qty_scope),
         "duration_basis": _cell(task.duration_basis),
         "source_wi_row_id": _cell(task.source_wi_row_id),
-        "role_type": _cell(task.role_type),
         "general_role": _cell(task.general_role),
+        "role_type": _cell(task.role_type),
     }
     return {c: values[c] for c in COLUMNS}
 

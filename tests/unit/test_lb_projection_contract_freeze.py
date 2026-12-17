@@ -13,7 +13,7 @@ from ddm_v2.lb_projection.emit import COLUMNS, CONTRACT_VERSION
 
 pytestmark = pytest.mark.unit
 
-# Spec §6：24 欄、順序凍結。前 21 欄＝LB TASK_CSV_COLUMN_DEFS，後 3 欄擴充。
+# Spec §6：24 欄、順序凍結，逐字逐序＝LB TASK_CSV_COLUMN_DEFS（v1.2）。
 _EXPECTED_COLUMNS = (
     "task_id",
     "action",
@@ -31,14 +31,14 @@ _EXPECTED_COLUMNS = (
     "tool_id",
     "tool_action",
     "divisible",
-    "p2",
+    "freeze_worker_count",
     "quantity",
     "segment",
     "qty_scope",
     "duration_basis",
     "source_wi_row_id",
-    "role_type",
     "general_role",
+    "role_type",
 )
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -51,9 +51,17 @@ def test_columns_frozen_exactly() -> None:
     assert len(COLUMNS) == 24
 
 
-def test_contract_version_is_v1_1() -> None:
-    """Spec §0 標題宣告 most-lb-csv-v1.1（新增 general_role 第 24 欄）。"""
-    assert CONTRACT_VERSION == "most-lb-csv-v1.1"
+def test_contract_version_is_v1_2() -> None:
+    """Spec §0 標題宣告 most-lb-csv-v1.2（表頭對齊 LB 上傳格式：p2→freeze_worker_count、general_role 在 role_type 前）。"""
+    assert CONTRACT_VERSION == "most-lb-csv-v1.2"
+
+
+def test_columns_equal_the_lb_upload_format_copy() -> None:
+    """LB 讀的就是這份表頭；LB 改欄位（例：2026-10-21 p2→freeze_worker_count）時這裡要跟著換複本並升版。"""
+    import json
+
+    lb = json.loads((_REPO / "tests" / "contract" / "lb" / "lb_task_csv_columns.json").read_text(encoding="utf-8"))
+    assert list(COLUMNS) == lb["columns"]
 
 
 def test_golden_header_matches_columns() -> None:

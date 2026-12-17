@@ -1,0 +1,31 @@
+{
+  "source": "line-balance_stream-weaver_v2 src/shared/domain/task_csv_columns.py TASK_CSV_COLUMN_DEFS",
+  "source_commit": "eb258beb",
+  "copied": "2026-12-17",
+  "columns": [
+    "task_id",
+    "action",
+    "part_id",
+    "group",
+    "atomic_group",
+    "duration",
+    "predecessors",
+    "station_name",
+    "action_type",
+    "complexity_level",
+    "adjustable",
+    "fixed_station",
+    "offline_flag",
+    "tool_id",
+    "tool_action",
+    "divisible",
+    "freeze_worker_count",
+    "quantity",
+    "segment",
+    "qty_scope",
+    "duration_basis",
+    "source_wi_row_id",
+    "general_role",
+    "role_type"
+  ]
+}
