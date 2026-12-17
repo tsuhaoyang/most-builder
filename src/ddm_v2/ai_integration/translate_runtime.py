@@ -54,6 +54,16 @@ class TranslateGuard:
             day = self._now().strftime("%Y-%m-%d")
             return self._daily if day != self._day else max(0, self._daily - self._spent)
 
+    def available(self, actor: str) -> int:
+        """這個人現在最多還能送幾筆（每分鐘與每日額度取小）。呼叫端用它決定這一批送幾筆，
+        不要送超過額度的整批再被整批擋下（每分鐘 30、一批 40 時整批永遠送不出去）。"""
+        with self._lock:
+            t = self._clock()
+            day = self._now().strftime("%Y-%m-%d")
+            spent = 0 if day != self._day else self._spent
+            used = sum(c for ts, c in self._window.get(actor, ()) if t - ts < 60.0)
+            return max(0, min(self._per_minute - used, self._daily - spent))
+
     def charge(self, actor: str, n: int) -> tuple[str, float, int]:
         """扣額度並回傳收據（給 `refund` 用）。"""
         if not actor:

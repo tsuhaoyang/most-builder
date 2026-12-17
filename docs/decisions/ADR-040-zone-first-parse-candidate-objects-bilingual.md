@@ -233,6 +233,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
   - 術語表：只取正式詞彙且狀態為 `reviewed` 或 `unverified`（排除 `machine`、`stale`），名稱出現在這批文字裡，每詞 ≤ 48 字、最多 100 條、衝突略過，`zh_aliases` 只送含漢字的同義詞。人在覆核分頁標已覆核後，改過的譯名才進術語表。超長詞彙（> 48 字）略過，第一刀的待決項就此關閉。
   - 譯名驗證（外部回應當不可信）：過長不截斷直接拒、含漢字拒、只收拉丁字母／數字／標點、開頭 `=` `+` `@` 拒、去句尾標點。
   - 額度與開關：`TranslateGuard` 每人每分鐘與每日（UTC）外送筆數，值沿用 `DDM_AI_SERVICE_PER_USER_PER_MINUTE`／`DAILY_BUDGET`、計數獨立、只在本程序內，失敗退額度。須同時開 `DDM_AI_SERVICE_ENABLED` 與 `DDM_AI_TRANSLATE_ENABLED`（預設關）；bundle 由 `DDM_AI_TRANSLATE_BUNDLE_CODE` 指定。
+  - 2026-12-17 追記（額度內分批，驗收時發現按鈕一律回 `quota_exceeded`：一次 40 筆超過每人每分鐘預設 30，整批被擋；依審查建議，Howard 授權）：`TranslateGuard.available(actor)` ＝ 每分鐘剩餘與每日剩餘的較小值；`translate_missing_names` 只送這個數量，其餘算進 `remaining`，等分鐘窗口過後再按一次（上方「一次最多 40 筆、`remaining` > 0 再呼叫」以此為準）；候選自動翻譯與 WI 文字 worker 只認領額度送得出去的筆數，未送出的不計嘗試次數。
   - 工具（`kind=tool`）不翻：LB 匯出以 `name_en` 產生 tool_id（`lb_projection/tools.py`），未覆核的機器譯名不能進 LB。前端也排除。待 lb-projection 領域決定「只信已覆核譯名」再放開。
   - 候選合併（`merge_into`）：候選的英文名若是機器譯文且尚未覆核，不記成正式詞彙的同義詞。
   - 前端：候選物件面板「補英文名稱」按鈕。

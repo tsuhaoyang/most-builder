@@ -118,12 +118,15 @@ async def translate_pending(session: AsyncSession, *, runtime: TranslateRuntime,
     assert runtime.client is not None and runtime.guard is not None
     out = PassResult()
     t = now or datetime.now(timezone.utc)
+    n = min(BATCH, MAX_ITEMS, runtime.guard.available(actor))  # 只認領額度送得出去的
+    if n <= 0:
+        return out
     rows = (await session.execute(
         select(WiTextTranslation).where(
             WiTextTranslation.target_text.is_(None),
             or_(WiTextTranslation.auto_last_at.is_(None),
                 and_(WiTextTranslation.auto_attempts < MAX_ATTEMPTS, WiTextTranslation.auto_last_at < t - BACKOFF)),
-        ).order_by(WiTextTranslation.created_at, WiTextTranslation.id).limit(min(BATCH, MAX_ITEMS))
+        ).order_by(WiTextTranslation.created_at, WiTextTranslation.id).limit(n)
         .with_for_update(skip_locked=True).execution_options(populate_existing=True)
     )).scalars().all()
     if not rows:

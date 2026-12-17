@@ -119,3 +119,15 @@ def test_auto_translate_interval_setting_falls_back_on_bad_values(monkeypatch):
 
     assert _parse_float(None, 30.0) == 30.0 and _parse_float("", 30.0) == 30.0
     assert _parse_float("abc", 30.0) == 30.0 and _parse_float("12", 30.0) == 12.0
+
+
+def test_available_is_the_smaller_of_the_minute_and_day_quota():
+    from ddm_v2.ai_integration.translate_runtime import TranslateGuard
+
+    t = [0.0]
+    g = TranslateGuard(per_user_per_minute=30, daily_budget=50, clock=lambda: t[0])
+    assert g.available("u1") == 30
+    g.charge("u1", 25)
+    assert g.available("u1") == 5 and g.available("u2") == 25, "每分鐘按人算，每日是共用"
+    t[0] = 61.0
+    assert g.available("u1") == 25, "一分鐘後每分鐘額度回來，但每日只剩 25"

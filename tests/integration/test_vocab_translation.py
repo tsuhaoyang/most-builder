@@ -326,12 +326,17 @@ async def test_ai_errors_degrade_without_touching_data(db_session, kind):
     assert a.name_en is None and await _state(db_session, a) == "missing"
 
 
-async def test_quota_is_per_user_and_checked_before_sending(db_session):
+async def test_a_batch_is_cut_to_the_remaining_quota_and_the_rest_is_reported(db_session):
+    """每分鐘額度比一批小時（實際：每分鐘 30、一批 40）：只送額度內的，其餘回 remaining，不是整批被擋。"""
     a = await _vocab(db_session, _u("機箱"))
     b = await _vocab(db_session, _u("料盤"))
     fake = FakeClient({a.name_zh: "Chassis", b.name_zh: "Tray"})
-    out = await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id, b.id], runtime=_rt(fake, per_minute=1))
-    assert out.ai_error == "quota_exceeded" and fake.calls == []
+    rt = _rt(fake, per_minute=1)
+    out = await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id, b.id], runtime=rt)
+    assert len(out.translated) == 1 and out.remaining == 1 and out.ai_error is None
+    # 這一分鐘的額度用完：再按一次就回 quota_exceeded，而且不外送
+    again = await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id, b.id], runtime=rt)
+    assert again.ai_error == "quota_exceeded" and len(fake.calls) == 1
 
 
 async def test_disabled_runtime_reports_reason(db_session):
