@@ -276,6 +276,10 @@ ai_service 通知 `most-wi-motion-parse-poc006`（`qwen2.5:7b`，shadow）上線
 
 MOST 已支援 `most-wi-motion-parse-poc007`（`qwen2.5:7b`，shadow，只適用路徑 A）。複本 `wi-motion-parse-v3.constrained.schema.json`（sha256 `e6b328bb…`，ai_service `6ee900d`）登記在 `SCHEMAS`，`derive_inferred=True`：MOST 自己判斷 from／to 是否「推定」，不依賴模型旗標。程式預設仍是 `poc003`，部署須設 `DDM_AI_SERVICE_BUNDLE_CODE=most-wi-motion-parse-poc007`。真 ai_service 實測 4 句 ok（含簡體中文句，3–8 s）；簡體輸出經重試仍不合會回 422 並降級為規則解析。細節與限制見 ADR-040「V6 追記」。**待辦**：ai_service 契約 §3.5.6 仍寫「MOST 切換確認尚未收到」，確認須由 Howard 送給 ai_service（尚未送出）。
 
+### 2026-12-17 ai_service 資料保留期協議（依審查建議，Howard 授權）
+
+ai_service 同意上線前提供保留期機制：90 天、每日清理已結束 job 的內容欄、含路徑 B 翻譯 flow。時程與上線前待確認項見 ADR-037 D7 的 2026-12-17 追記；MOST 上線前須確認該機制已驗證。
+
 ### 路徑 B（延後）（2026-11-24，W3b，依審查建議，Howard 授權）
 
 整份上傳改走 ai_service 的批次端點（flow）時的需求清單。W3b 不做；做之前需 ai_service 先滿足或確認：
