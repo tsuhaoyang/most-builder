@@ -78,7 +78,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const qc = useQueryClient()
   const { data: wsData } = useWorksheetWorkspace(activeWs)
   // 作業名稱的英文（翻譯記憶，機器翻譯待覆核；ADR-040 D4 V5）
-  const { data: textEn } = useTextTranslations(activeWs)
+  const { data: textEn } = useTextTranslations(activeWs, i18n.language)
   const { rows, delRow, setRows, totalTmu } = useWiStore()
 
   // ── existing editor state ──────────────────────────────────────────────────

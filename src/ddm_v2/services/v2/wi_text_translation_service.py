@@ -10,12 +10,17 @@
    ＋覆核側表 `source='machine'`（`entity_type='wi_text'`）。覆核走英文覆核分頁（ADR-032），改譯文也在那裡。
 3. `lookup`：畫面依中文原文查英文與狀態（`missing`｜`machine`｜`stale`｜`reviewed`）。
 
-**權威語言是 zh-TW**：只做 zh → en；英文不回寫中文。譯文不進 TMU、不進 content_hash、不進 LB 匯出（這一刀）。
+**權威語言是 zh-TW**：中文原文翻成英文是常態；**原文本身是英文**（例：英文工單上傳）時反過來翻成中文
+（Howard 2026-12-17 選 A，ADR-040 D4 追記二；migration v2_0062）。方向記在本表 `source_lang`／`target_lang`，
+英文原文不改、只多一份中文譯文給中文使用者看，同樣標「機器翻譯、待覆核」、走英文覆核分頁的「工時表文字」覆核。
+譯文不進 TMU、不進 content_hash、不進 LB 匯出（這一刀）。
 術語表沿用詞彙翻譯的判準（已覆核或人填的正式詞彙，且出現在這批文字裡）。
 """
 from __future__ import annotations
 
 import logging
+import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -46,22 +51,29 @@ MAX_ATTEMPTS = 3
 BACKOFF = timedelta(minutes=10)
 MAX_SOURCE = 2000
 MAX_TARGET = 4000
-REGISTER_LIMIT = 500  # 每輪最多登記幾句（第一次上線時已有的工時表會分幾輪登記完）
+REGISTER_LIMIT = 500
+# 漢字區段：與 `_REGISTER_SQL` 的 Postgres regex 同一組（不含假名、韓文）
+_HAN = re.compile("[\u4e00-\u9fff\u3400-\u4dbf]")
+# 譯文裡有假名或韓文：是日文／韓文，不是中文
+_KANA_HANGUL = re.compile("[\u3040-\u30ff\uac00-\ud7af\u1100-\u11ff]")  # 每輪最多登記幾句（第一次上線時已有的工時表會分幾輪登記完）
 
-# 草稿與已核准工時表（不含已退役）列上含中文的作業名稱與子動作（去重），還沒有翻譯記憶的。
+# 草稿與已核准工時表（不含已退役）列上的作業名稱與子動作（去重），還沒有翻譯記憶的：
+# 含漢字的登記成 zh → en；沒有漢字、有像字的英文（連續 3 個以上字母）的登記成 en → zh（v2_0062）。
+# 同一段原文只會有一個方向（方向由內容決定，NOT EXISTS 不看方向）。「OK」「M3」這類代號不登記。
 # 中文判斷用 Postgres regex 的漢字區段；Python 端 `_CJK` 另含假名、韓文——那些文字在這裡不登記，
 # 查詢端（`has_cjk`）挑出來也只是查不到，無害。
 _REGISTER_SQL = text(
     """
-    INSERT INTO wi_text_translations (id, source_text)
-    SELECT gen_random_uuid(), t FROM (
-        SELECT DISTINCT x AS t
+    INSERT INTO wi_text_translations (id, source_lang, target_lang, source_text)
+    SELECT gen_random_uuid(), s.src, s.tgt, s.t FROM (
+        SELECT DISTINCT x AS t,
+               CASE WHEN x ~ '[一-鿿㐀-䶿]' THEN 'zh' ELSE 'en' END AS src,
+               CASE WHEN x ~ '[一-鿿㐀-䶿]' THEN 'en' ELSE 'zh' END AS tgt
         FROM wi_rows r JOIN most_worksheets ws ON ws.id = r.worksheet_id AND ws.status <> 'retired'
         CROSS JOIN LATERAL (VALUES (r.wi_group), (r.sub_activity)) v(x)
         WHERE x IS NOT NULL AND char_length(x) BETWEEN 1 AND :max_len
-          AND x ~ '[一-鿿㐀-䶿]'
-          AND NOT EXISTS (SELECT 1 FROM wi_text_translations w
-                          WHERE w.source_lang = 'zh' AND w.target_lang = 'en' AND w.source_text = x)
+          AND (x ~ '[一-鿿㐀-䶿]' OR x ~ '[A-Za-z]{3,}')
+          AND NOT EXISTS (SELECT 1 FROM wi_text_translations w WHERE w.source_text = x)
         LIMIT :limit
     ) s
     ON CONFLICT (source_lang, target_lang, source_text) DO NOTHING
@@ -79,10 +91,11 @@ async def register_missing(session: AsyncSession, *, limit: int = REGISTER_LIMIT
 class TextState:
     target_text: str | None
     state: str  # missing｜machine｜stale｜reviewed
+    target_lang: str = "en"  # 原文是英文時是 zh（譯文是中文）
 
 
 async def lookup(session: AsyncSession, texts: list[str]) -> dict[str, TextState]:
-    """中文原文 → 英文與狀態。沒有記錄的不回（呼叫端當「還沒登記」）。"""
+    """原文 → 另一種語言的譯文與狀態（中文原文 → 英文；英文原文 → 中文）。沒有記錄的不回（呼叫端當「還沒登記」）。"""
     wanted = sorted({t for t in texts if t and len(t) <= MAX_SOURCE})
     if not wanted:
         return {}
@@ -91,8 +104,7 @@ async def lookup(session: AsyncSession, texts: list[str]) -> dict[str, TextState
         .outerjoin(I18nReviewState, (I18nReviewState.entity_type == ENTITY_TYPE)
                    & (I18nReviewState.scope_key == cast(WiTextTranslation.id, Text))
                    & (I18nReviewState.field == FIELD) & (I18nReviewState.locale == "en"))
-        .where(WiTextTranslation.source_lang == "zh", WiTextTranslation.target_lang == "en",
-               WiTextTranslation.source_text.in_(wanted))
+        .where(WiTextTranslation.source_text.in_(wanted))
     )).all()
     out: dict[str, TextState] = {}
     for w, st in rows:
@@ -100,7 +112,7 @@ async def lookup(session: AsyncSession, texts: list[str]) -> dict[str, TextState
                                        st.source_sha256 if st else None, st.target_sha256 if st else None)
         # 沒有側表列但有英文（理論上只有人直接改 DB）：當未覆核
         state = "unverified" if (status == "unreviewed" and st is None) else _STATE_OF_STATUS[status]
-        out[w.source_text] = TextState(w.target_text, state)
+        out[w.source_text] = TextState(w.target_text, state, w.target_lang)
     return out
 
 
@@ -132,7 +144,7 @@ async def translate_pending(session: AsyncSession, *, runtime: TranslateRuntime,
     if not rows:
         await session.rollback()
         return out
-    claimed = [(w.id, w.source_text, w.auto_attempts) for w in rows]
+    claimed = [(w.id, w.source_text, w.auto_attempts, w.source_lang, w.target_lang) for w in rows]
     out.claimed = len(claimed)
     await session.execute(update(WiTextTranslation).where(WiTextTranslation.id.in_([c[0] for c in claimed]))
                           .values(auto_attempts=WiTextTranslation.auto_attempts + 1, auto_last_at=t))
@@ -143,7 +155,8 @@ async def translate_pending(session: AsyncSession, *, runtime: TranslateRuntime,
     try:
         receipt = runtime.guard.charge(actor, len(claimed))
         batch = await runtime.client.translate_batch(
-            [TranslateItem(str(i), c[1], "zh", "en") for i, c in enumerate(claimed)], glossary=glossary,
+            [TranslateItem(str(i), c[1], c[3], c[4]) for i, c in enumerate(claimed)],  # type: ignore[arg-type]
+            glossary=glossary,
             key_namespace="wi-text", max_wait_s=90.0, lock_wait_s=10.0)
         if len(batch.items) != len(claimed):
             raise AiServiceError(AiServiceErrorKind.CONTRACT_MISMATCH)
@@ -164,11 +177,11 @@ async def translate_pending(session: AsyncSession, *, runtime: TranslateRuntime,
         if receipt is not None:
             runtime.guard.refund(receipt)
         raise
-    for (wid, src, _n), r in zip(claimed, batch.items, strict=True):
-        en = (_clean_en(r.translation, src, max_len=MAX_TARGET, sentence=True)
-              if r.status == "ok" and r.translation else None)
-        if en is not None and not _ratio_ok(en, src):
-            en = None
+    for (wid, src, _n, _sl, tl), r in zip(claimed, batch.items, strict=True):
+        ok = r.status == "ok" and bool(r.translation)
+        en = (clean_target(r.translation, src, tl) if ok else None)
+        if en is None and ok and tl == "zh" and _is_echo(r.translation, src):
+            en = src  # 英文原文翻出來沒有中文（型號、縮寫照抄）：照原文存，表示不需要中文，畫面不顯示
         if en is None or not await _write(session, wid, src, en, r.model_served, r.prompt_version,
                                           _report_note(r.reports)):
             out.skipped += 1
@@ -203,6 +216,41 @@ def clean_human_en(raw: str, src: str) -> str | None:
     """人在英文覆核分頁輸入的 WI 文字譯文：與自動翻譯同一套清理；不合格回 None。"""
     en = _clean_en(raw, src, max_len=MAX_TARGET, sentence=True)
     return en if en is not None and _ratio_ok(en, src) else None
+
+
+def _clean_zh_text(raw: str) -> str:
+    """中文譯文的清理：NFC（不用 NFKC——會把全形標點「，。：（）」折成半形）、去控制／格式字元、合併空白。"""
+    t = unicodedata.normalize("NFC", raw or "")
+    t = "".join(" " if unicodedata.category(c) == "Cc" else c for c in t
+                if unicodedata.category(c) not in {"Cf", "Cs", "Zl", "Zp"})
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _is_echo(raw: str, src: str) -> bool:
+    return _clean_zh_text(raw).casefold() == _clean_zh_text(src).casefold()
+
+
+def clean_human_zh(raw: str, src: str) -> str | None:
+    """英文原文的中文譯文（機器或人填）：必須含漢字、不得含假名或韓文、不得公式開頭、長度與倍數上限；不合格回 None。
+    人在覆核分頁照原文填回（例：型號不需要中文）也接受，表示「不需要中文」。"""
+    if len(raw) > MAX_TARGET:
+        return None
+    zh = _clean_zh_text(raw)
+    if zh and zh == _clean_zh_text(src):
+        return zh
+    if not zh or not _HAN.search(zh) or _KANA_HANGUL.search(zh) or zh[0] in "=+-@" or len(zh) > MAX_TARGET:
+        return None
+    return zh if _ratio_ok(zh, src) else None
+
+
+def clean_target(raw: str, src: str, target_lang: str) -> str | None:
+    """依翻譯方向清理譯文：英文用 `clean_human_en`，中文用 `clean_human_zh`。"""
+    return clean_human_zh(raw, src) if target_lang == "zh" else clean_human_en(raw, src)
+
+
+def target_lang_of(source_text: str) -> str:
+    """翻譯方向（與 `_REGISTER_SQL` 同一條規則）：原文含漢字 → 翻成 en；否則（英文原文）→ 翻成 zh。"""
+    return "en" if _HAN.search(source_text or "") else "zh"
 
 
 def has_cjk(s: str | None) -> bool:

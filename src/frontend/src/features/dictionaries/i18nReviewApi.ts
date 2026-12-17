@@ -55,6 +55,8 @@ export interface I18nReviewItem {
   status: I18nPendingStatus | null
   rule_set_code: string | null
   source_zh: string
+  /** 譯文的語言：一般是 en；WI 文字的原文是英文時是 zh（`source_zh` 是英文原文、`target_en` 是中文譯文） */
+  target_lang?: 'en' | 'zh'
   /**
    * `source_zh` 是回退來的、不是這一列自己的中文——只有 `field='sentence'` 且該列
    * 中文句面本身為空時為真（那時 `source_zh` 顯示的是標籤）。**英文句面能不能留空

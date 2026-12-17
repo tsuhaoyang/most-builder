@@ -468,7 +468,14 @@ export function I18nReviewTab() {
                         {item.rule_set_code ? ` · ${item.rule_set_code}` : ''}
                       </div>
                     </td>
-                    <td className="px-3 py-2">{item.source_zh}</td>
+                    <td className="px-3 py-2">
+                      {item.source_zh}
+                      {item.target_lang === 'zh' && (
+                        <span className="ml-1 rounded bg-sky-50 px-1 text-[10px] text-sky-700" data-testid="review-en-to-zh">
+                          {t('i18nReview.table.enToZh')}
+                        </span>
+                      )}
+                    </td>
                     <td className="px-3 py-2">
                       {item.target_en ?? <span className="text-slate-400">{t('i18nReview.table.untranslated')}</span>}
                     </td>

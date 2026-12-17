@@ -135,6 +135,7 @@ const en: Widen<typeof zhTW> = {
       untranslated: 'No translation yet (row exists only to record the assignment)',
     },
     table: {
+      enToZh: 'English source → Chinese translation',
       entityType: 'Type',
       sourceZh: 'Chinese source',
       targetEn: 'English translation',
