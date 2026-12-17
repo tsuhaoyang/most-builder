@@ -129,6 +129,7 @@ MOST→LB 匯出的語意以 [MOST_LB_DATA_CONTRACT_SPEC.md](lb-integration/MOST
 | 文件 | 用途 | 狀態 |
 |------|------|------|
 | [WI AI 與批次建模交付計畫](roadmap/wi-ai-and-batch-modeling-delivery-plan.md) | Core、Domain Readiness、AI Quality、Batch/Deployment 分期 | ⏳ |
+| [瀏覽器人工驗收清單](roadmap/browser-acceptance-checklist.md) | ADR-037 至 041 上線前的人工驗收步驟與結果紀錄（`scripts/acceptance_env.sh` 起環境） | ⏳ 待執行 |
 | [全面中英雙語](roadmap/phase5-i18n-full-bilingual-spec.md) | UI、敘事、資料標籤、匯出與錯誤 i18n | ⛔ 已被 ADR-032 取代（見上方〈架構決策〉:62），僅存檔供追溯 |
 
 Roadmap 只定義時程與退出條件，不定義資料真相。
