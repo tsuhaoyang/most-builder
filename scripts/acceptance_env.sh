@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 人工驗收環境：拋棄式資料庫 + 假 DSX + 預覽伺服器（前端與 API 同源，:8099），接真的 ai_service（poc007、翻譯）。
+# 人工驗收環境：拋棄式資料庫 + 假 DSX + 正式應用（前端與 API 同源，:8099；含背景 worker），接真的 ai_service（poc007、翻譯）。
 #
-#   scripts/acceptance_env.sh start    建庫、升級、種子資料、起假 DSX 與預覽伺服器
+#   scripts/acceptance_env.sh start    建庫、升級、種子資料、起假 DSX 與應用
 #   scripts/acceptance_env.sh status
 #   scripts/acceptance_env.sh stop     關掉兩個程序並刪掉拋棄式資料庫
 #   scripts/acceptance_env.sh sample   產生一份假的 WI Excel（/tmp/most-accept/sample-wi.xlsx）供上傳測試
@@ -40,7 +40,7 @@ drop_db() { psql_admin "drop database if exists $DB with (force);" >/dev/null; }
 
 start() {
   mkdir -p "$RUN"; chmod 700 "$RUN"
-  if alive preview preview_server.py || alive dsx dsx_dummy_server.py; then echo "已在跑，先 $0 stop"; exit 1; fi
+  if alive preview ddm_v2.main:create_app || alive dsx dsx_dummy_server.py; then echo "已在跑，先 $0 stop"; exit 1; fi
   if curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/"; then echo "埠 $PORT 已被占用，先關掉或設 ACCEPT_PORT"; exit 1; fi
   [ -r "$AI_KEY_FILE" ] || echo "（找不到 ai_service 金鑰檔 $AI_KEY_FILE：AI 解析與翻譯會降級）"
   uptime | sed 's/.*load/load/'
@@ -56,22 +56,24 @@ start() {
   curl -s -m 60 http://127.0.0.1:11434/api/generate -d '{"model":"qwen2.5:7b","prompt":"","keep_alive":-1}' >/dev/null || echo "（Ollama 沒回應：ai_service 解析與翻譯會降級）"
   setsid nohup $PY scripts/dsx_dummy_server.py --host "$DSX_HOST" --port "$DSX_PORT" > "$RUN/dsx.log" 2>&1 < /dev/null &
   echo $! > "$RUN/dsx.pid"
-  AUTH_DEV_USER="$USER_NO" DDM_PREVIEW_PORT="$PORT" \
+  # 用正式的 create_app（有 lifespan：解析工作的背景 worker、候選物件自動翻譯 worker）；preview_server.py 沒有 lifespan，
+  # 上傳後的解析會永遠停在「解析中 0/N」。
+  AUTH_DEV_USER="$USER_NO" \
   DDM_DSX_INTEGRATION_ENABLED=true DDM_DSX_API_BASE_URL="http://$DSX_HOST:$DSX_PORT" \
   DDM_AI_SERVICE_ENABLED=1 DDM_AI_SERVICE_BASE_URL="$AI_BASE" DDM_AI_SERVICE_ALLOWED_HOSTS="$(echo "${AI_BASE#http://}" | cut -d: -f1)" \
   DDM_AI_SERVICE_ALLOW_PLAINTEXT=1 DDM_AI_SERVICE_KEY_FILE="$AI_KEY_FILE" DDM_AI_SERVICE_TIMEOUT_S=60 \
   DDM_AI_SERVICE_BUNDLE_CODE=most-wi-motion-parse-poc007 \
   DDM_AI_TRANSLATE_ENABLED=1 DDM_AI_TRANSLATE_BUNDLE_CODE=most-text-translate-poc001 \
-  setsid nohup $PY scripts/preview_server.py > "$RUN/preview.log" 2>&1 < /dev/null &
+  setsid nohup $PY -m uvicorn ddm_v2.main:create_app --factory --host 127.0.0.1 --port "$PORT" --log-level info > "$RUN/preview.log" 2>&1 < /dev/null &
   echo $! > "$RUN/preview.pid"
   for _ in $(seq 1 30); do curl -sf -m 2 -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 1; done
-  curl -sf -m 2 -o /dev/null "http://127.0.0.1:$PORT/" || { echo "預覽伺服器沒起來，見 $RUN/preview.log"; exit 1; }
+  curl -sf -m 2 -o /dev/null "http://127.0.0.1:$PORT/" || { echo "應用沒起來，見 $RUN/preview.log"; exit 1; }
   curl -s -m 2 -o /dev/null "http://$DSX_HOST:$DSX_PORT/embed/none" || { echo "假 DSX 沒起來，見 $RUN/dsx.log"; exit 1; }
   echo "開 http://127.0.0.1:$PORT/ （身分 $USER_NO，admin）；假 DSX http://$DSX_HOST:$DSX_PORT；log 在 $RUN/"
 }
 
 stop() {
-  alive preview preview_server.py && kill "$(cat "$RUN/preview.pid")" 2>/dev/null || true
+  alive preview ddm_v2.main:create_app && kill "$(cat "$RUN/preview.pid")" 2>/dev/null || true
   alive dsx dsx_dummy_server.py && kill "$(cat "$RUN/dsx.pid")" 2>/dev/null || true
   rm -f "$RUN/preview.pid" "$RUN/dsx.pid"
   sleep 1
@@ -94,7 +96,7 @@ PYEOF
 }
 
 status() {
-  alive preview preview_server.py && echo "preview 在跑（pid $(cat $RUN/preview.pid)）" || echo "preview 沒在跑"
+  alive preview ddm_v2.main:create_app && echo "app 在跑（pid $(cat $RUN/preview.pid)）" || echo "app 沒在跑"
   alive dsx dsx_dummy_server.py && echo "dsx 在跑（pid $(cat $RUN/dsx.pid)）" || echo "dsx 沒在跑"
   psql_admin "select datname from pg_database where datname='$DB';" | grep -q . && echo "資料庫 $DB 存在" || echo "資料庫 $DB 不存在"
 }

@@ -9,7 +9,7 @@
 ## 0. 準備
 
 ```bash
-scripts/acceptance_env.sh start     # 約 1 分鐘（機器忙時更久）；建拋棄式資料庫 ddm_accept、起假 DSX 與預覽伺服器
+scripts/acceptance_env.sh start     # 約 1 分鐘（機器忙時更久）；建拋棄式資料庫 ddm_accept、起假 DSX 與正式應用（含解析與翻譯的背景 worker）
 scripts/acceptance_env.sh sample    # 產生假的 WI Excel：/tmp/most-accept/sample-wi.xlsx（步驟 2.5 用）
 # 瀏覽器開 http://127.0.0.1:8099/   身分 IEC141289（admin）
 scripts/acceptance_env.sh stop      # 做完關掉並刪資料庫
