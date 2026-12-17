@@ -20,7 +20,7 @@ export interface RuleSetOptions {
   m_verbs: MVerb[]; x: XOption[]; i: RuleOption[]
 }
 /** status＝candidate：只屬於這個 SKU 的候選物件，核准時才升格成主數據（ADR-040 D2） */
-export interface Vocab { id: string; kind: string; name_zh: string; status?: 'active' | 'candidate' }
+export interface Vocab { id: string; kind: string; name_zh: string; name_en?: string | null; status?: 'active' | 'candidate' }
 export interface Template { id: string; name_zh: string; seq_kind: string; cycle_template: unknown; status: string }
 export interface CalcResult { seq: string; total_tmu: number; total_seconds: number; tech_line: string }
 

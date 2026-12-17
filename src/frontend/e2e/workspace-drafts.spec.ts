@@ -814,3 +814,45 @@ test('有待處理時分區一定展開，即使之前在別份工時表把它�
   await page.getByTestId('ws-step-4').click()
   await expect(page.getByTestId('section-confirm')).toHaveAttribute('data-open', 'true')  // 還有待確認的列
 })
+
+
+test('從哪裡／目標物／元件／到哪裡改成點選開視窗搜尋：中英文都能搜、鍵盤選、可清除、Esc 只關視窗', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '只有一列' })
+  await install(page, fake)
+  await page.route('**/api/v2/vocab**', (route) => route.fulfill({ json: [
+    { id: 'v-a', kind: 'from', name_zh: '料架', name_en: 'Rack', status: 'active' },
+    { id: 'v-b', kind: 'from', name_zh: '料盒', name_en: 'Bin', status: 'active' },
+    { id: 'v-c', kind: 'from', name_zh: '工具架', name_en: 'Tool rack', status: 'candidate' },
+    { id: 'v-d', kind: 'to', name_zh: '主板', name_en: 'Motherboard', status: 'active' },
+  ] }))
+  await enterWorkspace(page)
+  await page.getByTestId('draft-edit').first().click()
+  const drawer = page.getByTestId('row-drawer')
+  await drawer.getByTestId('picker-from').click()
+  const dlg = page.getByTestId('picker-dialog')
+  await expect(dlg.getByTestId('picker-option')).toHaveCount(3)  // 只列這一類
+  await dlg.getByTestId('picker-search').fill('rack')            // 英文也比對
+  await expect(dlg.getByTestId('picker-option')).toHaveCount(2)
+  await expect(dlg.getByTestId('picker-option').last()).toContainText('候選')
+  // 「rack」：料架（Rack）與工具架（Tool rack）都中；開頭符合的料架排第一，往下一格是工具架
+  await expect(dlg.getByTestId('picker-option').first()).toContainText('料架')
+  await dlg.getByTestId('picker-search').press('ArrowDown')
+  await dlg.getByTestId('picker-search').press('Enter')
+  await expect(dlg).toHaveCount(0)
+  await expect(drawer.getByTestId('picker-from')).toHaveText('工具架')
+  await expect(drawer.getByTestId('picker-from')).toBeFocused()  // 焦點回到觸發按鈕
+  // 找不到就新增
+  await drawer.getByTestId('picker-from').click()
+  await page.getByTestId('picker-search').fill('新料區')
+  await expect(page.getByTestId('picker-create')).toContainText('新增「新料區」')
+  await page.keyboard.press('Escape')
+  // 清除
+  await drawer.getByTestId('picker-from-clear').click()
+  await expect(drawer.getByTestId('picker-from')).toHaveText('從哪裡')
+  // Esc 只關視窗，抽屜還在
+  await drawer.getByTestId('picker-to').click()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('picker-dialog')).toHaveCount(0)
+  await expect(drawer).toBeVisible()
+})
