@@ -2687,7 +2687,12 @@ export interface components {
             /** Candidate Source */
             candidate_source: ("ai" | "ai_inferred" | "rule" | "manual" | "import") | null;
             /** Name En State */
-            name_en_state?: ("missing" | "machine" | "unverified" | "stale" | "reviewed") | null;
+            name_en_state?: ("missing" | "machine" | "unverified" | "stale" | "reviewed" | "original") | null;
+            /**
+             * Name Zh Machine
+             * @default false
+             */
+            name_zh_machine: boolean;
             /** Row Count */
             row_count: number;
             /** Draft Row Count */
@@ -4687,10 +4692,20 @@ export interface components {
             /** Candidate Source */
             candidate_source?: ("ai" | "ai_inferred" | "rule" | "manual" | "import") | null;
             /** Name En State */
-            name_en_state?: ("missing" | "machine" | "unverified" | "stale" | "reviewed") | null;
+            name_en_state?: ("missing" | "machine" | "unverified" | "stale" | "reviewed" | "original") | null;
+            /**
+             * Name Zh Machine
+             * @default false
+             */
+            name_zh_machine: boolean;
         };
         /** VocabPatchIn */
         VocabPatchIn: {
+            /**
+             * Confirm Name Zh
+             * @default false
+             */
+            confirm_name_zh: boolean;
             /** Name Zh */
             name_zh?: string | null;
             /** Name En */
@@ -4735,7 +4750,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "changed" | "invalid" | "failed" | "no_cjk" | "excluded";
+            reason: "changed" | "invalid" | "failed" | "no_cjk" | "excluded" | "no_text" | "zh_conflict";
         };
         /** VocabTranslatedOut */
         VocabTranslatedOut: {
@@ -4746,6 +4761,8 @@ export interface components {
             id: string;
             /** Name En */
             name_en: string;
+            /** Name Zh */
+            name_zh?: string | null;
         };
         /** WiAiStatusOut */
         WiAiStatusOut: {

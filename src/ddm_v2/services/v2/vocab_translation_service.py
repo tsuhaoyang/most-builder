@@ -6,7 +6,12 @@
 - 人在覆核分頁標已覆核 → `source='human'`（既有 `mark_reviewed`，不在這裡）。
 所以覆核走既有分頁，不另做一套。`name_en_state`（missing｜machine｜stale｜reviewed）由 `i18n_service.classify` 算，單一判準。
 
-**權威語言是 zh-TW**：只做 中文名 → 英文名；英文名不回頭改中文名。譯文不進 TMU。
+**權威語言是 zh-TW**：中文名 → 英文名是常態。**名稱本身是英文**（例：英文工單上傳，`name_zh` 存的是英文）時反過來
+（Howard 2026-12-17，ADR-040 D4 追記）：原文移到 `name_en`（不是機器譯文，原樣保留），機器翻出的中文寫進 `name_zh`，
+`attributes.name_zh_machine` 記「中文是機器翻譯、待覆核」；人改過或確認中文名（`PATCH /vocab/{id}` 帶 `name_zh`）就清掉。
+原英文在 `name_en`，`vocab_candidate_service.names_of` 會比對它，所以之後同一個英文字仍對到這個詞彙。
+翻出來沒有中文字（例：型號 K2X）就只補 `name_en`、中文名不動。工具（`EXCLUDED_KINDS`）在這個方向也可翻：
+`name_en` 是原文、不是機器譯名，LB 的 tool_id 不受影響。譯文不進 TMU。
 **不覆蓋人填的值**：只翻 `name_en IS NULL` 的；寫入時鎖列重查，名稱或英文名在外送期間被改了就不寫。
 **術語表**：只取「已覆核或人填（沒有機器側表列）」的正式詞彙，且名稱出現在這次要翻的文字裡（ADR-040 D4：
 每次只送用到的詞彙）。機器譯名在覆核前不當術語，避免錯誤譯名擴散。超過 48 字的名稱、與已選詞衝突的
@@ -40,7 +45,15 @@ from ddm_v2.models.v2.i18n import I18nReviewState
 from ddm_v2.models.v2.vocab import WorkVocabItem
 from ddm_v2.services.v2 import i18n_service
 from ddm_v2.services.v2.audit_service import log_audit
-from ddm_v2.services.v2.vocab_candidate_service import MAX_NAME, clean_name, normalize
+from ddm_v2.services.v2.vocab_candidate_service import (
+    MAX_NAME,
+    ORIGIN_KEY,
+    ZH_MACHINE_KEY,
+    clean_name,
+    normalize,
+    origin_is_en,
+    zh_is_machine,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,20 +71,26 @@ _STATE_OF_STATUS = {"never_translated": "missing", "unreviewed": "machine", "sta
 # lb-projection 決定「只信已覆核譯名」之前維持排除。
 EXCLUDED_KINDS = ("tool",)
 # 組成術語表時可用的狀態：已覆核，或沒有覆核紀錄（人填、匯入）；機器翻譯與過期的不用
-GLOSSARY_STATES = frozenset({"reviewed", "unverified"})
+GLOSSARY_STATES = frozenset({"reviewed", "unverified", "original"})
+_LATIN = re.compile("[A-Za-z]")
+# 英文原名移到 name_en 時也擋試算表公式開頭（與 `_clean_en` 同一條）
+_FORMULA_START = "=+@"
+__all__ = ["ORIGIN_KEY", "ZH_MACHINE_KEY", "origin_is_en", "zh_is_machine"]
 
 
 @dataclass(frozen=True)
 class Translated:
     id: uuid.UUID
     name_en: str
+    name_zh: str | None = None  # 英文原名翻成中文時才有（None＝中文名沒動）
 
 
 @dataclass(frozen=True)
 class Skipped:
     id: uuid.UUID
-    # changed：外送期間名稱或英文名被改；invalid：譯文不合格；failed：ai_service 該筆失敗；no_cjk：名稱沒有中文；
-    # excluded：這一類詞彙不翻（見 EXCLUDED_KINDS）
+    # changed：外送期間名稱或英文名被改；invalid：譯文不合格；failed：ai_service 該筆失敗；
+    # excluded：這一類詞彙不翻（見 EXCLUDED_KINDS）；no_text：名稱沒有中文也沒有英文字母（例：純數字），不翻；
+    # zh_conflict：翻出的中文名和這個 SKU 同類的另一個候選重名，不寫（請人填）
     reason: str
 
 
@@ -116,6 +135,20 @@ def _clean_en(raw: str, source_zh: str, *, max_len: int = MAX_NAME, sentence: bo
     return s
 
 
+NO_CJK = ""  # `_clean_zh` 的哨兵：譯文乾淨但沒有中文字（例：型號照抄）
+
+
+def _clean_zh(raw: str) -> str | None:
+    """外部中文譯文 → 要存的中文名。不合格（過長、清完是空的、公式開頭）回 None；
+    乾淨但沒有中文字（型號照抄）回 `NO_CJK`，由呼叫端只補英文名。"""
+    if len(raw) > MAX_NAME or len(unicodedata.normalize("NFKC", raw)) > MAX_NAME:
+        return None
+    s = _TRAILING_PUNCT.sub("", clean_name(raw))
+    if not s or s[0] in _FORMULA_START:
+        return None
+    return s if _CJK.search(s) else NO_CJK
+
+
 def name_en_state(name_zh: str, name_en: str | None, row: I18nReviewState | None) -> str:
     """`missing`｜`machine`｜`unverified`｜`stale`｜`reviewed`：沿用 ADR-032 D6 的判準（單一函式）。
 
@@ -129,6 +162,13 @@ def name_en_state(name_zh: str, name_en: str | None, row: I18nReviewState | None
     return _STATE_OF_STATUS[status]
 
 
+def state_of(v: WorkVocabItem, row: I18nReviewState | None) -> str:
+    """詞彙的英文名狀態；名稱原本是英文（英文名是原文）時是 `original`：不是譯文，英文覆核不審它。"""
+    if v.name_en and origin_is_en(v):
+        return "original"
+    return name_en_state(v.name_zh, v.name_en, row)
+
+
 async def states_for(session: AsyncSession, items: list[WorkVocabItem]) -> dict[uuid.UUID, str]:
     """一次查出一批詞彙的 `name_en_state`。"""
     if not items:
@@ -138,7 +178,7 @@ async def states_for(session: AsyncSession, items: list[WorkVocabItem]) -> dict[
             I18nReviewState.entity_type == ENTITY_TYPE, I18nReviewState.field == FIELD,
             I18nReviewState.locale == "en", I18nReviewState.scope_key.in_([str(v.id) for v in items]))
     )).scalars()}
-    return {v.id: name_en_state(v.name_zh, v.name_en, rows.get(str(v.id))) for v in items}
+    return {v.id: state_of(v, rows.get(str(v.id))) for v in items}
 
 
 # ── 術語表 ──────────────────────────────────────────────────────────────────
@@ -167,10 +207,10 @@ async def _reviewed_terms(session: AsyncSession) -> list[_Term]:
     )).all()
     out: list[_Term] = []
     for v, st in rows:
-        if name_en_state(v.name_zh, v.name_en, st) not in GLOSSARY_STATES:
+        if state_of(v, st) not in GLOSSARY_STATES:
             continue
-        if not (_ok_term(v.name_zh) and _ok_term(v.name_en)):
-            continue
+        if not (_ok_term(v.name_zh) and _ok_term(v.name_en)) or zh_is_machine(v):
+            continue  # 中文名是機器翻的、還沒人看過：不當固定譯名
         raw = (v.attributes or {}).get("aliases") or []
         # zh_aliases 是中文同義詞：英文別名（例：合併進來的候選英文名）不送
         aliases = (tuple(dict.fromkeys(a for a in raw if _ok_term(a) and _CJK.search(a) and a != v.name_zh))[:5]
@@ -179,9 +219,14 @@ async def _reviewed_terms(session: AsyncSession) -> list[_Term]:
     return out
 
 
+def _word_in(term: str, text: str) -> bool:
+    return re.search(r"(?<![A-Za-z0-9])" + re.escape(term.casefold()) + r"(?![A-Za-z0-9])", text.casefold()) is not None
+
+
 def build_glossary(texts: list[str], terms: list[_Term], *, limit: int = 100) -> list[GlossaryEntry]:
     """這批文字用到的術語（名稱或同義詞出現在文字裡）。較長的中文名優先；衝突的略過。"""
-    hits = [t for t in terms if any(z in x for x in texts for z in (t.zh, *t.aliases))]
+    hits = [t for t in terms if any(z in x for x in texts for z in (t.zh, *t.aliases))
+            or any(_word_in(t.en, x) for x in texts)]  # 英文原文（英→中）也看英文名（整個字才算，pin 不中 pinion）
     hits.sort(key=lambda t: (-len(t.zh), t.zh))
     seen_en: set[str] = set()
     seen_zh: set[str] = set()
@@ -214,8 +259,6 @@ async def translate_missing_names(
         return out
     stmt = select(WorkVocabItem).where(
         WorkVocabItem.deleted_at.is_(None), WorkVocabItem.is_active.is_(True), WorkVocabItem.name_en.is_(None))
-    if ids is None:
-        stmt = stmt.where(WorkVocabItem.kind.not_in(EXCLUDED_KINDS))
     if ids is not None:
         stmt = stmt.where(WorkVocabItem.id.in_(ids))
     elif sku_id is not None:
@@ -223,22 +266,25 @@ async def translate_missing_names(
     else:
         stmt = stmt.where(WorkVocabItem.status == "active")
     rows = (await session.execute(stmt.order_by(WorkVocabItem.created_at, WorkVocabItem.id))).scalars().all()
-    todo: list[tuple[uuid.UUID, str]] = []
+    todo: list[tuple[uuid.UUID, str, str]] = []  # (id, 原文, 原文語言 zh｜en)
     for v in rows:
         name = clean_name(v.name_zh)
-        if v.kind in EXCLUDED_KINDS:
-            out.skipped.append(Skipped(v.id, "excluded"))
-        elif not _CJK.search(name):
-            out.skipped.append(Skipped(v.id, "no_cjk"))  # 沒有中文字（例：型號）：翻譯沒有意義
+        if _CJK.search(name):
+            if v.kind in EXCLUDED_KINDS:
+                out.skipped.append(Skipped(v.id, "excluded"))  # 中→英的機器譯名會變成 LB tool_id
+            else:
+                todo.append((v.id, name, "zh"))
+        elif _LATIN.search(name):
+            todo.append((v.id, name, "en"))  # 名稱本身是英文：翻成中文
         else:
-            todo.append((v.id, name))
+            out.skipped.append(Skipped(v.id, "no_text"))
     limit = max(1, min(limit, MAX_PER_CALL, MAX_ITEMS))
     out.remaining = max(0, len(todo) - limit)
     todo = todo[:limit]
     if not todo:
         return out
     terms = await _reviewed_terms(session)
-    glossary = build_glossary([n for _i, n in todo], terms)
+    glossary = build_glossary([n for _i, n, _l in todo], terms)
     # 外送前先結束讀取交易（此前只有查詢）：外送最長約 100 秒，不能佔著 DB 連線
     await session.commit()
     receipt = None
@@ -264,9 +310,20 @@ async def translate_missing_names(
         if receipt is not None:
             rt.guard.refund(receipt)  # 非預期例外或被取消：沒翻成，退額度再往外拋
         raise
-    for (vid, name), res in zip(todo, results, strict=True):
+    for (vid, name, lang), res in zip(todo, results, strict=True):
         if res is None:
             out.skipped.append(Skipped(vid, "failed"))
+            continue
+        if lang == "en":
+            zh = _clean_zh(res.text)
+            if zh is None:
+                out.skipped.append(Skipped(vid, "invalid"))
+                continue
+            outcome = await _write_from_en(session, vid, name, zh or None, res, actor)
+            if isinstance(outcome, Translated):
+                out.translated.append(outcome)
+            else:
+                out.skipped.append(Skipped(vid, outcome))
             continue
         en = _clean_en(res.text, name)
         if en is None:
@@ -293,20 +350,26 @@ def _report_note(reports: dict[str, list[str]] | None) -> str | None:
     return ("規則回報：" + "、".join(flagged)) if flagged else None
 
 
-async def _call(rt: TranslateRuntime, todo: list[tuple[uuid.UUID, str]],
+async def _call(rt: TranslateRuntime, todo: list[tuple[uuid.UUID, str, str]],
                 glossary: list[GlossaryEntry]) -> list[_Result | None]:
     client = rt.client
     assert client is not None
+
+    def target(lang: str) -> str:
+        return "zh" if lang == "en" else "en"
+
     if len(todo) == 1:  # 單筆較快（同步 flow，不用輪詢；一樣附規則回報）
+        _vid, text, lang = todo[0]
         try:
-            tr = await client.translate(todo[0][1], source="zh", target="en", glossary=glossary)
+            tr = await client.translate(text, source=lang, target=target(lang), glossary=glossary)  # type: ignore[arg-type]
         except AiServiceError as err:
             if err.kind is AiServiceErrorKind.MODEL_OUTPUT_INVALID:
                 return [None]  # 只有這一筆輸出格式不合規：和批次的 failed 筆同樣處理
             raise
         return [_Result(tr.text, tr.model_served, tr.prompt_version, tr.run_id, _report_note(tr.reports))]
     batch = await client.translate_batch(
-        [TranslateItem(str(i), n, "zh", "en") for i, n in todo], glossary=glossary, key_namespace="vocab-name",
+        [TranslateItem(str(i), n, lang, target(lang)) for i, n, lang in todo],  # type: ignore[arg-type]
+        glossary=glossary, key_namespace="vocab-name",
         max_wait_s=BATCH_MAX_WAIT_S, lock_wait_s=BATCH_LOCK_WAIT_S)
     out: list[_Result | None] = []
     for r in batch.items:
@@ -334,3 +397,44 @@ async def _write(session: AsyncSession, vid: uuid.UUID, name_sent: str, en: str,
                     payload={"name_zh": v.name_zh, "name_en": en, "model": res.model, "ref": res.run_ref})
     await session.flush()
     return True
+
+
+async def _write_from_en(session: AsyncSession, vid: uuid.UUID, name_sent: str, zh: str | None, res: _Result,
+                         actor: str) -> Translated | str:
+    """名稱本身是英文：原文移到 `name_en`、記 `name_origin_lang='en'`；有中文譯文就寫進 `name_zh` 並標機器翻譯、待覆核。
+    回傳結果或略過原因。同 SKU 同類候選重名（含並發時被唯一索引擋下）→ `zh_conflict`，不寫。"""
+    from sqlalchemy.exc import IntegrityError
+
+    v = (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.id == vid).with_for_update()
+        .execution_options(populate_existing=True))).scalar_one_or_none()
+    if v is None or v.deleted_at is not None or v.name_en is not None or normalize(v.name_zh) != normalize(name_sent):
+        return "changed"
+    original = clean_name(v.name_zh)
+    if not original or original[0] in _FORMULA_START:
+        return "invalid"  # 英文名欄會進 Excel／LB 匯出：公式開頭不搬
+    if zh is not None and v.status == "candidate":
+        dup = (await session.execute(select(WorkVocabItem.name_zh).where(
+            WorkVocabItem.status == "candidate", WorkVocabItem.candidate_sku_id == v.candidate_sku_id,
+            WorkVocabItem.kind == v.kind, WorkVocabItem.deleted_at.is_(None), WorkVocabItem.id != v.id))).scalars().all()
+        if any(normalize(n) == normalize(zh) for n in dup):
+            return "zh_conflict"
+    by = "ai_service:" + ":".join(x for x in (res.model, res.prompt_version) if x)
+    attrs = {**(v.attributes or {}), ORIGIN_KEY: "en"}
+    if zh is not None:
+        attrs[ZH_MACHINE_KEY] = {"from_en": original, "by": by[:200], "note": res.note}
+    try:
+        async with session.begin_nested():
+            v.name_en = original
+            if zh is not None:
+                v.name_zh = zh
+            v.attributes = attrs
+            await session.flush()
+    except IntegrityError:  # 另一個交易同時寫了同名候選（唯一索引）
+        await session.refresh(v)
+        return "zh_conflict"
+    await log_audit(session, entity_type="vocab_item", entity_id=vid, action="name_zh_machine_translate",
+                    from_status=None, to_status=None, actor=actor,
+                    payload={"name_en": original, "name_zh": zh, "model": res.model, "ref": res.run_ref})
+    await session.flush()
+    return Translated(vid, original, zh)

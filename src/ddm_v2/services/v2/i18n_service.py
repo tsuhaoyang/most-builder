@@ -396,6 +396,8 @@ def _candidates_sql() -> str:
         SELECT 'vocab_item', v.id::text, 'name', NULL,
                v.name_zh, v.name_en, false, NULL::boolean
         FROM work_vocab_items v
+        -- 名稱原本是英文的詞彙：英文名是原文、不是譯文，不進英文覆核（2026-12-17，ADR-040 D4 追記二）
+        WHERE COALESCE(v.attributes->>'name_origin_lang', 'zh') <> 'en'
         """
     )
     parts.append(

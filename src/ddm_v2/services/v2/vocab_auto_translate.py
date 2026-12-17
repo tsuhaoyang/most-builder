@@ -1,7 +1,8 @@
 """候選物件的英文名稱自動翻譯（ADR-040 D4「寫入時翻譯」，V5）。
 
 候選物件（解析、手填、匯入建立的 `status='candidate'`）`name_en` 為空時，背景 worker 週期撈出來，
-經 `vocab_translation_service.translate_missing_names` 翻成英文（標「機器翻譯、待覆核」，覆核走英文覆核分頁）。
+經 `vocab_translation_service.translate_missing_names` 翻譯：中文名翻成英文（標「機器翻譯、待覆核」，覆核走英文覆核分頁）；
+名稱本身是英文的，原文移到英文名、中文名改成機器中文並標「中文：機器翻譯、待覆核」（Howard 2026-12-17，人在候選面板確認或修改）。
 
 **為什麼是背景 worker、不在建立當下翻**：建立候選的路徑（解析、存檔、手填）都在使用者的請求交易裡，
 外送 ai_service 要數秒到數十秒，不能讓存檔等翻譯；也不能讓翻譯失敗影響存檔。worker 以資料庫為準，重啟不漏。
@@ -13,7 +14,7 @@
 - 該筆本身失敗（譯文不合格、模型輸出不合規）：嘗試次數保留；滿 `MAX_ATTEMPTS` 就不再自動翻，留給人按「補英文名稱」。
 - 寫入前 `translate_missing_names` 會鎖列重查，名稱或英文名在期間被改就不寫。
 
-**不自動翻的**：正式詞彙（只翻候選）；工具（`EXCLUDED_KINDS`，LB tool_id）；已刪除、停用的。
+**不自動翻的**：正式詞彙（只翻候選）；工具（`EXCLUDED_KINDS`，LB tool_id；英文名的工具也不自動翻，留給人按「補翻譯名稱」）；已刪除、停用的。
 **開關**：翻譯 runtime 不可用時整輪跳過、不認領（不消耗嘗試次數）。`DDM_AI_TRANSLATE_AUTO=0` 可關 worker。
 稽核 actor 是固定的 `system:auto-translate`（額度另計）。
 """
