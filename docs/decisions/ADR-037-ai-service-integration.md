@@ -67,6 +67,8 @@ MOST 內的 LLM 專屬程式移除：`llm_client`、`prompts/*`、`LLMClientPort
 - bundle code、`json_schema` 複本、lane 放設定，不寫死在業務邏輯；`json_schema` 複本記 hash 以偵測漂移。
   - 追記（2026-11-27，poc004 切換準備，依審查建議，Howard 授權）：複本現為 bundle code→複本表（`schema.py` 的 `SCHEMAS`，`poc003` 與 `poc004` 各一份，各記 sha256 與來源 commit）；沒有複本或 hash 不符時啟用即擋（`bundle_schema_missing`／`bundle_schema_hash_mismatch`）。切換程序見 `docs/roadmap/ai-service-integration-plan.md` 落差第 8 項。
   - 追記（2026-12-04，poc005 切換，依審查建議，Howard 授權）：`poc005` 與 `poc004` 只差模型，共用 `poc004` 的約束版複本（`SCHEMAS` 表兩個 key 指向同一份；上游分岔時拆成獨立複本）。
+  - 追記（2026-12-11，poc006 切換，依審查建議，Howard 授權）：`poc006` 有獨立複本 `wi-motion-parse-v2.constrained.schema.json`（sha256 `738bfc9e…`，ai_service main `658d5d4`），登記在 `SCHEMAS`；欄位用途見 ADR-040 V6。
+  - 追記（2026-12-17，poc007 切換，依審查建議，Howard 授權）：`poc007` 有獨立複本 `wi-motion-parse-v3.constrained.schema.json`（sha256 `e6b328bb…`，ai_service `6ee900d`），`SCHEMAS` 條目帶 `derive_inferred=True`：輸出沒有 `from_inferred`／`to_inferred`，「推定」由 MOST 的 mapper 拿 from／to 與實際送出的原句比對後自行判斷，不信模型自報（細節與限制見 ADR-040「V6 追記」）。
 - 測試以 fake ai_service server 為主（依 openapi.json 快照與真服務錄製的 golden 回應），CI 不連真服務。
 - ai_service 不可用（逾時、5xx、429、契約不符、bundle 不可跑、熔斷開啟）時，`nl-draft` 照舊回 200 並走 `rule_based`，
   人工建表完全不受影響。`nl-draft` 維持同步，不改成 202。降級訊息不帶內部 URL 與錯誤細節。

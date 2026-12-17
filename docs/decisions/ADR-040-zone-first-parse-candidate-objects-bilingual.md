@@ -137,7 +137,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 | V3 ✅ | 步驟 1 子步驟：解析 → 物件歸區（複選）→ 計算（A、B 填入草稿）→ 審核；步驟 2 移除區域設定（2026-12-11 完成，見下方「V3 完成狀態」） |
 | V4 | 手填改回交錯句型列 |
 | V5 | 雙語：各欄位補英文、寫入時翻譯、待翻譯／待覆核標示（需 ai_service 翻譯能力）。第一刀 client 層已完成（2026-12-12，見下方「V5 第一刀完成狀態」）；第二刀詞彙名稱 `name_en` 翻譯已接線（2026-12-13，見「V5 第二刀完成狀態」），其餘未做；2026-12-14 單筆改走同步 flow，見「V5 同步單筆與 checkpoints 追記」；2026-12-15 候選物件英文名自動翻（背景 worker），見「V5 第三刀完成狀態」；2026-12-15 WI 文字（作業名稱 `wi_group`、子動作 `sub_activity`）英文，翻譯記憶表加背景 worker，見「V5 第四刀完成狀態」 |
-| V6 ✅ | 接 ai_service 新 bundle（from／to 欄位）（2026-12-11 完成，接 poc006，見下方「V6 完成狀態」） |
+| V6 ✅ | 接 ai_service 新 bundle（from／to 欄位）（2026-12-11 完成，接 poc006，見下方「V6 完成狀態」；2026-12-17 追加 poc007，見「V6 追記」） |
 
 **V1 完成狀態**（2026-12-10，ADR-040 V1，依審查建議，Howard 授權）：
 - migration `v2_0056` 以當時預設建模政策為底，發布 `MODELING_FACTORY` 的下一版（`created_by=migration:v2_0056`），預設指向新版。`distance` 段：伸手／走動門檻沿用底版（預設 70）；`person_offset_cm` 為 `[0,0,95]`（身體中心，底版若是 admin 自訂偏移則保留）；`body_height_cm` 170、`bend_below_cm` 50、`overhead_above_cm` 150。既有工時表記住自己的版本，不受影響。
@@ -259,10 +259,19 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - **上線**：ai_service 2026-12-11 通知 `most-wi-motion-parse-poc006` 上線（`qwen2.5:7b`，shadow）。ai_service 只載 `qwen2.5:7b`，`poc005` 不再使用。
 - **schema 與切換**：複本 `wi-motion-parse-v2.constrained.schema.json`，sha256 `738bfc9e827906455dd5651bb864bc1f67ae1c9d16aad62e4556c3ae0f9506fc`，來源 ai_service main `658d5d4`，登記在 `ai_integration/schema.py` 的 `SCHEMAS`。切換只改 `DDM_AI_SERVICE_BUNDLE_CODE`；程式預設值仍是 `poc003`，部署時必須明設 `poc006`。
 - **mapper**：讀 `from`／`to`／`component`（可空、經文字清理）與 `from_inferred`／`to_inferred`（只在對應文字有值且為 true 時成立；非布林記 `flag_invalid`）。這些是語意文字，只進 provenance `motion_labels` 與候選物件，不進 TMU。
-- **推定旗標不可靠**：旗標由模型自報（樣本「從料盒拿取」仍被標推定）。只用來在草稿列標「AI 推定（句子沒寫）」與記候選來源 `ai_inferred`；不能把「沒有標推定」當成句子有寫的證據，也不得作為自動採用依據。文字取自規則解析時不採用推定旗標。
-- **CM from**：`poc006` 的 CM `from` 一律 null。Howard 已裁示正確規則是「CM 有移動起點時可填，沒有才 null」，下一個 bundle code 實作，時程待定。
+- **推定旗標不可靠**（poc006；poc007 改由 MOST 判斷，見「V6 追記」）：旗標由模型自報（樣本「從料盒拿取」仍被標推定）。只用來在草稿列標「AI 推定（句子沒寫）」與記候選來源 `ai_inferred`；不能把「沒有標推定」當成句子有寫的證據，也不得作為自動採用依據。文字取自規則解析時不採用推定旗標。
+- **CM from**：`poc006` 的 CM `from` 一律 null。Howard 已裁示正確規則是「CM 有移動起點時可填，沒有才 null」，下一個 bundle code 實作，時程待定。（2026-12-17 已在 poc007 實作，見「V6 追記」。）
 - **適用範圍**：只適用路徑 A（單句）；整份上傳（路徑 B）不用 `poc006` 的新欄位。單句 20 個 motion 上限不變；ai_service 實測加欄後 22 個起會 422 `SCHEMA_VALIDATION_FAILED`，真實句子上限可能低於 21，遇到要回報該句。
 - **量測**（2026-12-11，拋棄式庫，正式程式路徑）：smoke 4 句全部 ai_service，p50 5.5 s。30 句 latency 全部 ai_service、0 降級、0 失敗、4 句命中 MOST 快取，p50 4.2 s、p95 7.7 s、max 12.0 s、無超過 15 s。37 個 motion 中 from 5、to 22、component 6 筆有值，from_inferred 5、to_inferred 15。拆分規則依 ai_service 的 MiniMOST 草案 v1，IE 未確認；品質不代表正式。
+
+**V6 追記：接 poc007**（2026-12-17，依審查建議，Howard 授權）：
+- **上線與複本**：`most-wi-motion-parse-poc007`（`qwen2.5:7b`，shadow，只適用路徑 A）。複本 `wi-motion-parse-v3.constrained.schema.json`，sha256 `e6b328bb78eace6da376250b725e66352209af93f26e042cf630e61921faa862`，來源 ai_service `6ee900d`（檔案最後修改 `0af29e0`），登記在 `SCHEMAS`，`derive_inferred=True`。程式預設 bundle 仍是 `poc003`；部署須明設 `DDM_AI_SERVICE_BUNDLE_CODE=most-wi-motion-parse-poc007`（部署設定決定，程式未改預設）。`poc003`～`poc006` 行為不變。
+- **輸出差異**：沒有 `from_inferred`／`to_inferred`。GM 的 `to` 必填且非 null（句子沒寫目的地時模型自行推定）；CM 的 `from` 在有移動起點時可填（落實上方「CM from」裁示）；中文輸出一律 zh-TW；寫出 from／to 時沿用句子原用詞。簡體中文由 ai_service 驗證器擋，重試一次仍不合回 422 `SCHEMA_VALIDATION_FAILED`，MOST 把該句降級為規則解析（與 `MODEL_OUTPUT_INVALID` 同一路徑，不是新行為）。
+- **「推定」由 MOST 判斷**（`mapper.is_inferred`）：拿 from／to 的值和實際送出的原句比對（`wi_statement`；Excel 匯入列為 description 文字，不含手別與數量）。兩邊先正規化：NFKC（全形轉半形）、去除全部空白、不分大小寫；MOST 另去除不可見字元（零寬、bidi、控制、填充字元），這只會讓原本會判推定的變成明寫。值在句子裡找得到＝明寫，找不到＝推定；值為 null 一律不推定；正規化後為空字串視為推定。
+- **已知限制**：(1) 短字串可能碰巧出現在句子裡而被判為明寫。(2) 模型改寫或翻譯過的值、英文句配中文輸出，都判為推定（偏安全方向）。(3) GM `to` 必填，沒有目的地的句子一定會有推定的 `to`，`ai_inferred` 候選與歸區、距離檢查會變多；這些仍是要人確認的候選。
+- **不變**：旗標只用於顯示（標「AI 推定」、候選來源 `ai_inferred`、`row_checks` 的 `ai_inferred` 提示），不是自動採用依據，不進 TMU；文字取自規則解析時不採用推定旗標。
+- **實測**（2026-12-17，真 ai_service，shadow `poc007`）：4 句皆 ok，含 1 句簡體中文句，3–8 s。
+- **待辦（跨 repo）**：ai_service 契約 §3.5.6 仍寫「MOST 切換確認尚未收到」；切換確認須由 Howard 送給 ai_service，尚未送出。
 
 **V4 完成狀態**（2026-12-11，ADR-040 V4，依審查建議，Howard 授權）：
 - 步驟 1 手填改為交錯句型列。GM：使用手｜從哪裡｜A1｜B1｜G｜目標物｜元件｜A2｜B2｜P｜到哪裡｜A3。CM：…｜M｜到哪裡｜X｜I｜哪裡｜A3。每列下有摘要列：動作類型、使用手、基礎 TMU、頻率、有效 TMU、CT、SIMO、納入總時間、MI 語句。版面同舊「MOST 工作台」。
