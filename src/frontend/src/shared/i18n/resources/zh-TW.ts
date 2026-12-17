@@ -103,6 +103,7 @@ const zhTW = {
       untranslated: '尚無譯文（側表列只為記指派而存在）',
     },
     table: {
+      enToZh: '英文原文 → 中文譯文',
       entityType: '類型',
       sourceZh: '中文來源',
       targetEn: '英文譯文',

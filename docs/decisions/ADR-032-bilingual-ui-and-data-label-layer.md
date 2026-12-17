@@ -290,6 +290,8 @@ i18n_review_state
 > - **人工譯文清理只套用 `wi_text`**（`mark_reviewed` 帶 `target_en` 且 `field=text`）：與自動翻譯同一套（只收拉丁字母／數字／標點、拒含漢字、拒 `=` `+` `-` `@` 開頭、長度不超過原文 6 倍加 40 字；bidi 與控制字元剝除、空白合併後才落盤），不合格 422 `I18N_REVIEW_TARGET_INVALID`。理由：這些句子會跨工時表共用，日後會匯出；`rule_option`／`vocab_item`／`motion_template` 的人工覆核路徑不變，不加這道清理。
 > - 機器翻譯寫入路徑與狀態判準見 ADR-040 V5 第四刀；`classify` 照舊是唯一判準。
 
+> **2026-12-17，WI 文字英→中，依審查建議，Howard 授權（D5 補記：側表 `locale='en'` 的意義）**：`i18n_review_state.locale='en'` 是「覆核流程」的語系鍵，不代表譯文語言。`wi_text` 的譯文方向（zh→en 或 en→zh）由 `wi_text_translations` 列決定（`target_lang_of`，與登記 SQL 同一條漢字判準），不由側表決定。「zh-TW 為權威、只做 zh→en」在詞彙名稱與 WI 文字上已由 ADR-040 D4 追記二修訂；規則選項標籤不變。
+
 ### D6 待審清單：查詢定義、角色、來源集合
 
 **清單 = 下列三種列的聯集**（單一查詢）：
@@ -480,6 +482,8 @@ mutation 端點與「標記已覆核」UI 留給下一輪。**不要把 Phase B 
 > **2026-12-13，V5 第二刀，依審查建議，Howard 授權（D6 補記：`unverified` 的定位）**：D6 把「有譯文但沒有側表列」歸 `unreviewed`。詞彙名稱的 `name_en_state` 把這一類獨立叫 `unverified`（人填或匯入，沒有覆核紀錄），不標成「機器翻譯」；`machine` 只留給側表標了機器、舊灌值或未翻譯的。五態為 `missing`、`machine`、`unverified`、`stale`、`reviewed`，判準只用 `i18n_service.classify`（公開別名，不另寫第二份）。D6 的待審清單查詢定義不變。術語表可取 `reviewed` 與 `unverified`，不取 `machine`、`stale`。
 
 > **2026-12-15，V5 第四刀，依審查建議，Howard 授權（D6 補記：第四個來源與分母）**：待審清單的來源集合在 `rule_option`、`vocab_item`、`motion_template` 之外加第四個：`wi_text`（`wi_text_translations`，`field='text'`，每列一筆候選：中文來源 `source_text`、英文 `target_text`）。三態查詢定義不變：`target_text` 為空＝`never_translated`；有機器譯文且未覆核＝`unreviewed`；覆核後中文來源變了＝`stale`（判準照舊用 `classify`）。**分母影響**：`summary()` 的 overall 覆核率分母包含 `wi_text`（依 ADR-040 D4，所有使用者看得到的欄位都要雙語），所以首次上線待審清單會變長。待審清單與摘要的 `entity_type` 查詢參數 pattern 改由 `ENTITY_TYPES` 衍生，新增實體類型不會漏改。英文覆核分頁新增「工時表文字（作業名稱、子動作）」類型與進度卡。
+
+> **2026-12-17，WI 文字英→中，依審查建議，Howard 授權（D6 補記：分母含兩個方向）**：`summary()` 的總數包含 `wi_text` 的兩個方向，所以「英文覆核」進度也會算入中文譯文（英文原文→中文譯文）。待審項帶 `target_lang`（加法欄位，預設 `en`，ADR-011）；前端以「英文原文 → 中文譯文」徽章區分。
 
 ### D7 敘事英文化：平行樣板系統，不是翻譯管道
 
@@ -732,7 +736,7 @@ M 格 `pricing_kind` ∈ {`hand`,`foot`}（`m_hand`／`m_foot`）的分量**兩�
 | **A. 機器翻譯先全灌，人工後修** | 英文介面立刻可用；覆核可增量、可指派。代價：上線期間顯示未覆核字串（風險 R1，以 I5＋code 併顯緩解） | ✅ **User 裁決採用** |
 | B. 先出草稿，IE 逐條核准才上線（fail-closed，比照 gold set） | 治理上最乾淨，與既有 gold-review 慣例完全一致。**否決理由（User 立場）**：63 列選項＋59 筆詞彙＝122 條逐條核准，在 IE 手上會排在所有交付之後，實際結果是英文永遠 0%，功能等於沒做。**架構師補充**：gold set 的 fail-closed 有硬理由（草稿會變成 TMU 的標準答案），翻譯沒有——在 I3 成立的前提下，錯的譯文只讓人看得困惑，不讓數字變錯。爆炸半徑不同，治理強度不必相同 | ❌ |
 
-> **2026-12-17，依審查建議，Howard 授權**：詞彙名稱的翻譯權威放寬為雙向（英文原名→機器中文，待覆核標記）；英文原名不進英文覆核分頁。WI 文字與規則選項標籤維持 zh→en。見 ADR-040 D4 追記二。
+> **2026-12-17，依審查建議，Howard 授權**：詞彙名稱的翻譯權威放寬為雙向（英文原名→機器中文，待覆核標記）；英文原名不進英文覆核分頁。~~WI 文字與規則選項標籤維持 zh→en。~~ 同日 WI 文字也放寬為雙向（英文句→機器中文，待覆核）；只有規則選項標籤維持 zh→en。「zh-TW 為權威、只做 zh→en」一句已由 ADR-040 D4 追記二修訂（適用詞彙名稱與 WI 文字）。
 
 ### 4.3 譯文的儲存位置（架構師評估，User 未指定）
 

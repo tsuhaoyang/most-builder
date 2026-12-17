@@ -68,6 +68,8 @@ class I18nReviewItemOut(BaseModel):
             "——句面剛好等於標籤時那會誤判；這裡回的是服務層算的同一個布林。"
         ),
     )
+    # 譯文的語言：一般是 en；WI 文字的原文是英文時是 zh（`source_zh` 欄裝的是英文原文；ADR-040 D4 追記二）
+    target_lang: Literal["en", "zh"] = "en"
     review_source: ReviewSource | None
     translated_by: str | None
     translated_at: datetime | None

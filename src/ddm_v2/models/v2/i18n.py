@@ -107,8 +107,10 @@ class WiTextTranslation(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("NOW()"))
 
     __table_args__ = (
-        CheckConstraint("source_lang IN ('zh')", name="source_lang"),
-        CheckConstraint("target_lang IN ('en')", name="target_lang"),
+        # v2_0062：加 en → zh（英文 WI 文字翻成中文；ADR-040 D4 追記二）
+        CheckConstraint("source_lang IN ('zh','en')", name="source_lang"),
+        CheckConstraint("target_lang IN ('en','zh')", name="target_lang"),
+        CheckConstraint("source_lang <> target_lang", name="direction"),
         CheckConstraint("char_length(source_text) BETWEEN 1 AND 2000", name="source_len"),
         CheckConstraint("target_text IS NULL OR char_length(target_text) BETWEEN 1 AND 4000", name="target_len"),
         CheckConstraint("auto_attempts >= 0", name="attempts"),

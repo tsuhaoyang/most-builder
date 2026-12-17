@@ -957,9 +957,10 @@ async def mark_reviewed(
         if not _is_reviewable_target(field, target_en, source_is_fallback=row.source_is_fallback):
             raise ReviewTargetMissing(entity_type=entity_type, scope_key=scope_key, field=field)
         if field == "text":  # WI 文字：人工譯文走與自動翻譯相同的清理（顯示欺騙、公式注入）
-            from ddm_v2.services.v2.wi_text_translation_service import clean_human_en
+            # 方向依原文：中文原文的譯文是英文；英文原文（ADR-040 D4 追記二）的譯文是中文
+            from ddm_v2.services.v2.wi_text_translation_service import clean_target, target_lang_of
 
-            cleaned = clean_human_en(target_en, row.source_zh)
+            cleaned = clean_target(target_en, row.source_zh, target_lang_of(row.source_zh))
             if cleaned is None:
                 raise ReviewTargetInvalid(entity_type=entity_type, scope_key=scope_key, field=field)
             target_en = cleaned

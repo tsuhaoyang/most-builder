@@ -152,7 +152,8 @@ async def worksheet_text_translations(
     worksheet_id: uuid.UUID, session: AsyncSession = Depends(get_db_session, scope="function"),
     _: CurrentUser = Depends(current_user),
 ) -> list[WiTextTranslationOut]:
-    """這份工時表列上的作業名稱與子動作的英文（翻譯記憶，ADR-040 D4 V5）。只讀；翻譯由背景 worker 做，
+    """這份工時表列上的作業名稱與子動作的譯文（翻譯記憶，ADR-040 D4 V5）：中文原文的英文、英文原文的中文
+    （`target_lang`，ADR-040 D4 追記二）。只讀；翻譯由背景 worker 做，
     覆核在英文覆核分頁。還沒登記的句子不回（worker 下一輪會登記）。"""
     from sqlalchemy import select
 
@@ -165,7 +166,8 @@ async def worksheet_text_translations(
     texts: list[str] = []
     for g, a in (await session.execute(
             select(WiRow.wi_group, WiRow.sub_activity).where(WiRow.worksheet_id == worksheet_id))).all():
-        texts += [t for t in (g, a) if wt.has_cjk(t)]
+        texts += [t for t in (g, a) if t]  # 中文原文查英文、英文原文查中文（翻譯記憶以原文為鍵）
     found = await wt.lookup(session, texts)
-    return [WiTextTranslationOut(source_text=k, target_text=v.target_text, state=v.state)  # type: ignore[arg-type]
+    return [WiTextTranslationOut(source_text=k, target_text=v.target_text, state=v.state,  # type: ignore[arg-type]
+                                 target_lang=v.target_lang)  # type: ignore[arg-type]
             for k, v in sorted(found.items())]

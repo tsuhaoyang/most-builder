@@ -233,7 +233,8 @@ export interface paths {
         };
         /**
          * Worksheet Text Translations
-         * @description 這份工時表列上的作業名稱與子動作的英文（翻譯記憶，ADR-040 D4 V5）。只讀；翻譯由背景 worker 做，
+         * @description 這份工時表列上的作業名稱與子動作的譯文（翻譯記憶，ADR-040 D4 V5）：中文原文的英文、英文原文的中文
+         *     （`target_lang`，ADR-040 D4 追記二）。只讀；翻譯由背景 worker 做，
          *     覆核在英文覆核分頁。還沒登記的句子不回（worker 下一輪會登記）。
          */
         get: operations["worksheet_text_translations_api_v2_worksheets__worksheet_id__text_translations_get"];
@@ -3314,6 +3315,12 @@ export interface components {
              * @default false
              */
             source_is_fallback: boolean;
+            /**
+             * Target Lang
+             * @default en
+             * @enum {string}
+             */
+            target_lang: "en" | "zh";
             /** Review Source */
             review_source: ("machine" | "human" | "legacy_seed" | "untranslated") | null;
             /** Translated By */
@@ -3368,6 +3375,12 @@ export interface components {
              * @default false
              */
             source_is_fallback: boolean;
+            /**
+             * Target Lang
+             * @default en
+             * @enum {string}
+             */
+            target_lang: "en" | "zh";
             /** Review Source */
             review_source: ("machine" | "human" | "legacy_seed" | "untranslated") | null;
             /** Translated By */
@@ -5290,6 +5303,12 @@ export interface components {
              * @enum {string}
              */
             state: "missing" | "machine" | "unverified" | "stale" | "reviewed";
+            /**
+             * Target Lang
+             * @default en
+             * @enum {string}
+             */
+            target_lang: "en" | "zh";
         };
         /**
          * WorkRowOut

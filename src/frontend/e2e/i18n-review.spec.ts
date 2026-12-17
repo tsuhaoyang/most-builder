@@ -514,7 +514,8 @@ test.describe('§I18N-06 覆核操作', () => {
     const key = 'rule_option:g:g_grasp:label'
     await page.getByTestId(`i18n-open-editor-${key}`).click()
     await page.getByTestId(`i18n-mark-reviewed-${key}`).click()
-    await page.waitForLoadState('networkidle')
+    // 等請求真的送出（networkidle 在機器忙時不保證已記到；曾在 CI 偶發）
+    await expect.poll(() => seen.some(w => w.url.includes('mark-reviewed'))).toBe(true)
 
     const req = seen.find(w => w.url.includes('mark-reviewed'))
     expect(req?.body?.target_en).toBeNull()

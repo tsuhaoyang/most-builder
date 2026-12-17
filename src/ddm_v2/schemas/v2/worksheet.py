@@ -132,3 +132,5 @@ class WiTextTranslationOut(BaseModel):
     source_text: str
     target_text: str | None
     state: Literal["missing", "machine", "unverified", "stale", "reviewed"]
+    # 譯文的語言：中文原文 → en；英文原文（例：英文工單）→ zh（2026-12-17，ADR-040 D4 追記二）
+    target_lang: Literal["en", "zh"] = "en"

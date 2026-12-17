@@ -52,6 +52,14 @@ _EN_GATE_ERRORS = (
 )
 
 
+def _target_lang(r: svc.TranslatableRow) -> str:
+    if r.entity_type != "wi_text":
+        return "en"
+    from ddm_v2.services.v2.wi_text_translation_service import target_lang_of
+
+    return target_lang_of(r.source_zh)
+
+
 def _to_item(r: svc.TranslatableRow) -> I18nReviewItemOut:
     return I18nReviewItemOut(
         entity_type=r.entity_type,  # type: ignore[arg-type]
@@ -62,6 +70,7 @@ def _to_item(r: svc.TranslatableRow) -> I18nReviewItemOut:
         source_zh=r.source_zh,
         target_en=r.target_en,
         source_is_fallback=r.source_is_fallback,
+        target_lang=_target_lang(r),  # type: ignore[arg-type]
         source_changed=r.source_changed,
         target_changed=r.target_changed,
         review_source=r.review_source,  # type: ignore[arg-type]

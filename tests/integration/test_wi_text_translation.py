@@ -74,14 +74,17 @@ async def _mem(db, s):
                              .execution_options(populate_existing=True))).scalar_one_or_none()
 
 
-async def test_register_dedupes_and_skips_non_chinese(db_session, only_mine):
+async def test_register_dedupes_and_picks_the_direction_by_the_source_language(db_session, only_mine):
     ws = await _ws(db_session)
     g = _u("拿取電動起子，鎖附兩顆螺絲")
     await _rows(db_session, ws, [(g, _u("鎖第一顆")), (g, None), ("Pick up the tray", None), (None, "  ")])
     n = await wt.register_missing(db_session)
     assert n >= 2
     assert await _mem(db_session, g) is not None
-    assert await _mem(db_session, "Pick up the tray") is None
+    # 英文原文登記成 en → zh（ADR-040 D4 追記二）
+    en = await _mem(db_session, "Pick up the tray")
+    assert en is not None and (en.source_lang, en.target_lang) == ("en", "zh")
+    assert (await _mem(db_session, g)).target_lang == "en"
     assert await wt.register_missing(db_session) == 0 or await _mem(db_session, g) is not None  # 重跑不重複
     assert (await db_session.execute(select(WiTextTranslation).where(WiTextTranslation.source_text == g))).scalars().all().__len__() == 1
 
@@ -204,7 +207,7 @@ async def test_viewer_can_read_and_review_tab_filters_by_wi_text(db_session, cli
     await wt.register_missing(db_session)
     await db_session.commit()
     r = await client.get(f"/api/v2/worksheets/{ws}/text-translations", headers=await _viewer(client))
-    assert r.status_code == 200 and r.json() == [{"source_text": g, "target_text": None, "state": "missing"}]
+    assert r.status_code == 200 and r.json() == [{"source_text": g, "target_text": None, "state": "missing", "target_lang": "en"}]
     s = await client.get("/api/v2/i18n/review/summary", params={"entity_type": "wi_text"})
     assert s.status_code == 200, s.text
     p = await client.get("/api/v2/i18n/review/pending", params={"entity_type": "wi_text"})
@@ -245,3 +248,54 @@ async def test_budget_reserve_and_unverified_state(db_session, only_mine):
     await db_session.execute(text("UPDATE wi_text_translations SET target_text = 'Hand typed' WHERE source_text = :s"),
                              {"s": g})
     assert (await wt.lookup(db_session, [g]))[g].state == "unverified"
+
+
+# ═════════ 英文原文翻成中文（Howard 2026-12-17 選 A，ADR-040 D4 追記二） ═════════
+
+async def test_english_wi_text_is_translated_to_chinese_and_reviewable(db_session, client, only_mine):
+    ws = await _ws(db_session)
+    g = "Place the sled on the scanner " + uuid.uuid4().hex[:4]
+    await _rows(db_session, ws, [(g, None)])
+    fake = FakeClient({g: "把滑軌放到掃描器上"})
+    assert await auto.run_wi_text_once(db_session, runtime=_rt(fake), now=datetime.now(timezone.utc)) == 1
+    await db_session.commit()
+    m = await _mem(db_session, g)
+    assert (m.target_text, m.target_lang) == ("把滑軌放到掃描器上", "zh")
+    got = {x["source_text"]: x for x in (await client.get(f"/api/v2/worksheets/{ws}/text-translations")).json()}
+    assert (got[g]["target_text"], got[g]["state"], got[g]["target_lang"]) == ("把滑軌放到掃描器上", "machine", "zh")
+    pend = [p for p in (await client.get("/api/v2/i18n/review/pending", params={"entity_type": "wi_text"})).json()
+            if p["scope_key"] == str(m.id)]
+    assert pend and pend[0]["target_lang"] == "zh"
+    # 人在覆核分頁改中文：走中文的清理（英文會被擋）
+    bad = await client.post("/api/v2/i18n/review/mark-reviewed", json={
+        "entity_type": "wi_text", "scope_key": str(m.id), "field": "text", "target_en": "Place it"})
+    assert bad.status_code == 422 and bad.json()["error"]["detail"]["code"] == "I18N_REVIEW_TARGET_INVALID"
+    ok = await client.post("/api/v2/i18n/review/mark-reviewed", json={
+        "entity_type": "wi_text", "scope_key": str(m.id), "field": "text", "target_en": " 把滑軌放到條碼掃描器上 "})
+    assert ok.status_code == 200, ok.text
+    assert (await _mem(db_session, g)).target_text == "把滑軌放到條碼掃描器上"
+
+
+async def test_codes_are_not_registered_and_echoed_output_is_kept_as_is(db_session, only_mine):
+    ws = await _ws(db_session)
+    code = "M3" + uuid.uuid4().hex[:2].upper().replace("A", "1")
+    word = "PCB" + uuid.uuid4().hex[:6]
+    await _rows(db_session, ws, [(code, "OK"), (word, None)])
+    await wt.register_missing(db_session)
+    assert await _mem(db_session, "OK") is None, "短代號不登記"
+    fake = FakeClient({word: word})  # 模型照抄（縮寫、型號）
+    await auto.run_wi_text_once(db_session, runtime=_rt(fake), now=datetime.now(timezone.utc))
+    await db_session.commit()
+    m = await _mem(db_session, word)
+    assert m is not None and m.target_text == word, "照原文存：不需要中文，不卡在待翻譯"
+
+
+def test_chinese_target_cleaning():
+    assert wt.clean_human_zh("把機箱放到工作台", "Put the chassis on the bench") == "把機箱放到工作台"
+    assert wt.clean_human_zh("放到工作台，鎖緊（兩顆）", "Put on bench") == "放到工作台，鎖緊（兩顆）", "全形標點保留"
+    assert wt.clean_human_zh("ネジを締める", "Tighten the screw") is None, "假名不算中文"
+    assert wt.clean_human_zh("M3 screw", "M3 screw") == "M3 screw", "照原文填回＝不需要中文"
+    assert wt.clean_human_zh("Put it", "Put the chassis") is None, "必須含中文"
+    assert wt.clean_human_zh("=放", "Put") is None, "公式開頭"
+    assert wt.clean_human_zh("放" * 200, "Put") is None, "倍數上限"
+    assert wt.target_lang_of("拿取機箱") == "en" and wt.target_lang_of("Pick up") == "zh"

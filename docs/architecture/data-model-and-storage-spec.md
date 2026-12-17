@@ -225,23 +225,24 @@ erDiagram
 - 距離設定（門檻、人端偏移）不是獨立表，放在 `modeling_policy_versions.policy_json["distance"]`；沒有這段的版本用程式常數 `DEFAULT_DISTANCE_SETTINGS`（凍結）。
 - migration `v2_0055` 的 downgrade：有任何距離建議、或預設不是 V1 就拒絕。同一 migration 修正 `v2_0054` 三個 CHECK 約束名（重複前綴）。
 
-### 2.6e `wi_text_translations`（WI 文字的英文翻譯記憶）
+### 2.6e `wi_text_translations`（WI 文字的翻譯記憶，zh↔en）
 
-> 欄位全貌以 migration `v2_0061` 與 `models/v2/i18n.py` 為準；決策見 [ADR-040](../decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md) V5 第四刀。（2026-12-15，依審查建議，Howard 授權）
+> 欄位全貌以 migration `v2_0061`、`v2_0062` 與 `models/v2/i18n.py` 為準；決策見 [ADR-040](../decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md) V5 第四刀。（2026-12-15，依審查建議，Howard 授權）
 
 | 欄位 | 型別 | 說明 |
 |---|---|---|
 | `id` | UUID PK | 同時是 `i18n_review_state.scope_key`（`entity_type='wi_text'`、`field='text'`） |
-| `source_lang`／`target_lang` | text | 固定 `zh`／`en`（CHECK `source_lang`、`target_lang`）；只做 zh→en |
-| `source_text` | text NOT NULL | 中文原文，1–2000 字（CHECK `source_len`）；與 `source_lang`、`target_lang` 組唯一（`uq_wi_text_translations_source`） |
-| `target_text` | text NULL | 英文，1–4000 字（CHECK `target_len`）；空＝待翻譯 |
+| `source_lang`／`target_lang` | text | `zh`／`en`（CHECK `source_lang`、`target_lang`），且兩者不同（`v2_0062` 起；原 `v2_0061` 只允許 zh→en）。含漢字的原文是 zh→en；沒有漢字且有 3 個以上連續拉丁字母單字的是 en→zh |
+| `source_text` | text NOT NULL | 原文（中文或英文，依 `source_lang`），1–2000 字（CHECK `source_len`）；與 `source_lang`、`target_lang` 組唯一（`uq_wi_text_translations_source`） |
+| `target_text` | text NULL | 譯文（`target_lang` 的語言），1–4000 字（CHECK `target_len`）；空＝待翻譯 |
 | `auto_attempts`、`auto_last_at` | int（≥ 0）、timestamptz NULL | 自動翻譯的嘗試次數與最近時間（退避 10 分鐘、滿 3 次停） |
 | `created_at`、`updated_at` | timestamptz | |
 
 - 部分索引 `ix_wi_text_translations_pending`（`created_at`，`WHERE target_text IS NULL`）支援認領待翻譯。
 - 一句一列、跨工時表共用；`wi_rows`（`wi_group`、`sub_activity`）、`content_hash`、存檔、另存新檔不動，用中文原文對應。表不引用 `wi_rows`，沒有 FK，也不清理孤兒。
 - 同一 migration 擴充 CHECK：`i18n_review_state.entity_type` 加 `wi_text`（`ck_i18n_review_state_entity_type`）、`field` 加 `text`（`ck_i18n_review_state_field`）；`workflow_audit_log.entity_type` 加 `wi_text`（`workflow_audit_log_entity_type_check`）。
-- downgrade：有任何翻譯記憶、`wi_text` 覆核列或 `wi_text` 稽核列就拒絕。
+- downgrade（`v2_0061`）：有任何翻譯記憶、`wi_text` 覆核列或 `wi_text` 稽核列就拒絕。
+- `v2_0062`（2026-12-17，WI 文字英→中，依審查建議，Howard 授權）：語言 CHECK 放寬為 zh↔en 且 `source_lang <> target_lang`；downgrade 有任何 en→zh 列就拒絕。英文原文不改寫；中文譯文是機器翻譯待覆核，原文與譯文相同表示不需要中文。決策見 ADR-040 D4 追記二。
 
 ### 2.7 `most_cycles`（GM/CM 七格填值）— **快照 + 可回放**
 | 欄位 | 型別 | 說明 |
