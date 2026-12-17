@@ -69,6 +69,10 @@ async def run_once(session: AsyncSession, *, runtime: TranslateRuntime | None = 
     rt = runtime or await get_runtime_async()
     if not rt.available or not _budget_ok(rt):
         return 0  # 不可用，或每日額度只剩一半（留給人工操作）
+    # 只認領這一輪額度送得出去的筆數：認領會記一次嘗試，送不出去的不能白白耗掉嘗試次數
+    quota_n = min(BATCH, rt.guard.available(ACTOR) if rt.guard is not None else BATCH)
+    if quota_n <= 0:
+        return 0
     t = now or datetime.now(timezone.utc)
     cutoff = (t - BACKOFF).isoformat()
     attempts = WorkVocabItem.attributes[_KEY]["attempts"].as_integer()
@@ -79,7 +83,7 @@ async def run_once(session: AsyncSession, *, runtime: TranslateRuntime | None = 
             WorkVocabItem.deleted_at.is_(None), WorkVocabItem.is_active.is_(True),
             WorkVocabItem.kind.not_in(EXCLUDED_KINDS),
             or_(WorkVocabItem.attributes[_KEY].is_(None), and_(attempts < MAX_ATTEMPTS, last < cutoff)),
-        ).order_by(WorkVocabItem.created_at, WorkVocabItem.id).limit(BATCH).with_for_update(skip_locked=True)
+        ).order_by(WorkVocabItem.created_at, WorkVocabItem.id).limit(quota_n).with_for_update(skip_locked=True)
         .execution_options(populate_existing=True)  # attributes 由原子 UPDATE 改，不能讀 identity map 的舊值
     )).scalars().all()
     if not rows:
@@ -90,7 +94,7 @@ async def run_once(session: AsyncSession, *, runtime: TranslateRuntime | None = 
         await _set_state(session, vid, n + 1, t)
     await session.commit()  # 認領生效，放掉列鎖；外送期間不持鎖
     ids = list(before)
-    out = await translate_missing_names(session, actor=ACTOR, ids=ids, limit=BATCH, runtime=rt)
+    out = await translate_missing_names(session, actor=ACTOR, ids=ids, limit=quota_n, runtime=rt)
     if out.ai_error:
         # 整次沒送成（服務不可用、額度、熔斷…）：不算這幾筆的嘗試，退避後再試
         for vid, n in before.items():

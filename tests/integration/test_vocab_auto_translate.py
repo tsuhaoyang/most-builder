@@ -157,3 +157,17 @@ async def test_worker_leaves_half_of_the_daily_budget_for_people(db_session, onl
     rt = _rt(FakeClient(), daily=10)
     rt.guard.charge("IE1", 6)  # type: ignore[union-attr]  # 剩 4 < 一半
     assert await auto.run_once(db_session, runtime=rt) == 0
+
+
+async def test_claims_only_what_the_quota_can_send_so_unsent_items_keep_their_attempts(db_session, only_mine):
+    sku = await _sku(db_session)
+    cands = [await _cand(db_session, sku, _u(f"機箱{i}")) for i in range(3)]
+    fake = FakeClient({c.name_zh: f"Chassis {i}" for i, c in enumerate(cands)})
+    rt = _rt(fake, per_minute=2)
+    assert await auto.run_once(db_session, runtime=rt) == 2
+    await db_session.commit()
+    for c in cands:
+        await db_session.refresh(c)
+    unsent = [c for c in cands if c.name_en is None]
+    assert len(unsent) == 1 and "auto_translate" not in (unsent[0].attributes or {}), "沒送出的不記嘗試"
+    assert await auto.run_once(db_session, runtime=rt) == 0, "這一分鐘額度用完：不認領"

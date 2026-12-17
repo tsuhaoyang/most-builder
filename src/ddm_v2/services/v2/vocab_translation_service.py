@@ -278,7 +278,8 @@ async def translate_missing_names(
             todo.append((v.id, name, "en"))  # 名稱本身是英文：翻成中文
         else:
             out.skipped.append(Skipped(v.id, "no_text"))
-    limit = max(1, min(limit, MAX_PER_CALL, MAX_ITEMS))
+    # 一批不超過這個人現在的額度（每分鐘／每日）：超過的留在 remaining，下一次再送
+    limit = max(1, min(limit, MAX_PER_CALL, MAX_ITEMS, rt.guard.available(actor) or 1))
     out.remaining = max(0, len(todo) - limit)
     todo = todo[:limit]
     if not todo:
