@@ -41,15 +41,33 @@ function useProgress(ws: string) {
     ? workItems.filter((r) => r.kind === 'draft' || r.issues.some((i) => i.severity === 'block')).length
     : null
   const openDrafts = (drafts?.items ?? []).filter((d) => d.status === 'pending' || d.status === 'confirmed').length
+  // 「現在要做」用的細項（ADR-041 §3.4 的檢查，讀取時算）
+  const blockedDrafts = (workItems ?? []).filter((r) => r.kind === 'draft' && r.issues.some((i) => i.severity === 'block')).length
+  const rowDistance = (workItems ?? []).filter((r) => r.kind === 'row' && r.issues.some((i) => i.code === 'distance_missing')).length
+  // 已寫入列其他擋下的問題（例：物件沒歸區），要回步驟 3
+  const rowBlocked = (workItems ?? []).filter((r) => r.kind === 'row'
+    && r.issues.some((i) => i.severity === 'block' && i.code !== 'distance_missing')).length
+  const hasVersion = Array.isArray(versions?.versions) && versions!.versions.length > 0
   const checkRequired = !!wsData?.distance_check_required
   const unmarked = rows.filter((r) => !r.distanceStatus).length
   return {
     openDrafts,
+    blockedDrafts,
+    rowDistance,
+    rowBlocked,
+    editor,
+    checked: workItems != null,
+    objectsKnown: objList != null,
+    objectCount: objList?.length ?? 0,
+    checkRequired,
+    hasVersion,
+    hasContent: drafts != null && ((drafts.items ?? []).length > 0 || rows.length > 0),
+    approved: wsData?.status === 'approved',
     unzoned,
     unmarked: checkRequired ? unmarked : 0,
     // 完成標示只看已知條件；工序關係（Level）的完整性由核准檢查把關，這裡不標
     done: {
-      1: Array.isArray(versions?.versions) && versions!.versions.length > 0,
+      1: hasVersion,
       2: drafts != null && ((drafts.items ?? []).length > 0 || rows.length > 0),
       3: objList != null && objList.length > 0 && unzoned === 0,
       4: drafts != null && rows.length > 0 && openDrafts === 0 && (!checkRequired || unmarked === 0),
@@ -58,6 +76,43 @@ function useProgress(ws: string) {
     } as Record<WorksheetStep, boolean>,
     // 步驟名後的數字＝這一步還有幾件事要人處理（ADR-041 §2.1）
     todo: { 1: 0, 2: 0, 3: unzoned, 4: work4 ?? openDrafts + (checkRequired ? unmarked : 0), 5: 0, 6: 0 } as Record<WorksheetStep, number>,
+  }
+}
+
+type Progress = ReturnType<typeof useProgress>
+
+type GuideState = 'todo' | 'done' | 'info'
+
+/** 這一步現在要做什麼（Howard 2026-12-17：要清楚知道下一個動作，以及哪些做完才往下）。回傳 i18n 鍵、參數與狀態：
+ *  todo＝這一步還有事要做；done＝這一步的過關條件都滿足；info＝只給指示（步驟 5 不標完成、資料還在載入、唯讀身分）。
+ *  不硬擋：條件沒滿足仍可切到下一步，只是清楚提示還差什麼。文字不得承諾系統沒有的行為（ADR-041 F6 追記）。 */
+function nextAction(step: WorksheetStep, p: Progress, unsaved: boolean): { key: string; values?: Record<string, number>; state: GuideState } {
+  if (!p.editor) return { key: 'cases.guide.readOnly', state: 'info' }
+  switch (step) {
+    case 1:
+      return p.hasVersion ? { key: 'cases.guide.s1Done', state: 'done' } : { key: 'cases.guide.s1', state: 'todo' }
+    case 2:
+      return p.hasContent ? { key: 'cases.guide.s2Done', values: { count: p.openDrafts }, state: 'done' }
+        : { key: 'cases.guide.s2', state: 'todo' }
+    case 3:
+      if (!p.objectsKnown) return { key: 'cases.guide.loading', state: 'info' }
+      if (p.objectCount === 0) return { key: 'cases.guide.s3None', state: 'info' }
+      if (p.unzoned > 0) return { key: 'cases.guide.s3', values: { count: p.unzoned }, state: 'todo' }
+      return { key: 'cases.guide.s3Done', state: 'done' }
+    case 4:
+      if (unsaved) return { key: 'cases.guide.s4Unsaved', state: 'todo' }
+      if (!p.checked) return { key: 'cases.guide.loading', state: 'info' }
+      if (p.blockedDrafts > 0) return { key: 'cases.guide.s4Blocked', values: { count: p.blockedDrafts }, state: 'todo' }
+      if (p.rowBlocked > 0) return { key: 'cases.guide.s4RowBlocked', values: { count: p.rowBlocked }, state: 'todo' }
+      if (p.openDrafts > 0) return { key: 'cases.guide.s4Confirm', values: { count: p.openDrafts }, state: 'todo' }
+      if (p.rowDistance > 0) return { key: 'cases.guide.s4Distance', values: { count: p.rowDistance }, state: 'todo' }
+      if (p.unmarked > 0) return { key: 'cases.guide.s4Unmarked', values: { count: p.unmarked }, state: 'todo' }
+      if (!p.done[4]) return { key: 'cases.guide.s4Empty', state: 'todo' }
+      return { key: p.checkRequired ? 'cases.guide.s4Done' : 'cases.guide.s4DoneNoDistance', state: 'done' }
+    case 5:
+      return { key: 'cases.guide.s5', state: 'info' }  // 步驟 5 不標完成（ADR-041 F4a）：完整性由核准檢查把關
+    default:
+      return p.approved ? { key: 'cases.guide.s6Done', state: 'done' } : { key: 'cases.guide.s6', state: 'todo' }
   }
 }
 
@@ -76,6 +131,7 @@ export function WorksheetPage() {
   // 切步驟不會卸載本頁，所以不影響「切步驟不遺失未存檔修改」。
   useEffect(() => () => { useWiStore.setState({ loadedWsId: null }) }, [])
   const p = useProgress(ws)
+  const guide = nextAction(step, p, unsaved)
 
   const goList = () => {
     if (unsaved && !window.confirm(t('cases.page.unsavedConfirm'))) return
@@ -131,13 +187,36 @@ export function WorksheetPage() {
         ))}
       </div>
 
+      {/* 現在要做什麼：這一步的下一個動作；做完了就指向下一步 */}
+      {(() => {
+        const a = guide
+        const tone = a.state === 'done' ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          : a.state === 'todo' ? 'border-sky-200 bg-sky-50 text-sky-900' : 'border-slate-200 bg-slate-50 text-slate-700'
+        return (
+          <div data-testid="ws-guide" data-state={a.state} role="status" aria-live="polite"
+            className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm ${tone}`}>
+            <span className="font-medium">{t(`cases.guide.label.${a.state}`)}</span>
+            <span>{t(a.key, a.values)}</span>
+            {a.state !== 'todo' && p.editor && step < LAST && (
+              <button type="button" className="ml-auto rounded bg-emerald-600 px-2.5 py-1 text-xs text-white" data-testid="ws-guide-next"
+                onClick={() => setStep((step + 1) as WorksheetStep)}>
+                {t('cases.page.next', { step: label((step + 1) as WorksheetStep) })}
+              </button>
+            )}
+          </div>
+        )
+      })()}
+
       {/* 步驟 1–4：WiWorkbench 一直掛著 */}
       <WiWorkbench step={step} />
       {step === 5 && <LevelSystem />}
       {step === LAST && <Step4Panel worksheetId={ws} />}
 
       {step < LAST && (
-        <div className="flex justify-end">
+        <div className="flex items-center justify-end gap-3">
+          {guide.state === 'todo' && (
+            <span className="text-xs text-amber-700" data-testid="ws-next-hint">{t('cases.guide.notReady')}</span>
+          )}
           <button type="button" data-testid="ws-next" onClick={() => setStep((step + 1) as WorksheetStep)}
             className="px-3 py-1.5 bg-sky-600 text-white rounded text-sm hover:bg-sky-700">
             {t('cases.page.next', { step: label((step + 1) as WorksheetStep) })}

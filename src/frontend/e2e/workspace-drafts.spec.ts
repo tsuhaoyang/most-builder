@@ -12,6 +12,7 @@
  * - 畫面上不再有「採用到編輯器」
  */
 import { test, expect, type Page, type Route } from '@playwright/test'
+import { openSection } from './sections'
 
 test.setTimeout(60_000)
 
@@ -312,6 +313,7 @@ test('手動新增進編輯區（不直接進工時表）→ 確認 → 寫入�
   expect(fake.commits).toEqual([{ base_revision: 1 }])
   await expect(page.getByTestId('draft-row')).toHaveCount(0)
   await expect(page.getByTestId('work-row')).toHaveCount(1)  // 同一張表：已寫入的列在上面
+  await openSection(page, 'table')
   await expect(page.getByRole('cell', { name: '已寫入 d1' })).toBeVisible()  // 重新讀回工時表（同一步驟的表）
 })
 
@@ -395,6 +397,7 @@ test('表上有未存檔的修改時擋「寫入工時表」', async ({ page }) 
   await install(page, fake)
   await enterWorkspace(page)
   await page.getByTestId('ws-step-4').click()
+  await openSection(page, 'table')
   await expect(page.getByRole('cell', { name: '既有列' })).toBeVisible()
   // 在表上刪掉既有列（本地修改、尚未存檔）
   page.once('dialog', d => d.accept())
@@ -422,6 +425,7 @@ test('整份存檔不送距離狀態；已確認的距離被後端退回時提�
   await install(page, fake)
   await enterWorkspace(page)
   await page.getByTestId('ws-step-4').click()
+  await openSection(page, 'table')
   await expect(page.getByRole('cell', { name: '既有列' })).toBeVisible()
   await page.getByRole('button', { name: '儲存', exact: true }).click()
   await expect(page.getByText('距離狀態已退回未標示')).toBeVisible()
@@ -587,6 +591,7 @@ test('有未存檔修改時返回清單：確認離開後再打開同一份，�
   await enterWorkspace(page)
   page.on('dialog', d => void d.accept())  // 刪列確認與「放棄修改」確認都接受
   await page.getByTestId('ws-step-4').click()
+  await openSection(page, 'table')
   await page.getByRole('row').filter({ hasText: '既有列' }).getByRole('button').last().click()
   await expect(page.getByRole('cell', { name: '既有列' })).toHaveCount(0)
   await page.getByRole('button', { name: '← 返回工時表清單' }).click()
@@ -594,6 +599,7 @@ test('有未存檔修改時返回清單：確認離開後再打開同一份，�
   await page.getByTestId('case-row-sku').filter({ hasText: '工作區測試' }).click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.getByTestId('ws-step-4').click()
+  await openSection(page, 'table')
   await expect(page.getByRole('cell', { name: '既有列' })).toBeVisible()
   await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
 })
@@ -755,4 +761,56 @@ test('抽屜有未套用的修改時，從表上點另一列「編輯」先問�
   page.once('dialog', d => d.accept())
   await page.getByTestId('draft-row').first().getByTestId('draft-edit').click()
   await expect(drawer.getByTestId('row-drawer-title')).toContainText('草稿')
+})
+
+
+test('步驟 4 分成可收合的分區，頁首「現在要做」指出下一個動作；做完才顯示可以往下（Howard 2026-12-17）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const a = fake.add({ cycle: GM, narrative: '要標距離' })
+  fake.extraIssues[a.id] = [{ code: 'distance_missing', severity: 'block', field: 'distance_status', detail: {} }]
+  await install(page, fake)
+  await enterWorkspace(page)
+  // 有事要做的分區展開、其餘收合
+  await expect(page.getByTestId('section-confirm')).toHaveAttribute('data-open', 'true')
+  await expect(page.getByTestId('section-confirm-count')).toHaveText('1')
+  await expect(page.getByTestId('section-outline')).toHaveAttribute('data-open', 'false')
+  await expect(page.getByTestId('section-table')).toHaveAttribute('data-open', 'false')
+  // 現在要做：先處理被擋下的那一列；還沒完成時下一步旁有提示
+  await expect(page.getByTestId('ws-guide')).toHaveAttribute('data-state', 'todo')
+  await expect(page.getByTestId('ws-guide')).toContainText('有問題的草稿 1 列')
+  await expect(page.getByTestId('ws-next-hint')).toBeVisible()
+  // 收合再展開
+  await page.getByTestId('section-confirm-toggle').click()
+  await expect(page.getByTestId('section-confirm')).toHaveAttribute('data-open', 'false')
+  await expect(page.getByTestId('draft-row')).toBeHidden()  // 收起只隱藏，不卸載（篩選與勾選不會不見）
+  await page.getByTestId('section-confirm-toggle').click()
+  await expect(page.getByTestId('draft-row')).toBeVisible()
+  // 切到別的步驟再回來，分區維持使用者的選擇
+  await page.getByTestId('section-outline-toggle').click()
+  await page.getByTestId('ws-step-5').click()
+  await page.getByTestId('ws-step-4').click()
+  await expect(page.getByTestId('section-outline')).toHaveAttribute('data-open', 'true')
+  // 處理好、確認全部之後：這一步完成，頁首出現往下一步的按鈕
+  fake.extraIssues[a.id] = []
+  await page.getByTestId('draft-confirm-all').click()
+  await expect(page.getByTestId('draft-msg')).toContainText('已寫入 1 列')
+  await expect(page.getByTestId('ws-guide')).toHaveAttribute('data-state', 'done')
+  await page.getByTestId('ws-guide-next').click()
+  await expect(page.getByTestId('ws-step-5')).toHaveAttribute('aria-selected', 'true')
+  // 步驟 5 不標完成，只給指示（ADR-041 F4a）
+  await expect(page.getByTestId('ws-guide')).toHaveAttribute('data-state', 'info')
+  await expect(page.getByTestId('ws-next-hint')).toHaveCount(0)
+})
+
+
+test('有待處理時分區一定展開，即使之前在別份工時表把它收起來', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '待確認' })
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('section-confirm-toggle').click()
+  await expect(page.getByTestId('section-confirm')).toHaveAttribute('data-open', 'false')
+  await page.getByTestId('ws-step-5').click()
+  await page.getByTestId('ws-step-4').click()
+  await expect(page.getByTestId('section-confirm')).toHaveAttribute('data-open', 'true')  // 還有待確認的列
 })

@@ -27,6 +27,8 @@ import { buildSaveBody } from './savePayload'
 import { useWorksheetWorkspace } from './useWorksheetWorkspace'
 import { useRowNarr } from './useRowNarr'
 import { DsxUiEntry } from './dsx/DsxUiViewer'
+import { StepSection } from './StepSection'
+import { useWorkRows } from './drafts/workRowsApi'
 import { Trans, useTranslation } from 'react-i18next'
 
 /** 三種輸入（ADR-038 D2）：手動＝下方編輯器；單句＝解析成草稿；整份上傳＝匯入精靈（W5 接進編輯區） */
@@ -145,6 +147,22 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
 
   // 錯誤態必須與載入態可分（否則設定錯誤會永遠停在 spinner）
   const ruleSetErr = active.error ?? optsErr
+  // 步驟 4 各分區的待處理數（後端讀取時算的檢查為準，ADR-041 §3.4）
+  const { data: work } = useWorkRows(activeWs, editable)
+  // 只為了在表或 Level 有未存檔修改時重繪（hasUnsaved 看這三個來源）
+  useWiStore(s => s.dirty)
+  useWiStore(s => s.levelBaseline)
+  useLevelStore(s => s.levelMap)
+  const workItems = Array.isArray(work?.items) ? work!.items : []
+  const step4 = {
+    confirm: workItems.filter(r => r.kind === 'draft').length,
+    // 已寫入的列沒距離：後端的檢查，或（需要距離檢查的工時表）表上還沒標距離狀態的列，取大者
+    distance: Math.max(
+      workItems.filter(r => r.kind === 'row' && r.issues.some(i => i.code === 'distance_missing')).length,
+      wsData?.distance_check_required ? rows.filter(r => !r.distanceStatus).length : 0),
+    unsaved: useWiStore.getState().hasUnsaved(),
+  }
+
   if (ruleSetErr) return <div className="bg-white rounded-xl border p-6"><RuleSetUnavailable error={ruleSetErr} /></div>
   if (!opts) return <div className="bg-white rounded-xl border p-6 text-slate-500">{t('workbench.loadingRuleSet')}</div>
 
@@ -288,6 +306,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   // ADR-035 D10 F7：由 rows.wiGroup 直接推導的作業大綱（讀回「作業」欄；與手動 WI 分組並存）
   const total = totalTmu()
 
+
   // ── render ─────────────────────────────────────────────────────────────────
   return (
     // 抽屜開著時，寬畫面把內容讓出抽屜的寬度：列表不被蓋住、也不跳位（ADR-041 §2.2）
@@ -379,9 +398,10 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
       {/* 步驟 2 下方只顯示這次輸入產生的列與解析結果（ADR-041 §2.4），整張表在步驟 4 */}
       {step === 2 && activeWs && <ParsedStep worksheetId={activeWs} />}
 
-      {/* ═══ ADR-041 步驟 4：草稿與工時表 ═══ */}
+      {/* ═══ ADR-041 步驟 4：草稿與工時表（分成四個可收合的分區；有事要做的區自動展開）═══ */}
       {step === 4 && (<>
-      {/* ═══ [ADR-038 D3] 編輯區：確認後寫入工時表 ═══ */}
+      <StepSection id="confirm" scope={activeWs} title={t('cases.section.confirm')} hint={t('cases.section.confirmHint')}
+        count={step4.confirm} attention={step4.confirm > 0} defaultOpen>
       {activeWs && (
         <WorkTable
           worksheetId={activeWs}
@@ -392,13 +412,18 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           onCommitted={() => setDrawer(s => (s?.kind === 'draft' ? null : s))}
         />
       )}
+      </StepSection>
 
-
-      {/* ═══ [ADR-038 D5] 區域與距離：設區域、同步、物件歸區、算距離、確認套用、逐列標示 ═══ */}
+      {/* ═══ [ADR-038 D5] 區域與距離：已寫入的列改了位置後，在這裡重算並套用 ═══ */}
+      <StepSection id="distance" scope={activeWs} title={t('cases.section.distance')} hint={t('cases.section.distanceHint')}
+        count={step4.distance} attention={step4.distance > 0}>
       {activeWs && <DistancePanel key={activeWs} worksheetId={activeWs} editable={editable} admin={isAdmin(me)}
         checkRequired={!!wsData?.distance_check_required} />}
+      </StepSection>
 
-      {/* ═══ Table section ═══ */}
+      {/* ═══ 已寫入的工時表（排序、頻率、刪除、儲存）═══ */}
+      <StepSection id="table" scope={activeWs} title={t('cases.section.table', { count: rows.length })} hint={t('cases.section.tableHint')}
+        attention={step4.unsaved} countable={false}>
       <div className="bg-white rounded-xl border p-4">
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-3">
@@ -575,6 +600,13 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
         </div>
       </div>
 
+      </StepSection>
+
+      {/* ═══ 作業分組（作業大綱與手動 WI 分組）═══ */}
+      <StepSection id="outline" scope={activeWs} title={t('cases.section.outline')} hint={t('cases.section.outlineHint')} attention={false} countable={false}>
+      {derivedJobOutline.length === 0 && wiGroups.length === 0 && (
+        <p className="text-sm text-slate-500">{t('cases.section.outlineEmpty')}</p>
+      )}
       {/* ═══ [ADR-035 D10 F7] 作業大綱（由 rows.wiGroup 推導）═══ */}
       {derivedJobOutline.length > 0 && (
         <div className="bg-white rounded-xl border p-4" data-testid="job-outline">
@@ -658,6 +690,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
         </div>
       )}
 
+      </StepSection>
       </>)}
 
 

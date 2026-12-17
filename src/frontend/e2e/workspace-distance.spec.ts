@@ -11,6 +11,7 @@
  * - 第 11 項：admin 看到並發布距離設定
  */
 import { test, expect, type Page, type Route } from '@playwright/test'
+import { openSection } from './sections'
 
 test.setTimeout(60_000)
 
@@ -241,6 +242,8 @@ async function enterWorkspace(page: Page) {
   await page.getByText('距離測試').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.getByTestId('ws-step-4').click()  // ADR-041：工時表與距離在步驟 4
+  await openSection(page, 'distance')
+  await openSection(page, 'table')
   await expect(page.getByTestId('distance-panel')).toBeVisible()
 }
 
@@ -278,6 +281,7 @@ test('調整並擷取設置 → 歸區 → 算距離 → 套用 → 標無距離
   expect(fake.captures).toEqual([{ session_id: 's1' }])
   expect(fake.closed).toEqual(['s1'])
   await page.getByTestId('ws-step-4').click()
+  await openSection(page, 'distance')
   await expect(page.getByTestId('zones-moved')).toBeVisible()
 
   await page.getByTestId('object-zone').selectOption('lv-1-Z-PICK-1')
@@ -388,6 +392,7 @@ test('SKU 出新版：舊工時表不變、可改用新版、可唯讀檢視歷�
   expect(fake.repins).toEqual(['lv-2'])
 
   await page.getByTestId('ws-step-4').click()
+  await openSection(page, 'distance')
   await page.getByTestId('distance-compute').click()
   fake.applyFail = { code: 'DISTANCE_NOT_APPLICABLE', detail: { row_count: 1, rows: [{ wi_row_id: 'r1', reason: 'zone_not_synced' }] } }
   await page.getByTestId('distance-row').nth(0).getByTestId('distance-pick').check()
@@ -438,6 +443,7 @@ test('不需距離檢查的舊工時表：區域與距離預設收起，可展�
   await page.getByText('距離測試').click()
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.getByTestId('ws-step-4').click()
+  await openSection(page, 'distance')
   await expect(page.getByTestId('distance-unmarked')).toHaveText('2 列未標距離狀態')
   await expect(page.getByTestId('distance-row')).toHaveCount(0)
   await page.getByTestId('distance-toggle').click()
