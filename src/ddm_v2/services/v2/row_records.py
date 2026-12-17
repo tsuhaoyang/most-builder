@@ -105,23 +105,31 @@ async def record(
     detail: Mapping[str, Any] | None = None,
     changes: Mapping[str, Any] | None = None,
     at: datetime | None = None,
+    touch_stage: bool = True,
 ) -> None:
+    """記一筆事件，並更新這一列在該階段的現況（`row_stages`）。
+
+    `touch_stage=False`：只追加事件、不動現況。給「不是這個階段本身的工作」的註記用（例：已核對不認得的代碼——
+    人看過了、內容沒改，不該蓋掉上一次真正修改的人與時間，也不該讓這列在步驟列上多一個「人工修改」的點）。
+    呼叫端須自己確認列屬於這份工時表（這條路徑沒有 `row_stages` 的跨工時表防護）。
+    """
     if not actor:
         raise ValueError("row record needs an actor (employee number, or row_records.SYSTEM)")
     when = at or _now()
     det = _bounded(detail or {}, MAX_DETAIL_BYTES) or {}
     values = dict(row_id=row_id, worksheet_id=worksheet_id, stage=stage, outcome=outcome, actor=actor,
                   occurred_at=when, fingerprint=fingerprint, ref_id=ref_id, detail=det, detail_version=1)
-    stmt = pg_insert(RowStage).values(**values)
-    # 只更新同一份工時表的紀錄（不把別張工時表的列搬過來）；worksheet_id 不在更新欄位內
-    stmt = stmt.on_conflict_do_update(
-        index_elements=[RowStage.row_id, RowStage.stage],
-        set_={k: stmt.excluded[k] for k in ("outcome", "actor", "occurred_at", "fingerprint", "ref_id", "detail",
-                                             "detail_version")},
-        where=RowStage.worksheet_id == stmt.excluded.worksheet_id,
-    ).returning(RowStage.row_id)
-    if (await session.execute(stmt)).first() is None:
-        raise RowIdTaken([row_id])
+    if touch_stage:
+        stmt = pg_insert(RowStage).values(**values)
+        # 只更新同一份工時表的紀錄（不把別張工時表的列搬過來）；worksheet_id 不在更新欄位內
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[RowStage.row_id, RowStage.stage],
+            set_={k: stmt.excluded[k] for k in ("outcome", "actor", "occurred_at", "fingerprint", "ref_id", "detail",
+                                                 "detail_version")},
+            where=RowStage.worksheet_id == stmt.excluded.worksheet_id,
+        ).returning(RowStage.row_id)
+        if (await session.execute(stmt)).first() is None:
+            raise RowIdTaken([row_id])
     session.add(RowEvent(row_id=row_id, worksheet_id=worksheet_id, stage=stage, outcome=outcome, actor=actor,
                          occurred_at=when, changes=_bounded(changes, MAX_CHANGES_BYTES) if changes else None,
                          detail=det, detail_version=1))

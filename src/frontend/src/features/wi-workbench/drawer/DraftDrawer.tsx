@@ -9,6 +9,7 @@ import { useActiveRuleSet } from '../../../shared/api/useActiveRuleSet'
 import { useRuleSetOptions, useVocab } from '../api'
 import { buildPayload, defaultCycle, payloadToState, type CycleState } from '../cycle'
 import { usePatchDraft, useDrafts, type WiDraft, type WiDraftContent } from '../drafts/api'
+import { useReviewRow, useWorkRows } from '../drafts/workRowsApi'
 import { contentOf, editorContent, editorWouldSimplify } from '../drafts/logic'
 import { CycleEditor } from '../editor/CycleEditor'
 import { RowDrawer } from './RowDrawer'
@@ -55,6 +56,8 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   const { data: vocab = [] } = useVocab()
   const { data } = useDrafts(worksheetId, editable)
   const patch = usePatchDraft(worksheetId)
+  const review = useReviewRow(worksheetId)
+  const { data: workRows } = useWorkRows(worksheetId, editable)
   const qc = useQueryClient()
   const draft = useMemo(() => (data?.items ?? []).find(d => d.id === draftId) ?? null, [data, draftId])
 
@@ -119,6 +122,20 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
     }
   }
 
+  // 這一列還有「不認得的代碼」要人核對（看過沒問題可以直接按已核對，不必改內容）
+  const needsReview = !!workRows?.items.find(r => r.id === draftId)?.issues.some(i => i.code === 'ai_unknown_code')
+  async function markReviewed() {
+    if (!draft) return
+    setMsg(null)
+    try {
+      await review.mutateAsync(draft.id)
+      setMsgFor(draft.id)
+      setMsg({ text: t('workbench.drawer.reviewed'), kind: 'ok' })
+    } catch (e) {
+      setMsg({ text: resolveErrorMessage(e, i18n), kind: 'err' })
+    }
+  }
+
   const title = t('workbench.drawer.titleDraft', { n: idx >= 0 ? idx + 1 : '?' })
   if (data && !draft) {
     // 抽屜開著時這列被刪掉或已寫入工時表
@@ -139,6 +156,14 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
       </div>
       {editorWouldSimplify(base?.cycle) && (
         <p className="text-xs text-amber-700" data-testid="drawer-simplify">{t('workbench.drafts.editingSimplify')}</p>
+      )}
+      {needsReview && editable && !committed && (
+        <div className="flex flex-wrap items-center gap-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800"
+          data-testid="drawer-unknown-code">
+          <span className="flex-1">{t('workbench.drafts.unknownCode')}</span>
+          <button type="button" className="rounded border border-amber-400 bg-white px-2 py-1 disabled:opacity-40"
+            disabled={review.isPending} onClick={markReviewed} data-testid="drawer-review">{t('workbench.drawer.reviewButton')}</button>
+        </div>
       )}
       <CycleEditor cur={cur} setCur={setCur} opts={opts} vocab={vocab} editable={editable && !committed}
         onTmu={v => setTmu(v)} />

@@ -89,7 +89,7 @@ class FakeDrafts {
   issuesOf(d: Draft): Array<{ code: string; severity: string; field: string | null; detail: Record<string, unknown> }> {
     const out = [...(this.extraIssues[d.id] ?? [])]
     if (d.parse_snapshot?.complete === false) out.unshift({ code: 'parse_incomplete', severity: 'block', field: 'cycle', detail: {} })
-    if (((d.parse_snapshot?.issues as string[] | undefined) ?? []).includes('ai_unknown_code'))
+    if (((d.parse_snapshot?.issues as string[] | undefined) ?? []).includes('ai_unknown_code') && !this.reviewed.has(d.id))
       out.push({ code: 'ai_unknown_code', severity: 'block', field: 'cycle', detail: {} })
     return out
   }
@@ -112,6 +112,8 @@ class FakeDrafts {
         pending: open.filter(d => d.status === 'pending').length, blocked_rows: blocked, by_code: {} } }
   }
 
+  reviewed = new Set<string>()
+  reviewedCalls: string[] = []
   extraIssues: Record<string, Array<{ code: string; severity: string; field: string | null; detail: Record<string, unknown> }>> = {}
   stages: Record<string, Record<string, { outcome: string; actor: string; occurred_at: string }>> = {}
 }
@@ -225,6 +227,14 @@ function install(page: Page, fake: FakeDrafts) {
       ] : [] })
     }
     if (path === '/api/v2/wi-ai/status') return json(route, { enabled: false, available: false })
+    const review = path.match(/^\/api\/v2\/worksheets\/[^/]+\/rows\/([^/]+)\/review$/)
+    if (review && method === 'POST') {
+      const d = fake.drafts.find(x => x.id === review[1])
+      if (!d) return err(route, 404, 'NOT_FOUND')
+      fake.reviewedCalls.push(review[1])
+      fake.reviewed.add(d.id)
+      return json(route, { row_id: d.id, recorded: true })
+    }
     const events = path.match(/^\/api\/v2\/worksheets\/[^/]+\/rows\/([^/]+)\/events$/)
     if (events) return json(route, { row_id: events[1], items: [
       { stage: 'human_edit', outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-15T10:00:00Z', detail: {},
@@ -539,6 +549,30 @@ test('AI 回了不認得的代碼：草稿列顯示要逐格核對的提示', as
   await expect(rows.nth(1).getByTestId('draft-unknown-code')).toHaveCount(0)
   await expect(rows.nth(0).getByTestId('draft-issues')).toHaveText(/ai_candidate_preview/)
   await expect(rows.nth(0).getByTestId('draft-issues')).not.toContainText('ai_unknown_code')
+})
+
+
+test('抽屜的「已核對，沒問題」：不改內容就放行不認得的代碼，確認全部不再被擋', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '按壓卡扣', distance_status: 'not_applicable' }, { source: 'ai_service',
+    parse_snapshot: { complete: true, issues: ['ai_unknown_code'] } } as never)
+  fake.add({ cycle: GM, narrative: '拿起螺絲', distance_status: 'not_applicable' }, { source: 'manual' })
+  await install(page, fake)
+  await enterWorkspace(page)
+  await expect(page.getByTestId('draft-row').nth(0).getByTestId('draft-unknown-code')).toBeVisible()
+  // 沒有這個提示的列，抽屜裡沒有核對區
+  await page.getByTestId('draft-edit').nth(1).click()
+  await expect(page.getByTestId('drawer-unknown-code')).toHaveCount(0)
+  await page.getByTestId('row-drawer-prev').click()
+  const box = page.getByTestId('drawer-unknown-code')
+  await expect(box).toContainText('不認得的代碼')
+  await box.getByTestId('drawer-review').click()
+  await expect(page.getByTestId('drawer-msg')).toContainText('已核對')
+  expect(fake.reviewedCalls).toHaveLength(1)
+  await expect(box).toHaveCount(0)  // 提示消失（重讀 work-rows 後）
+  await expect(page.getByTestId('drawer-apply')).toBeDisabled()  // 內容沒動，不是套用
+  expect(fake.patches).toHaveLength(0)
+  await expect(page.getByTestId('draft-row').nth(0).getByTestId('draft-unknown-code')).toHaveCount(0)
 })
 
 

@@ -6,8 +6,8 @@
 | 代碼 | 嚴重度 | 條件 |
 |---|---|---|
 | `object_not_zoned` | block | 列上的目標物／從哪裡／到哪裡在釘住的設置版本沒有歸區，且距離狀態不是「此動作無距離」 |
-| `parse_incomplete` | block | 草稿解析不完整，且格位沒被人補過（同 DRAFT_INCOMPLETE） |
-| `ai_unknown_code` | block | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有人改過距離狀態以外的內容（nlp-compiler：無人確認的採用要排除這類列） |
+| `parse_incomplete` | block | 草稿解析不完整，且格位沒被人補過（取代 DRAFT_INCOMPLETE 成為使用者看到的擋下） |
+| `ai_unknown_code` | block | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有人處理過：改過距離狀態以外的內容，或按過「已核對」（nlp-compiler：無人確認的採用要排除這類列） |
 | `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」） |
 | `compute_stale` | auto | 待確認草稿有位置但沒算過，或上次計算的輸入指紋 ≠ 現在（確認時系統自動重算） |
 | `ai_inferred` | hint | 位置是 AI 推定（不擋） |
@@ -240,7 +240,8 @@ def draft_view(d: WiDraftRow, stages: dict[str, RowStage] | None = None,
                    human_edited=d.id in (edited or set()))
 
 
-# human_edit 事件改過距離狀態以外的欄位（changes 的鍵）
+# human_edit 事件改過距離狀態以外的欄位（changes 的鍵）。「已核對」（`work_rows_service.REVIEWED_AI_UNKNOWN_CODE`）
+# 也是這種事件：它的鍵不是 distance_status，所以算人處理過；日後若把這裡改成欄位白名單，要把它列進去（有測試擋）
 _SUBSTANTIVE_SQL = text(
     "SELECT DISTINCT e.row_id FROM row_events e WHERE e.worksheet_id = :ws AND e.stage = 'human_edit' "
     "AND e.row_id = ANY(:ids) AND jsonb_typeof(e.changes) = 'object' "

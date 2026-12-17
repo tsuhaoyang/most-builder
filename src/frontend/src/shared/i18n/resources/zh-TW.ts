@@ -244,11 +244,13 @@ const zhTW = {
       historyLoading: '載入處理紀錄…',
       historyEmpty: '這一列還沒有處理紀錄',
       changedFields: '改了：{{fields}}',
+      reviewButton: '已核對，沒問題',
+      reviewed: '已記錄：這一列的不認得代碼已核對。',
       gone: '這一列已經不在編輯區（被刪除或已寫入工時表）',
       field: {
         cycle: '格位', hand: '使用手', frequency: '頻率', wi_group: '作業名稱', narrative: '動作語句',
         object_vocab_id: '目標物', from_vocab_id: '從哪裡', to_vocab_id: '到哪裡', tool_vocab_id: '工具',
-        component_vocab_id: '元件', distance_status: '距離狀態', sub_activity: '子動作', other: '其他欄位',
+        component_vocab_id: '元件', distance_status: '距離狀態', reviewed_ai_unknown_code: '已核對代碼', sub_activity: '子動作', other: '其他欄位',
       },
       stage: {
         input: '輸入', parse: '解析', link: '連詞彙', compute: '計算', human_edit: '人工修改', confirm: '確認',

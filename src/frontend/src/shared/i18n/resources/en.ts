@@ -276,11 +276,14 @@ const en: Widen<typeof zhTW> = {
       historyLoading: 'Loading history…',
       historyEmpty: 'No history for this row yet',
       changedFields: 'Changed: {{fields}}',
+      reviewButton: 'Checked, all good',
+      reviewed: 'Recorded: the unknown codes on this row were checked.',
       gone: 'This row is no longer in the editing area (deleted or written to the worksheet)',
       field: {
         cycle: 'Slots', hand: 'Hand', frequency: 'Frequency', wi_group: 'Task name', narrative: 'Action sentence',
         object_vocab_id: 'Object', from_vocab_id: 'From', to_vocab_id: 'To', tool_vocab_id: 'Tool',
-        component_vocab_id: 'Component', distance_status: 'Distance status', sub_activity: 'Sub-activity', other: 'Other field',
+        component_vocab_id: 'Component', distance_status: 'Distance status',
+        reviewed_ai_unknown_code: 'Codes checked', sub_activity: 'Sub-activity', other: 'Other field',
       },
       stage: {
         input: 'Input', parse: 'Parse', link: 'Link vocabulary', compute: 'Compute', human_edit: 'Edited by a person',

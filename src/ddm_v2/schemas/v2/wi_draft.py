@@ -339,6 +339,13 @@ class RowEventOut(BaseModel):
     changes: dict[str, Any] | None = None
 
 
+class RowReviewOut(BaseModel):
+    """「已核對」的結果。`recorded=False`＝這一列早已核對或被人改過，這次沒有新增紀錄。"""
+
+    row_id: uuid.UUID
+    recorded: bool
+
+
 class RowEventsOut(BaseModel):
     row_id: uuid.UUID
     items: list[RowEventOut]
