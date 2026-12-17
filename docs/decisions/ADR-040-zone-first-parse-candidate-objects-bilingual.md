@@ -302,6 +302,7 @@ ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例
 - 格位內容仍由既有格位視窗編輯，保留 DSX A3 建議。
 - **已知缺口**：「元件」與 CM 的「哪裡」只進 MI 預覽語句，不存進草稿或工時表（資料只有 object／from／to／tool 四個詞彙欄）。畫面已標「（僅預覽）」。
 - 後續（V2 已處理，見上方「V2 完成狀態」）：V2 以加法演進補 `component`（對應 ai_service 新 bundle 的 component 欄，ADR-011）；CM 的「哪裡」另存或併入 `to`，在 V2 決定。
+- 2026-12-17 追記（詞彙欄改搜尋視窗，依審查建議，Howard 授權）：句型列的詞彙欄（從哪裡、目標物、元件、到哪裡）不再用小型下拉，改為點擊開啟搜尋視窗（`shared/ui/PickerDialog.tsx`，`editor/FlowRow.tsx` 使用），因為詞彙量會變大。視窗可用中英文搜尋、最近使用的排前面、支援鍵盤；Esc 只關視窗、不關外層；可就地建立新候選與清除。元件為純呈現，詞彙資料與建立候選仍走原有 API；原 `shared/ui/ComboBox.tsx` 已刪除。
 
 ## 5. Howard 確認（2026-12-10，全部同意）
 
