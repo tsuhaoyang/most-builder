@@ -6,7 +6,7 @@
 - `POST   /api/v1/sessions`                 開 session（`base` 是 original 或 MOST 存的 scene；mode=view 時唯讀）
 - `GET    /api/v1/sessions/{id}/layout`     回目前的區域、作業員、scene
 - `DELETE /api/v1/sessions/{id}`            關閉（冪等）
-- `GET    /embed/{id}`                      嵌入頁（MOST 的 iframe 載入它；只有 allow-scripts，所以用 fetch 不用 form）
+- `GET    /embed/{id}`                      嵌入頁（MOST 的 iframe 載入它，sandbox="allow-scripts allow-same-origin"；這頁只用 fetch、不用 form）
 
 座標是公分，原點＝作業員站位。座標是虛構的，結果只能驗證流程，不能當工時依據；只准綁 127.0.0.1 或 172.17.0.1。
 scene 在這裡就是 `{"dummy_scene": 1, "zones": [...], "operator": {...}}`（MOST 原樣保存、原樣送回，所以還原得回來）。
@@ -48,7 +48,8 @@ ORIGINAL_OPERATOR = {"code": "OP-1", "body_center_cm": {"x": 0, "y": 0, "z": 95}
 ZONE_TYPES = ("pick", "assembly", "tool", "trash", "fixture")
 MAX_BODY = 2 * 1024 * 1024
 MAX_SESSIONS = 100
-SID_RE = re.compile(r"^[0-9a-f-]{36}$")
+# 契約的 session_id 規則（§3.1）；不存在的 id 也要照契約回應（GET 404、DELETE 冪等成功）
+SID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,199}")
 
 
 def original_scene() -> dict:
@@ -116,7 +117,7 @@ def make_handler(not_ready: bool = False) -> type[BaseHTTPRequestHandler]:
 
         def _sid(self, path: str, pattern: str) -> str | None:
             m = re.fullmatch(pattern, path)
-            return m.group(1) if m and SID_RE.match(m.group(1)) else None
+            return m.group(1) if m and SID_RE.fullmatch(m.group(1)) else None
 
         # ── 端點 ──
         def do_POST(self) -> None:  # noqa: N802

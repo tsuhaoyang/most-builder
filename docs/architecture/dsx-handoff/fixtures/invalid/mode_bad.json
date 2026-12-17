@@ -1,0 +1,87 @@
+{
+  "mode": "preview",
+  "ready": true,
+  "operator": {
+    "code": "OP-1",
+    "body_center_cm": {
+      "x": 0,
+      "y": 0,
+      "z": 95
+    }
+  },
+  "zones": [
+    {
+      "code": "PICK-01",
+      "name": "左側拿料區",
+      "type": "pick",
+      "center_cm": {
+        "x": -45.5,
+        "y": 30,
+        "z": 80
+      },
+      "objects": [
+        {
+          "code": "SCREW-M3",
+          "label_zh": "M3 螺絲"
+        }
+      ]
+    },
+    {
+      "code": "ASM-01",
+      "name": "組裝區",
+      "type": "assembly",
+      "center_cm": {
+        "x": 0,
+        "y": 40,
+        "z": 85
+      }
+    },
+    {
+      "code": "TOOL-01",
+      "type": "tool",
+      "center_cm": {
+        "x": 30,
+        "y": 20,
+        "z": 90
+      },
+      "objects": [
+        {
+          "code": "DRIVER-1"
+        }
+      ]
+    },
+    {
+      "code": "TRASH-01",
+      "name": "垃圾桶",
+      "type": "trash",
+      "center_cm": {
+        "x": 50,
+        "y": 10,
+        "z": 20
+      }
+    },
+    {
+      "code": "FIX-01",
+      "name": "治具區",
+      "type": "fixture",
+      "center_cm": {
+        "x": 0,
+        "y": 45,
+        "z": 95
+      }
+    }
+  ],
+  "scene": {
+    "revision": 7,
+    "nodes": [
+      {
+        "id": "n1",
+        "t": [
+          0,
+          0,
+          0
+        ]
+      }
+    ]
+  }
+}
