@@ -72,6 +72,7 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
   - > **2026-11-23，W1，Howard 核可**：`rule_based` 草稿寫入後，`wi_rows.provenance` 為 `manual`（與人工列同等看待）；出處以 `wi_draft_rows.source` 為準。`ai_service` 寫入後標 `ai_external`，`imported` 標 `imported`。
 - **審核單位是 motion**（工時表的一列），畫面上依 WI 語句分組（沿用 `wi_rows.wi_group`），並提供「整組確認」（Howard 2026-11-23 同意）。
   > **追記（2026-12-16，F4b，依審查建議，Howard 授權）**：現行畫面不再有逐列確認、整組確認與「寫入工時表」按鈕；步驟 4 的統一表以「確認全部未確認的列」一次確認並寫入（`work-rows/confirm`，ADR-041 F4b 完成狀態）。本條原文保留作歷史。
+  > **追記（2026-12-17，依審查建議，Howard 授權）**：整組確認（`group_key`）與部分確認的後端端點 `drafts/confirm` 也已移除；`group_key` 只剩畫面分組顯示。見 D3〈2026-12-17 追記〉。
   一句 WI 通常拆成多個 motion，所以 Excel 的一列進到工時表會變成好幾列。
 - 情境 2 就是只有一組的情境 3：**單句與整份走同一套審核畫面**（ADR-037 D4「單一管線」）。
 - 手動建的列也進同一個編輯區（來源 `manual`），不需要另外的審核步驟，但一樣經「寫入工時表」才落盤。
@@ -81,6 +82,7 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
 ### D3 確認是標記；「寫入工時表」才一次落盤
 
 - 「確認」只改編輯區的狀態，不寫工時表。最後按「寫入工時表」，把已確認的列一次寫入，走**既有儲存路徑**並套用 revision CAS（ADR-037 D5、ADR-027 §2）。
+  > **被取代（2026-12-17，依審查建議，Howard 授權）**：確認與寫入合為同一個交易，唯一入口 `POST /worksheets/{id}/work-rows/confirm`（ADR-041 §1）；不再有只確認不寫入的狀態，「編輯區保存已確認標記」一條也隨之不適用（待確認的草稿仍保存）。見 D3〈2026-12-17 追記〉。
 - 編輯區要能保存（中途關掉頁面，已確認的標記與修改不遺失）。
 - 「刪除」只刪編輯區的草稿列，不影響工時表。
 - > **2026-11-23，W1，Howard 核可（W1 追記）**：
@@ -90,8 +92,8 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
   > - **刪除稽核**：刪除尚未寫入的草稿不寫稽核表，只留伺服器 log（誰刪了誰建的哪一列）；寫入工時表經 worksheet revision 留 actor。
   > - **共用編輯區**：任一 analyst 可改、刪、確認、寫入別人建的草稿；`created_by`／`updated_by`／`confirmed_by`／`committed_by` 各自記錄。不做 ownership 與站點限制（BL-ENG-19）。
 - > **2026-11-24，W3，依審查建議，Howard 授權（W3 追記）**：W3（單句與整份上傳寫進編輯區，migration `v2_0053`）實作結果。以下修訂 W1 追記中「stale 條件」「provenance」與 ADR-037 D3／D5 的 W1 追記；原文保留。
-  > - **可接受的 motion（ADR-037 D3 在工作區的落實）**：依本節「使用者確認時，畫面上的值才成為該列的決定值」，在工作區按「確認」就是 ADR-037 D3 要求的「人工採用」，取代「人寫入 `chosen`」的機制。`ai_parse_runs`／`ai_candidates` 內的 `chosen` 仍為 null，只供畫面顯示哪些格是 AI 填的。寫入時 `compute_rows_for_save` 以工時表的規則版本重算 cycle，等價 engine_gate（engine_gate 唯一的拒絕條件是 `compute_cycle` 丟 `SequenceError`），算不過整筆失敗。`parse_snapshot.complete` 只是「要不要人先補」的提示：解析不完整、而且 cycle 到現在沒被人改過（`cycle_hash` 與建立時相同）→ 確認與寫入都回 409 `DRAFT_INCOMPLETE`；它不是可接受的依據。同一規則也套用在 `rule_based` 草稿。W1 的「外部 AI 草稿寫入時 Fail-Fast」已移除，由本條取代。
-  > - **stale**：寫入時，已確認的草稿若 `source_rule_set_id` ≠ 工時表的 `default_rule_set_id`（`rule_set_changed`），或來源 Excel 列的 `input_hash` 與建立時不同、或該列已被刪（`import_row_changed`）→ 409 `DRAFT_STALE`。這次寫入整筆作廢（含 revision 遞增）；另開交易把這些草稿退回 `pending`、記 `stale_reason`。重新確認時以現在的規則版本與 Excel 列為新基準並清除 `stale_reason`。套用於所有草稿。ADR-037 D5 的「引用列被改動」不適用，因為草稿一律追加到表尾、不引用既有列；一般存檔（revision 遞增）不算過期。這關閉 W1 追記「其餘 stale 條件在 W3」。
+  > - **可接受的 motion（ADR-037 D3 在工作區的落實）**：依本節「使用者確認時，畫面上的值才成為該列的決定值」，在工作區按「確認」就是 ADR-037 D3 要求的「人工採用」，取代「人寫入 `chosen`」的機制。`ai_parse_runs`／`ai_candidates` 內的 `chosen` 仍為 null，只供畫面顯示哪些格是 AI 填的。寫入時 `compute_rows_for_save` 以工時表的規則版本重算 cycle，等價 engine_gate（engine_gate 唯一的拒絕條件是 `compute_cycle` 丟 `SequenceError`），算不過整筆失敗。`parse_snapshot.complete` 只是「要不要人先補」的提示：解析不完整、而且 cycle 到現在沒被人改過（`cycle_hash` 與建立時相同）→ 確認與寫入都回 409 `DRAFT_INCOMPLETE`（~~確認與寫入都回~~ 2026-12-17 起使用者看到的是 `work-rows/confirm` 的 409 `ROWS_BLOCKED` 帶 `parse_incomplete`，`DRAFT_INCOMPLETE` 只在寫入當下作第二道防線）；它不是可接受的依據。同一規則也套用在 `rule_based` 草稿。W1 的「外部 AI 草稿寫入時 Fail-Fast」已移除，由本條取代。
+  > - **stale**：寫入時，已確認的草稿（2026-12-17 起只剩舊流程留下的 `confirmed` 列，見 D3〈2026-12-17 追記〉）若 `source_rule_set_id` ≠ 工時表的 `default_rule_set_id`（`rule_set_changed`），或來源 Excel 列的 `input_hash` 與建立時不同、或該列已被刪（`import_row_changed`）→ 409 `DRAFT_STALE`。這次寫入整筆作廢（含 revision 遞增）；另開交易把這些草稿退回 `pending`、記 `stale_reason`。重新確認時以現在的規則版本與 Excel 列為新基準並清除 `stale_reason`。套用於所有草稿。ADR-037 D5 的「引用列被改動」不適用，因為草稿一律追加到表尾、不引用既有列；一般存檔（revision 遞增）不算過期。這關閉 W1 追記「其餘 stale 條件在 W3」。
   > - **provenance（修訂 W1 追記）**：`ai_service` → `ai_external`；來自 Excel 列的草稿（`rule_based`、帶 `import_row_id`）→ `imported`，並帶 `source_import_id`；其餘照 W1（`rule_based`、手動 → `manual`）。
   > - **單句端點** `POST /api/v2/worksheets/{id}/drafts/from-sentence`（analyst+）：body 為 `text`（≤2000 字）、`hand`、`wi_group`（≤200 字）。規則版本取工時表的。先確認工時表可編輯、編輯區還有空位，才呼叫 AI（不白花額度）。外部 AI 分流與 `nl-draft` 同一套（`wi_ai_service.external_for`）；AI 降級或失敗時照樣進編輯區、來源標 `rule_based`。一句一組（共用 `group_key`），`wi_group` 預設為原句截 200 字（截斷記在 `parse_snapshot.wi_group_truncated`）；解析不出 motion 時仍放一列佔位草稿。既有 `nl-draft` 保留。
   > - **整份上傳**：匯入綁了 `worksheet_id` 時，parse job 每列解析後寫進該工時表的編輯區（包在 savepoint 內）；手別與作業名稱（`wi_group`）取 Excel 欄。job 的規則版本與工時表不同、工時表不可寫、編輯區滿 → 該列不寫草稿，原因記在 `item.last_error.drafts`，job 照跑。重新解析同一列：取代沒人動過的 `pending` 草稿；已有人確認、寫入或改過（`updated_by` 有值）的不動，也不追加新的。既有的 submit 保留。
@@ -99,12 +101,12 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
   > - **錯誤碼**：`DRAFT_INCOMPLETE`（detail：`incomplete_count`、`draft_ids` ≤200）、`DRAFT_STALE`（detail：`stale_count`、`drafts[{draft_id, reason}]` ≤200）。
   > - **延後與已知限制**：批次的外部 AI（batch lane）與 ADR-037 D6 的 Excel 數量權威移到 W3b；超長與解析失敗的 Excel 列不產生草稿，畫面處理在 W5。見 [交付計畫](../roadmap/adr-038-delivery-plan.md)。
 - > **2026-11-24，W4，依審查建議，Howard 授權（W4 追記）**：W4（工作區畫面，純前端，無 migration）實作結果。原文與前面各次追記保留。
-  > - **畫面**：工時表編輯器（`features/wi-workbench/WiWorkbench.tsx`）改為工作區。上方「輸入方式」切換手動／單句／整份上傳；編輯器的加入按鈕改為「加入編輯區」；編輯區列表（`drafts/DraftArea.tsx`）依 `group_key` 分組，顯示來源、狀態、過期、不完整、截斷與解析備註，支援單列與整組確認、編輯、刪除、「寫入工時表」。單句輸入（`drafts/SentenceInput.tsx`）呼叫 `from-sentence`，顯示 `GET /wi-ai/status` 的 AI 狀態與降級文案。
+  > - **畫面**：工時表編輯器（`features/wi-workbench/WiWorkbench.tsx`）改為工作區。上方「輸入方式」切換手動／單句／整份上傳；編輯器的加入按鈕改為「加入編輯區」；編輯區列表（`drafts/DraftArea.tsx`）依 `group_key` 分組，顯示來源、狀態、過期、不完整、截斷與解析備註，支援單列與整組確認、編輯、刪除、「寫入工時表」（~~單列與整組確認、「寫入工時表」~~ 已由 `work-rows/confirm` 取代，見 D3〈2026-12-17 追記〉）。單句輸入（`drafts/SentenceInput.tsx`）呼叫 `from-sentence`，顯示 `GET /wi-ai/status` 的 AI 狀態與降級文案。
   > - **移除「採用到編輯器」捷徑**：`AiDraftPanel`、`aiDraft.store`、`detectLanguage` 與 `workbench.aiDraft.*` 文案已刪除，滿足本節「不再提供『採用到編輯器』直接載入 cycle 的捷徑」。`workbench-v3` 的 `ActionModuleWorkspace` 還有同類 adopt 路徑，隨 W6 移除（W6 已完成，2026-11-24）。
   > - **編輯草稿**：把草稿載入編輯器，按「更新草稿」送 `PATCH`。**沒改格位就原封保留草稿的 cycle**，避免「打開再存」把 AI 內容改形狀，也避免繞過後端「cycle 沒被人改過」（`cycle_hash`）的 `DRAFT_INCOMPLETE` 判斷。改了任何格位，整個 cycle 換成編輯器的產出，敘述（narrative）清空。草稿含編輯器放不下的內容（多個 M 分量、超過兩個 P 附加）時顯示提示。換工時表時放棄正在進行的編輯。
   >
   > - **2026-12-15，ADR-041 F3，依審查建議，Howard 授權（追記）**：編輯草稿改在右側抽屜（`DraftDrawer`）進行，「載入上方編輯器」路徑已移除，上方編輯器只用來新增。「沒改格位就原封保留 cycle」的規則不變，由抽屜的「套用」沿用。見 ADR-041〈F3 完成狀態〉。
-  > - **寫入工時表**：帶 `base_revision`。表上（含 level、LB 標記）有未存檔修改時前端擋下，要先存檔。409 版本衝突：提示、重新載入，草稿維持 `confirmed`。409 `DRAFT_INCOMPLETE`／`DRAFT_STALE`：在列表上標出是哪幾列。
+  > - **寫入工時表**：帶 `base_revision`。表上（含 level、LB 標記）有未存檔修改時前端擋下，要先存檔。409 版本衝突：提示、重新載入，~~草稿維持 `confirmed`~~（2026-12-17 起整筆回滾、草稿維持 `pending`）。409 `DRAFT_INCOMPLETE`／`DRAFT_STALE`：在列表上標出是哪幾列。
   > - **整份存檔不帶 `distance_status`**（沿用 W2：未帶＝保留既有值）；存檔後若有 `confirmed` 因 W7b 退回規則變空，畫面提示。
   > - **整份上傳入口**：開既有匯入精靈（與標頭按鈕同權限門檻），文案明講「目前直接寫進工時表、不經編輯區」並先確認。W5 改成進編輯區。**W4～W5 之間**整份上傳不經編輯區，也不開啟距離檢查開關（D6），這是已知且已向使用者說明的過渡狀態。
   > - **既有列仍可直接改**：工時表上既有的列仍可在表上修改、排序、刪除後整份存檔。本節的範圍是「新產生的內容」，不是既有列的編輯方式。
@@ -115,10 +117,18 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
   > - **工作區上傳流程**：上傳時綁工時表（`upload?worksheet_id`）→ 欄位對應 → 建 parse job（規則版本取工時表的，`idempotency_key=workspace:<import_id>`，同一次上傳只建一個）→ 每 3 秒輪詢進度（解析由後端 worker 推進）、每處理一列重讀編輯區 → 結束後列出「沒產生草稿」的列，可建空白草稿。進行中的 job 只把 id 記在 `sessionStorage`，job 不存在（404）時自動清除。工作區上傳**沒有** ADR-025 的範本採用面板（解析器本身仍會參考範本）。
   > - **建 job 先驗目標工時表**：匯入綁了工時表時，`POST /imports/{id}/parse-jobs` 先驗：工時表不存在 404、不可編輯 409、編輯區滿 422、job 規則版本與工時表不同 409（`field=rule_set_code`，`detail.expected` 給工時表的版本）。建立之後狀態才變的，仍走 `item.last_error.drafts`（W3 追記）。
   > - **新端點 `GET /api/v2/imports/{id}/parse-jobs/{job_id}/items`**（analyst）：逐列回 `source_row_no`、描述前 200 字、`status`、`has_drafts`、`reason`（`text_too_long`｜`parse_failed`｜`last_error.drafts` 的原因）、`ai_error_kind`。成功 item 帶 `last_error.drafts` 不當失敗顯示（W3 追記）。
-  > - **新端點 `POST /api/v2/worksheets/{id}/drafts/blank-from-import`**（analyst）：只接受綁這份工時表的匯入列（否則 404）；已有草稿的列跳過（重按不重複建）。草稿 `source=imported`、帶 `import_row_id`；`parse_snapshot.complete=false`，所以補齊格位前確認與寫入都回 409 `DRAFT_INCOMPLETE`；帶 `import_input_hash`，納入過期判斷（`import_row_changed`）。
+  > - **新端點 `POST /api/v2/worksheets/{id}/drafts/blank-from-import`**（analyst）：只接受綁這份工時表的匯入列（否則 404）；已有草稿的列跳過（重按不重複建）。草稿 `source=imported`、帶 `import_row_id`；`parse_snapshot.complete=false`，所以補齊格位前確認與寫入都回 409 `DRAFT_INCOMPLETE`（2026-12-17 起前端看到 `work-rows/confirm` 的 409 `ROWS_BLOCKED`／`parse_incomplete`）；帶 `import_input_hash`，納入過期判斷（`import_row_changed`）。
   > - **待 Howard 裁決：標頭的「匯入 Excel」按鈕**。W5 沒有動它，仍是舊流程（ADR-025 範本採用＋直接寫工時表），**這條路仍繞過編輯區與距離檢查開關（D6）**。選項：**A** 標頭按鈕改導到工作區上傳、舊流程從畫面移除，範本採用搬進工作區另開票（審查建議）；**B** 先把範本採用搬進工作區；**C** 維持到 W6。裁決前不得把本 ADR「整份上傳進編輯區」視為涵蓋所有匯入入口。
   > - **2026-11-24，Howard 裁決 A**：標頭「匯入 Excel」改為打開工作區的整份上傳（沒有開啟中的工時表時先提示）；舊的「範本採用＋直接寫工時表」流程從畫面移除（`ImportModal` 的 `submit` 模式、`MatchPanel`、`POST /imports/{id}/submit` 保留程式與端點），D10 的 e2e 一併移除。範本採用搬進工作區排入 [BL-ENG-21](../BACKLOG.md)。自此所有**匯入**入口都經編輯區（非匯入的直接寫入路徑——工時表編輯器的「從 WI 庫插入」、workbench-v3 的實體化——由 W6 移除畫面，D4；W6 已完成）。
   > - **已知限制**：(1) `has_drafts` 是「現在還有草稿」，使用者刪掉某列草稿後該列會再被列出（可再建空白草稿）；(2) items 端點沒有分頁，筆數受匯入列數上限約束；(3) `drafts` 模式的 `/map` 仍計算範本比對但不顯示。
+- > **2026-12-17，移除舊端點，依審查建議，Howard 授權（D3 追記）**：Howard：「legacy 務必清乾淨，不要留著造成誤會」。`POST /worksheets/{id}/drafts/confirm` 與 `drafts/commit` 已移除；確認並寫入的唯一入口是 `POST /worksheets/{id}/work-rows/confirm`（ADR-041 §1、〈F5 追記：移除舊端點〉）。本追記取代上列各處對這兩個端點、整組確認、「確認是標記」的敘述，原文保留。
+  > - **單一交易**：確認與寫入同一個交易；409 `REVISION_CONFLICT` 或任何失敗都整筆回滾，草稿維持 `pending`（取代 W4 追記的「草稿維持 `confirmed`」）。
+  > - **沒有的功能**：部分確認、整組確認（`group_key`）、「只寫入已確認的列」、「先留著晚點再寫」。一列草稿只會是被擋下、被刪除或被寫入；`group_key` 只剩畫面分組顯示。
+  > - **`confirmed` 狀態**：只在 `confirm_all` 內短暫出現，加上舊流程留下的列；這些列照樣容忍，由下一次「確認全部」一起寫入，不做資料遷移。
+  > - **錯誤碼**：解析不完整的使用者可見錯誤是 409 `ROWS_BLOCKED`（`parse_incomplete`）；`DRAFT_INCOMPLETE` 只剩 `commit_drafts` 的第二道防線。`DRAFT_STALE` 只會出現在舊的 `confirmed` 列，因為確認時會在同一個交易內重設 `pending` 草稿的比對基準。
+  > - **距離開關**：`distance_check_required` 仍在 `commit_drafts` 內打開，現只經 `work-rows/confirm`。
+  > - **後續（已記錄，尚未做）**：確認前對 `pending` 草稿加「來源已變」提示檢查（`row_checks`），另開 PR。
+  > - **例外於 ADR-011**：兩端點自 ADR-041 F4b 起已標廢止，唯一消費者前端的 hook 已在 F5 移除，故不再經一個版本直接移除。
 - **本 ADR 定義 ADR-037 D4 審核的落點**：ADR-037 規劃的「審核佇列」就是工作區的編輯區，不另做獨立頁面。
 - AI 草稿的處理（滿足 ADR-037 D3 澄清「預覽不是可接受依據」）：
   - AI 的格位代碼在編輯區是**候選**（`chosen` 為空），畫面上可直接看到預填的值，但列狀態為 `pending`。
@@ -270,7 +280,7 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
 > **2026-11-23，W2 實作狀態（Howard 授權：有建議就照建議做）**：D6 的後端已在 W2 實作（migration `v2_0052`）。
 >
 > - **欄位**：`wi_rows.distance_status`（可空；`confirmed`｜`manual`｜`not_applicable`；CHECK `ck_wi_rows_distance_status`）、`most_worksheets.distance_check_required`（boolean，預設 false）。既有列與既有工時表維持空與 false，不受檢查。downgrade 在有任何列狀態或任何工時表已開啟檢查時拒絕。
-> - **開關**：只在 `POST /worksheets/{id}/drafts/commit` 打開，之後不關。clone 複製開關與每列狀態。
+> - **開關**：只在 `POST /worksheets/{id}/drafts/commit` 打開，之後不關。（2026-12-17：該端點已移除，開關仍在 `commit_drafts` 內打開，現只經 `POST /worksheets/{id}/work-rows/confirm` 到達。）clone 複製開關與每列狀態。
 > - **整份存檔（PUT）**：列沒帶 `distance_status` 時保留同 id 既有值；帶 `null` 才清除。編輯區草稿 content 可帶 `distance_status`，寫入工時表時一併帶入。
 > - **核准（`POST /worksheets/{id}/publish`）**：先鎖工時表列（`FOR UPDATE`），再做 level gate，再做距離檢查。開關為 true 且有列的狀態為空時回 `409 DISTANCE_STATUS_MISSING`，detail 含 `missing_count` 與 `rows[{wi_row_id, seq_no}]`（依 `seq_no`，最多 200 列）。存檔與編輯區寫入在拿到列鎖後再確認版本仍是 draft，修掉並行核准時寫進已核准版本的競態。
 > - **範圍**：已開啟檢查的工時表，經其他路徑（匯入 submit、模組實體化）建立的列沒有狀態，一樣擋核准。檢查只驗證「有沒有標示」，不驗證標示是否正確，核准者仍需判斷。
@@ -278,7 +288,7 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
 >
 > **W2 審查後的決定（2026-11-23，依審查建議，Howard 授權）**：
 >
-> - **A 開關何時打開**：目前由 `drafts/commit` 打開。W4 工作區前端上線時，在工作區建立的新工時表一開始就設 true。匯入與模組實體化不打開；匯入改走編輯區後自然涵蓋。
+> - **A 開關何時打開**：目前由 `drafts/commit` 打開（2026-12-17 起經 `work-rows/confirm`）。W4 工作區前端上線時，在工作區建立的新工時表一開始就設 true。匯入與模組實體化不打開；匯入改走編輯區後自然涵蓋。
 > - **B 改動作內容是否退回已確認狀態**：暫不退回。留待 W7（自動算距離）一併決定。
 > - **C 核准檢查順序**：先 level 再距離，維持。
 
@@ -401,7 +411,7 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
 ## 8. 風險
 
 - **R1 範圍**：工作區重做、三種輸入、距離狀態與完成檢查都在 12 月，時程緊。緩解：D7 把區域、同步、歸區與自動算距離移到 12 月之後。**（2026-11-23 修訂，Howard 裁決：上述緩解撤回。範圍為 12 月底，自動算距離已在範圍內，時程風險更高；緩解改為 PR 順序讓區域與距離後端（W7）和工作區畫面（W4）平行，見實作計畫。）**
-- **R2 完成檢查讓使用者無法發布**：12 月距離多為人工填，每列都要給狀態才能核准。緩解：整組確認、「此動作無距離」一鍵標示；只套用新工作區（D6）。
+- **R2 完成檢查讓使用者無法發布**：12 月距離多為人工填，每列都要給狀態才能核准。緩解：整組確認（2026-12-17 起改為「確認全部」，見 D3〈2026-12-17 追記〉）、「此動作無距離」一鍵標示；只套用新工作區（D6）。
 - **R5 在 DSX 調錯 SKU**：DSX 共用一個場景，同步進錯的 SKU 會讓距離錯。緩解：同步畫面明確顯示目標 SKU 與 DSX 的 `placement_revision`；快照可回看。
 - **R3 移除畫面後使用者找不到舊資料**：現有動作模組與 WI 範本沒有入口。緩解：移除前確認正式環境資料量，必要時提供唯讀匯出。
 - **R4 DSX 協調**：契約反轉需要 DSX 方配合，可能延後距離自動化。12 月不依賴它（D7）。**（2026-11-23 修訂：距離自動化已在 12 月底範圍內，v1 仍只用 DSX 既有 API、DSX 不需改程式；DSX 待確認事項見 D5.4 追記的獨立文件。）**

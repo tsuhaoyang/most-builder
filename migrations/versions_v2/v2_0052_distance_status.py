@@ -3,7 +3,7 @@
 1. `wi_rows.distance_status`（可空）：`confirmed`（系統算出或 DSX 查到、經人確認）｜`manual`（人工填）｜
    `not_applicable`（此動作無距離）。空值＝沒標示；既有列全部為空。
    以明確狀態判斷，不以數值判斷：A0（≤2.5 cm）是合法值，距離 0 可能是真的、也可能是沒填。
-2. `most_worksheets.distance_check_required`（預設 false）：經新工作區寫入（`drafts/commit`）後設為 true，
+2. `most_worksheets.distance_check_required`（預設 false）：經新工作區寫入（`work-rows/confirm`）後設為 true，
    之後不自動關閉。為 true 時核准需要每一列都有距離狀態；既有工時表維持 false、不受影響。
 
 downgrade：有任何列有距離狀態、或有任何工時表已開啟檢查，就拒絕（不靜默丟掉人工標示）。
