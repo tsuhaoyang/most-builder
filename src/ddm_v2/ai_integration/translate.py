@@ -22,7 +22,6 @@ MOST 的權威語言是 zh-TW。回報欄位是空的不代表譯文正確。小
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import math
 import re
@@ -349,23 +348,19 @@ def translate_config(cfg: AiServiceConfig, bundle_code: str = DEFAULT_TRANSLATE_
     return replace(cfg, bundle_code=bundle_code)
 
 
-def batch_idempotency_key(namespace: str, bundle_code: str, items: list[dict[str, Any]],
-                          glossary: list[dict[str, Any]], *, day: str | None = None) -> str:
-    """批次的 idempotency_key ＝ 命名空間 ＋ 內容雜湊。
+def batch_idempotency_key(namespace: str, *, day: str | None = None) -> str:
+    """批次的 idempotency_key ＝ 命名空間 ＋ UTC 日期 ＋ 隨機值；**不由內容衍生**。
 
-    key 綁住內容（bundle、逐筆原文與方向、術語表）：同一份內容重送會命中同一個 job（不重複執行、不重複計費），
-    內容不同一定是不同 key。不能讓呼叫端自選 key：同 key 命中既有 run 時，輸出只對得上 `item_id`，對不上原文，
-    舊 run 的譯文可能被配到新原文。同內容在 24 小時窗口內再送會拿到同一個 run（要重新翻譯就改命名空間）。"""
+    ai_service 2026-12-17 的保留期約束：key 不得含內容、不可由內容衍生（清除 90 天前的內容後 key 仍留著，
+    由內容算出的雜湊可以被拿來比對猜出短字串，例如詞彙名稱）。同一批次重送（`_call` 的 5xx 重試）必須用同一個 key：
+    呼叫端每批算一次、整批重試都帶它。不同批次一定是不同 key，所以舊 run 的譯文不會配到新原文。
+    代價：同一份內容換一次請求就是新 job（以前同一天會命中同一個 run）；MOST 只送還沒翻的列、且有鎖，重複很少。"""
     if not _KEY_PREFIX_RE.fullmatch(namespace):
         raise TranslateInputError("bad idempotency namespace")
-    # key 帶 UTC 日期：ai_service 2026-12-14 曾對超過 24 小時窗口的同 key 回 500，當天已修正（窗口外回 202 新 job，
-    # MOST 2026-12-15 以 12-12 用過的舊 key 實測確認）。日期保留：隔天一定是新 key、不依賴對方窗口行為；
-    # 同一天內重送仍命中同一個 run，跨午夜的重送會多跑一次。
     d = day or time.strftime("%Y%m%d", time.gmtime())
     if not re.fullmatch(r"\d{8}", d):
         raise TranslateInputError("bad day")
-    canon = json.dumps([bundle_code, items, glossary], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return f"{namespace}-{d}-{hashlib.sha256(canon.encode('utf-8')).hexdigest()[:48]}"
+    return f"{namespace}-{d}-{uuid.uuid4().hex}"
 
 
 def _request_id(v: str | None) -> str:
@@ -435,7 +430,7 @@ class TranslateClient(AiServiceClient):
     ) -> BatchResult:
         """批次翻譯：送出、輪詢、讀結果。同一個 client 同時只跑一個批次（其餘排隊，最多等 `lock_wait_s`）。
 
-        idempotency_key 由內容決定（`batch_idempotency_key`）。等太久（`max_wait_s`，輪詢之間檢查，實際最長約再加
+        idempotency_key 每批隨機產生、不由內容衍生（`batch_idempotency_key`），這一批的重送都用同一個。等太久（`max_wait_s`，輪詢之間檢查，實際最長約再加
         一次呼叫的時限）會嘗試取消 job 並丟 `TIMEOUT`；呼叫端被取消時也會盡力取消 job。job 失敗（沒有原因欄位，
         原因只在 ai_service 的 log）丟 `UPSTREAM`。"""
         sent = validate_items(items)
@@ -444,7 +439,7 @@ class TranslateClient(AiServiceClient):
             raise TranslateInputError("poll_interval_s out of range")
         if not (math.isfinite(max_wait_s) and 0 < max_wait_s <= MAX_WAIT_CEILING_S):
             raise TranslateInputError("max_wait_s out of range")
-        key = batch_idempotency_key(key_namespace, self.bundle_code, sent, gl)
+        key = batch_idempotency_key(key_namespace)  # 每批一次；這一批的重試都用它
         rid = _request_id(request_id)
         try:
             await asyncio.wait_for(self._batch_lock.acquire(), lock_wait_s)

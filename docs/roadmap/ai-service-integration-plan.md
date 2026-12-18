@@ -280,6 +280,9 @@ MOST 已支援 `most-wi-motion-parse-poc007`（`qwen2.5:7b`，shadow，只適用
 
 ai_service 同意上線前提供保留期機制：90 天、每日清理已結束 job 的內容欄、含路徑 B 翻譯 flow。時程與上線前待確認項見 ADR-037 D7 的 2026-12-17 追記；MOST 上線前須確認該機制已驗證。
 
+**2026-12-18 更新（依審查建議，Howard 授權）**：機制已部署並在常駐實例驗證（上線前第 2 項完成）。保留 90 天、已結束 job、每日 UTC 19:00（台北 03:00）與重啟後 60 秒執行；清過的欄位為 `payload={}`、run `output=null`、checkpoint `output={}`、provenance `request_hash='cleared'`、`usage={}`、`latency_ms=0`；讀取仍回 200、欄位不變，`status=done` 且 `output=null` 表示過期；未結束 job 有 180 天硬上限（MOST 批次數分鐘結束）。ai_service 約束：`idempotency_key`、`result_ref` 不得含或由內容推導，同批重送沿用同一個 key。MOST 已把翻譯批次 key 改為「命名空間-UTC日期-隨機值」（每批一次、重試沿用），代價是相同內容事後再送為新 job。
+上線前確認項現況：(1) ai_service 回報已啟用、使用預設值，待 Howard 確認；(2) 完成；(3) 正式 LLM provider 是否記錄 prompt 仍未決。細節見 ADR-037 D7 2026-12-18 追記與 ADR-040 V5 批次 key 追記。
+
 ### 路徑 B（延後）（2026-11-24，W3b，依審查建議，Howard 授權）
 
 整份上傳改走 ai_service 的批次端點（flow）時的需求清單。W3b 不做；做之前需 ai_service 先滿足或確認：

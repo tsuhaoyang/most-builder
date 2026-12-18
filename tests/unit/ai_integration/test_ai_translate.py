@@ -325,15 +325,16 @@ async def test_batch_run_identity_is_checked():
     assert e.value.kind is AiServiceErrorKind.CONTRACT_MISMATCH
 
 
-async def test_idempotency_key_is_bound_to_the_content():
-    """同內容同 key（重送不重複執行）；原文、方向或術語表不同就一定不同 key（舊 run 的譯文不會配到新原文）。"""
-    f1, f2, f3, f4 = Fake(), Fake(), Fake(), Fake()
+async def test_idempotency_key_is_not_derived_from_the_content():
+    """ai_service 保留期約束（2026-12-17）：key 不由內容衍生；每批不同，同內容再送也是新 key。"""
+    f1, f2 = Fake(), Fake()
     await _client(f1).translate_batch(ITEMS)
     await _client(f2).translate_batch(ITEMS)
-    await _client(f3).translate_batch([TranslateItem("a", "拿起機殼", "zh", "en"), ITEMS[1]])
-    await _client(f4).translate_batch(ITEMS, glossary=[GlossaryEntry("tray", "料盤")])
-    keys = [f.calls[0][2]["idempotency_key"] for f in (f1, f2, f3, f4)]
-    assert keys[0] == keys[1] and len({keys[0], keys[2], keys[3]}) == 3
+    k1, k2 = (f.calls[0][2]["idempotency_key"] for f in (f1, f2))
+    assert k1 != k2
+    import hashlib
+    for it in ITEMS:
+        assert it.text not in k1 and hashlib.sha256(it.text.encode()).hexdigest()[:12] not in k1
 
 
 async def test_batch_rejects_bad_arguments_before_sending():
@@ -522,15 +523,12 @@ def test_validate_config_blocks_a_bundle_of_the_wrong_kind():
     assert e2.value.upstream_code == "bundle_kind_mismatch"
 
 
-def test_idempotency_key_changes_with_the_utc_day():
-    """ai_service 對超過 24 小時窗口的同 key 回 500（2026-12-14 實測）：隔天必須是新 key。"""
+def test_idempotency_key_has_the_utc_day_and_a_random_part():
     from ddm_v2.ai_integration.translate import batch_idempotency_key
 
-    items = validate_items(ITEMS)
-    k1 = batch_idempotency_key("most", BUNDLE, items, [], day="20261214")
-    assert k1 == batch_idempotency_key("most", BUNDLE, items, [], day="20261214")
-    assert k1 != batch_idempotency_key("most", BUNDLE, items, [], day="20261215")
+    k1 = batch_idempotency_key("most", day="20261214")
     assert k1.startswith("most-20261214-") and len(k1) <= 255
+    assert k1 != batch_idempotency_key("most", day="20261214")
 
 
 @pytest.mark.parametrize("env", [
@@ -572,4 +570,4 @@ def test_idempotency_day_must_be_eight_digits():
     from ddm_v2.ai_integration.translate import batch_idempotency_key
 
     with pytest.raises(TranslateInputError):
-        batch_idempotency_key("most", BUNDLE, validate_items(ITEMS), [], day="2026-12-14")
+        batch_idempotency_key("most", day="2026-12-14")
