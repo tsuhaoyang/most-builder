@@ -529,3 +529,10 @@ async def test_single_item_keeps_the_rule_report_in_the_note_and_a_failed_item_i
     bad.single_fails = True
     out = await svc.translate_missing_names(db_session, actor="IE1", ids=[b.id], runtime=_rt(bad))
     assert [s.reason for s in out.skipped] == ["failed"] and out.ai_error is None
+
+
+async def test_machine_chinese_name_is_converted_to_traditional(db_session):
+    a = await _vocab(db_session, _u("Screw "))
+    out = await svc.translate_missing_names(db_session, actor="IE1", ids=[a.id],
+                                            runtime=_rt(FakeClient({a.name_zh.strip(): "螺丝。"})))
+    assert [t.name_zh for t in out.translated] == ["螺絲"]

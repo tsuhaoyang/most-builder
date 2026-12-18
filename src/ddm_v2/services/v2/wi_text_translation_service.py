@@ -36,6 +36,7 @@ from ddm_v2.services.v2 import i18n_service
 from ddm_v2.services.v2.vocab_translation_service import (
     _CJK,
     _STATE_OF_STATUS,
+    _TRAILING_PUNCT,
     _clean_en,
     _report_note,
     _reviewed_terms,
@@ -179,7 +180,7 @@ async def translate_pending(session: AsyncSession, *, runtime: TranslateRuntime,
         raise
     for (wid, src, _n, _sl, tl), r in zip(claimed, batch.items, strict=True):
         ok = r.status == "ok" and bool(r.translation)
-        en = (clean_target(r.translation, src, tl) if ok else None)
+        en = (clean_target(r.translation, src, tl, machine=True) if ok else None)
         if en is None and ok and tl == "zh" and _is_echo(r.translation, src):
             en = src  # 英文原文翻出來沒有中文（型號、縮寫照抄）：照原文存，表示不需要中文，畫面不顯示
         if en is None or not await _write(session, wid, src, en, r.model_served, r.prompt_version,
@@ -230,22 +231,26 @@ def _is_echo(raw: str, src: str) -> bool:
     return _clean_zh_text(raw).casefold() == _clean_zh_text(src).casefold()
 
 
-def clean_human_zh(raw: str, src: str) -> str | None:
+def clean_human_zh(raw: str, src: str, *, machine: bool = False) -> str | None:
     """英文原文的中文譯文（機器或人填）：必須含漢字、不得含假名或韓文、不得公式開頭、長度與倍數上限；不合格回 None。
     人在覆核分頁照原文填回（例：型號不需要中文）也接受，表示「不需要中文」。"""
     if len(raw) > MAX_TARGET:
         return None
-    zh = _clean_zh_text(raw)
-    if zh and zh == _clean_zh_text(src):
-        return zh
+    from ddm_v2.nlp.normalization import to_zh_tw
+
+    echo = _clean_zh_text(raw)
+    if echo and echo.casefold() == _clean_zh_text(src).casefold():
+        return _clean_zh_text(src)  # 照原文填回＝不需要中文
+    # 去句尾標點（Howard 2026-12-18）；機器譯文另外把簡體轉台灣繁體（人填的照人寫的，不改字）
+    zh = _TRAILING_PUNCT.sub("", to_zh_tw(echo) if machine else echo)
     if not zh or not _HAN.search(zh) or _KANA_HANGUL.search(zh) or zh[0] in "=+-@" or len(zh) > MAX_TARGET:
         return None
     return zh if _ratio_ok(zh, src) else None
 
 
-def clean_target(raw: str, src: str, target_lang: str) -> str | None:
-    """依翻譯方向清理譯文：英文用 `clean_human_en`，中文用 `clean_human_zh`。"""
-    return clean_human_zh(raw, src) if target_lang == "zh" else clean_human_en(raw, src)
+def clean_target(raw: str, src: str, target_lang: str, *, machine: bool = False) -> str | None:
+    """依翻譯方向清理譯文：英文用 `clean_human_en`，中文用 `clean_human_zh`（`machine`＝機器譯文，簡體轉繁體）。"""
+    return clean_human_zh(raw, src, machine=machine) if target_lang == "zh" else clean_human_en(raw, src)
 
 
 def target_lang_of(source_text: str) -> str:

@@ -64,7 +64,8 @@ MAX_PER_CALL = 40
 BATCH_MAX_WAIT_S = 90.0
 BATCH_LOCK_WAIT_S = 10.0  # 別的批次在跑時最多等這麼久，等不到就回「忙碌」，不讓請求掛住
 _CJK = re.compile("[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
-_TRAILING_PUNCT = re.compile(r"[\s.。,，;；:：]+$")
+# 句尾標點一律拿掉（Howard 2026-12-18：只去句尾，句中的逗號、括號保留）
+_TRAILING_PUNCT = re.compile(r"[\s.。．,，、;；:：!！?？]+$")
 # 側表狀態 → 給前端的名稱
 _STATE_OF_STATUS = {"never_translated": "missing", "unreviewed": "machine", "stale": "stale", None: "reviewed"}
 # 工具（kind='tool'）不翻：LB 匯出以 `name_en` 產生 tool_id（lb_projection/tools.py），未覆核的機器譯名不能進 LB。
@@ -127,7 +128,7 @@ def _clean_en(raw: str, source_zh: str, *, max_len: int = MAX_NAME, sentence: bo
     if len(raw) > max_len or len(unicodedata.normalize("NFKC", raw)) > max_len:
         return None
     s = clean_text_out(raw) if sentence else clean_name(raw)
-    if not source_zh.rstrip().endswith(("。", ".")):
+    if sentence or not source_zh.rstrip().endswith(("。", ".")):  # WI 句子一律去句尾標點；名稱保留原文就有的句點
         s = _TRAILING_PUNCT.sub("", s)
     if not s or _CJK.search(s) or not _latin_only(s) or s[0] in ("=+-@" if sentence else "=+@"):
         # 開頭 = + @（句子再加 -）：試算表公式注入。詞彙名稱保留 - 開頭（例：-5V rail）
@@ -143,7 +144,9 @@ def _clean_zh(raw: str) -> str | None:
     乾淨但沒有中文字（型號照抄）回 `NO_CJK`，由呼叫端只補英文名。"""
     if len(raw) > MAX_NAME or len(unicodedata.normalize("NFKC", raw)) > MAX_NAME:
         return None
-    s = _TRAILING_PUNCT.sub("", clean_name(raw))
+    from ddm_v2.nlp.normalization import to_zh_tw
+
+    s = _TRAILING_PUNCT.sub("", to_zh_tw(clean_name(raw)))  # 機器譯文可能夾簡體：一律轉台灣繁體
     if not s or s[0] in _FORMULA_START:
         return None
     return s if _CJK.search(s) else NO_CJK
