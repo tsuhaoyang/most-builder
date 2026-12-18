@@ -43,6 +43,7 @@
 | [ADR-039-worksheet-centered-flow.md](ADR-039-worksheet-centered-flow.md) | **以「一份工時表」為主軸的畫面流程**：側欄改為首頁、工時表、主數據管理、使用者管理、MOST 字典；一份工時表的輸入、距離、Level、核准、匯出收進同一頁的步驟分頁；取代 ADR-021 的側欄與分析案件情境畫面（ADR-038 規則不變） | 🟢 accepted（2026-12-08，Howard 核可） |
 | [ADR-040-zone-first-parse-candidate-objects-bilingual.md](ADR-040-zone-first-parse-candidate-objects-bilingual.md) | **先歸區再審核的解析流程、候選物件與雙語資料**：步驟 1 分五個子步驟（輸入、AI 解析、物件歸區、MOST 算距離與 B、審核）；候選物件核准時才升格主數據；人端量測高度改身體中心 95 cm；使用者可見資料欄位全面中英；修訂 ADR-038 D5／D7 與 ADR-039 步驟 1、2 | 🟢 accepted（2026-12-10，Howard 核可） |
 | [ADR-041-six-step-flow-and-row-lifecycle.md](ADR-041-six-step-flow-and-row-lifecycle.md) | **六步流程、右側抽屜與每列的處理紀錄**：工作站→輸入→物件歸區→草稿與工時表（只確認一次）→工序關係→審核發布；編輯一律用右側抽屜；每列以終身 id 記處理紀錄（`row_stages`、`row_events`），檢查讀取時算；取代 ADR-039 步驟結構與 ADR-040 子步驟畫面，修訂 ADR-037 D4 | 🟢 accepted（2026-12-12，Howard） |
+| [ADR-042-multilingual-data-layer.md](ADR-042-multilingual-data-layer.md) | **資料面多語系**：原文留原表、譯文集中兩張表（有身分的欄位／自由文字）、覆核狀態併入；後端依使用者語系解析，退回 要求→英文→原文；繁簡用 OpenCC 轉換不存譯文；上線後不再新增語言欄位；上線後分批搬移 | 🟡 proposed（2026-12-18，待 Howard） |
 
 ## 狀態說明
 
