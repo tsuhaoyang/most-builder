@@ -299,3 +299,12 @@ def test_chinese_target_cleaning():
     assert wt.clean_human_zh("=放", "Put") is None, "公式開頭"
     assert wt.clean_human_zh("放" * 200, "Put") is None, "倍數上限"
     assert wt.target_lang_of("拿取機箱") == "en" and wt.target_lang_of("Pick up") == "zh"
+
+
+def test_machine_chinese_is_traditional_and_has_no_trailing_punctuation():
+    """Howard 2026-12-18：簡體轉台灣繁體、去句尾標點（句中的逗號、括號保留）；英文句子也去句尾標點。"""
+    assert wt.clean_human_zh("黏贴于 K2X。", "Affix onto K2X", machine=True) == "黏貼於 K2X"
+    assert wt.clean_human_zh("放到工作台，锁紧（两颗）！", "Put on bench", machine=True) == "放到工作台，鎖緊（兩顆）"
+    assert wt.clean_human_zh("把托盘放到托架上", "Put the tray on the bracket", machine=True) == "把托盤放到托架上", "托不改成託"
+    assert wt.clean_human_zh("黏贴于 K2X。", "Affix onto K2X") == "黏贴于 K2X", "人填的不改字，只去句尾標點"
+    assert wt.clean_human_en("Take the chassis.", "拿取機箱。") == "Take the chassis"

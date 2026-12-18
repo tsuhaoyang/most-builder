@@ -35,6 +35,26 @@ except Exception as exc:
     raise RuntimeError(f"opencc initialization failed: {exc}") from exc
 
 
+_to_tw = _opencc_mod.OpenCC("s2tw")
+
+
+def to_zh_tw(text: str) -> str:
+    """機器中文譯文 → 台灣繁體字形（OpenCC s2tw；Howard 2026-12-18）。已是繁體者不變。
+    用 s2tw（只轉字形）不用 s2twp：s2twp 會改用詞（設備→裝置、軟件→軟體），改掉譯文的意思。
+    s2tw 也會改掉幾個台灣本來就用的字（台→臺、托→託）：原文是這幾個字的位置保留原字
+    （工作台、托盤、托架不變；整體轉換長度不變時才逐位還原，長度變了就不還原）。
+    「臺」一律寫成「台」是刻意的：MOST 的詞彙與 WI 慣用「台」。"""
+    src = text or ""
+    out = _to_tw.convert(src)
+    if len(out) == len(src):
+        out = "".join(o if s not in _KEEP_TW else s for s, o in zip(src, out, strict=True))
+    return out.replace("臺", "台")
+
+
+# s2tw 會改、但台灣本來就用的字（原文是這些字時不轉）
+_KEEP_TW = frozenset("托台")
+
+
 def normalize(text: str) -> str:
     """NFKC → OpenCC s2twp（若可用）→ 空白收斂 → 英文小寫。
 
