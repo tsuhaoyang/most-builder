@@ -955,7 +955,8 @@ async def add_blank_import_drafts(
 # ════════ 物件文字 → 詞彙（候選物件，ADR-040 D2，V2）════════
 # 解析得到的目標物／從哪裡／到哪裡／元件文字，對到正式主數據或建成這個 SKU 的候選物件，填進草稿的詞彙欄。
 # 文字來源：規則解析的 plan roles（object／from_location／destination），或外部 AI 的 motion_labels
-# （object_text；新 bundle 起另有 from_text／to_text／component_text 與 *_inferred）。
+# （object_text；新 bundle 起另有 from_text／to_text／component_text）。label 的 `*_inferred` 一律是 MOST 以原句判斷的結果
+# （`mapper.is_inferred`），不是模型自報。
 # 每列 parse_snapshot["objects"] 記下 {欄位: {text, vocab_id, candidate}}，給審核與歸區畫面顯示來源。
 # AI 推定的從哪裡／到哪裡（句子沒寫）不連詞彙、不建候選，只記在 parse_snapshot["dropped_inferred"] = {from?, to?}（ADR-043 D4）。
 

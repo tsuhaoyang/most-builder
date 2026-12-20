@@ -303,9 +303,22 @@ def test_the_model_reported_flags_are_ignored_for_every_bundle():
     ("hand", "Transfer the screw to the other hand", False),
     ("left hand", "Pass the part into left hand", False),
     ("hands", "Hold the cover with both hands", True),
+    ("right hand", "Pass the screw to the left hand", True),   # 左右手要對得上
+    ("right hand", "Hold the screw in right hand", True),       # in＝持握處，不是「交到」
+    ("手", "把螺絲放到手套上", True),                         # 「到手套」不是手
 ])
 def test_hand_words_count_as_written_only_when_the_sentence_moves_something_to_the_hand(value, sentence, expected):
     assert is_inferred(value, sentence) is expected
+
+
+@pytest.mark.parametrize(("value", "sentence", "expected"), [
+    ("右手", "從右手交到左手", False),
+    ("right hand", "Take the screw from the right hand", False),
+    ("右手", "右手拿起螺絲", True),
+    ("左手", "從右手交到左手", True),
+])
+def test_a_hand_as_the_origin_needs_from_before_it(value, sentence, expected):
+    assert is_inferred(value, sentence, role="from") is expected
 
 
 def test_with_a_source_text_a_missing_flag_is_not_an_issue_and_a_null_location_is_never_inferred():

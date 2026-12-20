@@ -387,11 +387,9 @@ async def test_cleanup_clears_inferred_locations_unless_a_person_changed_them(cl
         assert p.status_code == 200, p.text
 
     mod = _drop_script()
-    touched = await mod._clean_drafts(db_session)
-    await db_session.flush()
-    await mod._recompute(db_session, touched)
+    touched, _n, _confirmed = await mod.run(db_session)
     await db_session.commit()
-    assert touched == {w.ws_id}
+    assert touched == {w.ws_id: [uuid.UUID(a["id"])]}, "只清 a；也只重算 a"
 
     ra = await db_session.get(WiDraftRow, uuid.UUID(a["id"]))
     rb = await db_session.get(WiDraftRow, uuid.UUID(b["id"]))
@@ -407,4 +405,72 @@ async def test_cleanup_clears_inferred_locations_unless_a_person_changed_them(cl
     item = next(i for i in (await _rows(client, w.ws_id))["items"] if i["id"] == a["id"])
     assert [(i["code"], i["field"]) for i in item["issues"]] == [("distance_missing", "to_vocab_id")]
     # 冪等：再跑一次什麼都不改
-    assert await mod._clean_drafts(db_session) == set()
+    assert await mod._clean_drafts(db_session) == {}
+
+
+async def test_cleanup_also_drops_locations_the_current_rule_finds_inferred(client, db_session):
+    """舊快照沒標推定、但拿原句以現行規則判斷是推定（例：模型編的「到手」）→ 也清；原句有寫的保留。"""
+    from datetime import datetime, timezone
+
+    from ddm_v2.models.v2.ai_ops import AiDeploymentBundle, AiParseRun
+    from ddm_v2.services.v2.rule_set_service import get_active_rule_set
+
+    w = await World().build(db_session)
+    (a,) = await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj)])
+    await _as_parsed(db_session, [a])
+    rs = await get_active_rule_set(db_session)
+    tag = uuid.uuid4().hex[:8]
+    bundle = AiDeploymentBundle(id=uuid.uuid4(), code=f"D4-{tag}", kind="rule_based", status="draft",
+                                created_by="t", created_at=datetime.now(timezone.utc))
+    db_session.add(bundle)
+    await db_session.flush()
+    run = AiParseRun(id=uuid.uuid4(), source_kind="interactive", raw_text="右手從料盒拿取螺絲",
+                     normalized_text="右手從料盒拿取螺絲", input_hash=f"d4-{tag}", context_hash=f"ctx-{tag}",
+                     rule_set_id=rs.id, bundle_id=bundle.id, plan={"actions": []}, slot_candidates=[], drafts=[],
+                     routing_status="review", routing_reasons=[], created_by="t", created_at=datetime.now(timezone.utc))
+    db_session.add(run)
+    await db_session.flush()
+    row = await db_session.get(WiDraftRow, uuid.UUID(a["id"]))
+    row.ai_parse_run_id = run.id
+    row.parse_snapshot = {**row.parse_snapshot, "objects": {
+        "from_vocab_id": {"text": "料盒", "vocab_id": str(w.v_low.id), "candidate": False},
+        "to_vocab_id": {"text": "手", "vocab_id": str(w.v_mid.id), "candidate": False}}}
+    await db_session.commit()
+    touched = await _drop_script()._clean_drafts(db_session)
+    await db_session.commit()
+    await db_session.refresh(row)
+    assert touched == {w.ws_id: [row.id]}
+    assert row.content["to_vocab_id"] is None and row.parse_snapshot["dropped_inferred"] == {"to": "手"}
+    assert row.content["from_vocab_id"] == str(w.v_low.id), "原句有寫「料盒」：保留"
+
+
+async def test_cleanup_soft_deletes_only_unreferenced_inferred_candidates_and_dry_run_rolls_back(client, db_session):
+    from ddm_v2.models.v2.vocab import WorkVocabItem
+
+    w = await World().build(db_session)
+
+    def cand(name):
+        return WorkVocabItem(id=uuid.uuid4(), kind="to", name_zh=f"{name}{uuid.uuid4().hex[:6]}", status="candidate",
+                             candidate_sku_id=w.sku_id, candidate_source="ai_inferred")
+
+    orphan, in_draft, zoned = cand("孤兒"), cand("草稿用"), cand("有歸區")
+    db_session.add_all([orphan, in_draft, zoned])
+    await db_session.flush()
+    assign(db_session, w.layout_id, zoned.id, w.z_mid_id)
+    await db_session.commit()
+    await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=in_draft, obj=w.v_obj)])
+
+    mod = _drop_script()
+    # dry-run：照做後回滾，什麼都不留
+    await mod.main(apply=False)
+    for v in (orphan, in_draft, zoned):
+        await db_session.refresh(v)
+        assert v.deleted_at is None
+    _touched, n, _c = await mod.run(db_session)
+    await db_session.commit()
+    for v in (orphan, in_draft, zoned):
+        await db_session.refresh(v)
+    assert orphan.deleted_at is not None and not orphan.is_active
+    assert in_draft.deleted_at is None, "仍被草稿引用：保留"
+    assert zoned.deleted_at is None, "有歸區：保留（歸區是使用者資料）"
+    assert n >= 1

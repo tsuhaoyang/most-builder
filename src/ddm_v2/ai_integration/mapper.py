@@ -192,8 +192,8 @@ def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str) -> 
         to_text=to_text,
         component_text=_optional_text(m, "component", issues),
         # 推定只在有值時才有意義（null 的位置沒有「推定」可言）；推定的位置由草稿端丟棄（ADR-043 D4）
-        from_inferred=is_inferred(from_text, source_text),
-        to_inferred=is_inferred(to_text, source_text),
+        from_inferred=is_inferred(from_text, source_text, role="from"),
+        to_inferred=is_inferred(to_text, source_text, role="to"),
         issues=tuple(issues),
         **fields,
     )
@@ -215,25 +215,34 @@ def _normalize(text: str) -> str:
 
 
 # 「手」類詞（ADR-043 D4）：句子裡常本來就有「右手抓握…」，子字串比對會把模型編的「到手」誤認成明寫。
-# 這類值只有原句寫了「到／交到／放到／交給＋該詞」或英文 `to … hand` 才算明寫。
+# 這類值只有原句寫了「到／交到／放到／交給＋該詞」（到哪裡）或「從／由／自＋該詞」（從哪裡），
+# 英文 `to／into [the] <該詞>`（到哪裡）或 `from [the] <該詞>`（從哪裡）才算明寫；左右手要對得上。
 _HAND_WORDS_ZH = ("雙手", "左手", "右手", "手")
-_HAND_WORDS_EN = ("both hands", "left hand", "right hand", "hand", "hands")
-_HAND_TO_ZH = ("到", "交到", "放到", "交給", "給", "至", "於")
-_EN_TO_HAND = re.compile(r"\b(?:to|into|in)\s+(?:the\s+|his\s+|her\s+|their\s+|other\s+|the\s+other\s+)?"
-                         r"(?:(?:left|right|both)\s+)?hands?\b")
+_HAND_WORDS_EN = ("both hands", "left hand", "right hand", "the other hand", "other hand", "hand", "hands")
+_HAND_WORD_KEYS = frozenset("".join(w.split()).casefold() for w in (*_HAND_WORDS_ZH, *_HAND_WORDS_EN))
+_HAND_MARK_ZH = {"to": ("到", "交到", "放到", "交給"), "from": ("從", "由", "自")}
+_HAND_MARK_EN = {"to": r"(?:to|into|onto)", "from": r"from"}
+# 「到手套」「到手臂」不是手：手字之後接這些字就不算
+_NOT_HAND_NEXT = frozenset("套臂指腕掌背把柄冊機提動推錶")
 
 
-def _is_hand_word(norm: str) -> bool:
-    return norm in {_normalize(w) for w in (*_HAND_WORDS_ZH, *_HAND_WORDS_EN)}
+def _hand_written(value: str, needle: str, source: str, raw_source: str, role: str) -> bool:
+    for mark in _HAND_MARK_ZH[role]:
+        start = 0
+        key = _normalize(mark) + needle
+        while (i := source.find(key, start)) >= 0:
+            nxt = source[i + len(key): i + len(key) + 1]
+            if nxt not in _NOT_HAND_NEXT:
+                return True
+            start = i + 1
+    words = r"\s+".join(re.escape(w) for w in value.casefold().split())
+    if needle in ("hand", "hands"):  # 沒指定哪隻手：句子寫哪隻都算
+        words = r"(?:(?:other|left|right|both)\s+)?hands?"
+    pattern = rf"\b{_HAND_MARK_EN[role]}\s+(?:the\s+|his\s+|her\s+|their\s+|your\s+)?{words}\b"
+    return bool(re.search(pattern, raw_source.casefold()))
 
 
-def _hand_written(needle: str, source: str, raw_source: str) -> bool:
-    if any(_normalize(p) + needle in source for p in _HAND_TO_ZH):
-        return True
-    return bool(_EN_TO_HAND.search(raw_source.casefold()))
-
-
-def is_inferred(value: str | None, source_text: str) -> bool:
+def is_inferred(value: str | None, source_text: str, *, role: str = "to") -> bool:
     """`from`／`to` 的值是原句的子字串＝句子有寫（明文）；否則是模型推定。沒有值就沒有「推定」可言。
 
     寧可多判推定（使用者補一格），也不要留下編出來的位置（ADR-043 D4）：模型改寫原句用字（例原句「起子」、
@@ -244,8 +253,8 @@ def is_inferred(value: str | None, source_text: str) -> bool:
     if not needle:
         return True  # 正規化後什麼都不剩＝沒有可比對的字，當推定
     source = _normalize(source_text)
-    if _is_hand_word(needle):
-        return not _hand_written(needle, source, source_text)
+    if needle in _HAND_WORD_KEYS:
+        return not _hand_written(value, needle, source, source_text, role)
     return needle not in source
 
 
