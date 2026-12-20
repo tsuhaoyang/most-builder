@@ -11,7 +11,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-VocabKind = Literal["object", "component", "tool", "from", "to", "hand"]
+# ADR-043 D1 的新類別；舊類別保留給既有的契約測試 fixture（判斷只看 `kind == "tool"`，兩者語意相同）
+VocabKind = Literal["part", "tool", "place", "hand", "object", "component", "from", "to"]
 GeneralRole = Literal["take_unit", "scanner", "transport"]
 
 

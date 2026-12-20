@@ -2,10 +2,12 @@
 
 解析或手填出現的物件文字（目標物、從哪裡、到哪裡、元件、工具）：
 
-1. 先對**正式主數據**（`status='active'`）比對同一類、名稱或同義詞相同者（正規化後比：去頭尾空白、
-   全形轉半形、英文不分大小寫、內部空白合併），對得到就用它。同義詞存在 `attributes.aliases`（字串陣列）；
+1. 先對**正式主數據**（`status='active'`）比對名稱或同義詞相同者（正規化後比：去頭尾空白、
+   全形轉半形、英文不分大小寫、內部空白合併），對得到就用它。**不分類別比**（ADR-043 D5）：同一個東西不論當目標物
+   還是到哪裡都是同一個物件；比到的類別不是這一格可選的（`vocab_kinds.FIELD_KINDS`，例：目標物格比到地點）就不連、
+   不另建同名物件（`resolve_for_field` 回報不符）。同義詞存在 `attributes.aliases`（字串陣列）；
    IE 把候選合併到正式詞彙時，候選的名稱會記成該詞彙的同義詞，下次直接對上。
-2. 再找這個 SKU 已有的候選（同一類、同名），有就共用。
+2. 再找這個 SKU 已有的候選（同名，不分類別），有就共用。
 3. 都沒有才建一筆候選：只屬於這個 SKU，`candidate_source` 記怎麼來的（AI 明寫／規則解析／手填／匯入；`ai_inferred`＝AI 推定，ADR-043 D4 起不再產生，只留在舊資料）。
 
 核准工時表時（`promote_for_worksheet`），把這一版用到的候選升格成正式主數據：
@@ -35,19 +37,19 @@ from ddm_v2.models.v2.vocab import WorkVocabItem
 from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
 from ddm_v2.schemas.v2.worksheet import WiRowSaveIn
+from ddm_v2.services.v2 import vocab_kinds as vk
 
-KINDS = ("object", "component", "tool", "from", "to")
+KINDS = vk.KINDS  # 可以有候選的類別（ADR-043 D1：零件、工具、地點、手）
 SOURCES = ("ai", "ai_inferred", "rule", "manual", "import")
 MAX_NAME = 200
 
-# 列上的詞彙欄 → 詞彙類別
-ROW_FIELDS: dict[str, str] = {
-    "object_vocab_id": "object",
-    "from_vocab_id": "from",
-    "to_vocab_id": "to",
-    "tool_vocab_id": "tool",
-    "component_vocab_id": "component",
-}
+# 列上的詞彙欄 → 建新物件時的預設類別（每格可選的類別見 vocab_kinds.FIELD_KINDS）
+ROW_FIELDS: dict[str, str] = {f: kinds[0] for f, kinds in vk.FIELD_KINDS.items()}
+
+
+def _group(kind: str) -> tuple[str, ...]:
+    """同名就是同一個東西的類別：零件、地點、工具一組；手自己一組。"""
+    return (vk.HAND,) if kind == vk.HAND else (vk.PART, vk.PLACE, vk.TOOL)
 
 _SPACES = re.compile(r"\s+")
 
@@ -98,16 +100,17 @@ async def sku_of_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> uu
     )).scalar_one_or_none()
 
 
-async def _active_match(session: AsyncSession, kind: str, key: str) -> WorkVocabItem | None:
-    """同類正式詞彙中，中文或英文名正規化後相同者（取最早建立的）。同類詞彙量小，直接在 Python 端比。"""
-    for r in (await session.execute(
-        select(WorkVocabItem).where(WorkVocabItem.kind == kind, WorkVocabItem.status == "active",
+async def _active_match(session: AsyncSession, kinds: tuple[str, ...], key: str,
+                        prefer: tuple[str, ...] = ()) -> WorkVocabItem | None:
+    """這幾類的正式詞彙中，中文或英文名正規化後相同者：先取 `prefer` 類別的，再依建立時間。詞彙量小，直接在 Python 端比。"""
+    hits = [r for r in (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.kind.in_(kinds), WorkVocabItem.status == "active",
                                     WorkVocabItem.deleted_at.is_(None), WorkVocabItem.is_active.is_(True))
         .order_by(WorkVocabItem.created_at, WorkVocabItem.id)
-    )).scalars():
-        if key in names_of(r):
-            return r
-    return None
+    )).scalars() if key in names_of(r)]
+    if not hits:
+        return None
+    return next((r for r in hits if r.kind in prefer), hits[0])
 
 
 def names_of(v: WorkVocabItem) -> set[str]:
@@ -157,7 +160,7 @@ async def similar_active(session: AsyncSession, cand: WorkVocabItem, limit: int 
     key = normalize(cand.name_zh)
     out: list[WorkVocabItem] = []
     for r in (await session.execute(
-        select(WorkVocabItem).where(WorkVocabItem.kind == cand.kind, WorkVocabItem.status == "active",
+        select(WorkVocabItem).where(WorkVocabItem.kind.in_(_group(cand.kind)), WorkVocabItem.status == "active",
                                     WorkVocabItem.deleted_at.is_(None), WorkVocabItem.is_active.is_(True))
         .order_by(WorkVocabItem.name_zh)
     )).scalars():
@@ -330,10 +333,32 @@ async def remap_row_vocab(session: AsyncSession, ws: MostWorksheet, rows: list[W
                 setattr(r, f, uuid.UUID(into))
 
 
+async def resolve_for_field(
+    session: AsyncSession, *, sku_id: uuid.UUID, field: str, text: str, source: str, name_en: str | None = None,
+) -> tuple[WorkVocabItem | None, WorkVocabItem | None]:
+    """列上某一格的文字 → (詞彙, 類別不符的詞彙)。
+
+    同名的物件不分類別找（ADR-043 D5）；找到的類別是這一格可選的就用它，不是就回 (None, 它)：不連、不另建同名物件。
+    都沒找到就用這一格的預設類別建候選（從哪裡／到哪裡寫「手」類詞時建成手）。"""
+    name = clean_name(text)
+    if not name:
+        return None, None
+    item = await resolve(session, sku_id=sku_id, kind=vk.default_kind(field, name), text=name, source=source,
+                         name_en=name_en, prefer=vk.FIELD_KINDS[field])
+    if item is not None and not vk.allowed(field, item.kind):
+        return None, item
+    return item, None
+
+
 async def resolve(
     session: AsyncSession, *, sku_id: uuid.UUID, kind: str, text: str, source: str, name_en: str | None = None,
+    prefer: tuple[str, ...] = (),
 ) -> WorkVocabItem | None:
-    """文字 → 詞彙（正式或候選）。空字串回 None。"""
+    """文字 → 詞彙（正式或候選）。空字串回 None。
+
+    比對不分類別（零件、地點、工具一組；手一組）：對到的可能是別的類別（同一個東西）；`prefer` 決定多筆同名時先取哪類。
+    都沒對到才以 `kind` 建候選。"""
+    kind = vk.canonical(kind)
     if kind not in KINDS:
         raise ValueError(f"kind {kind!r} cannot hold candidates")
     if source not in SOURCES:
@@ -342,18 +367,22 @@ async def resolve(
     if not name:
         return None
     key = normalize(name)
-    hit = await _active_match(session, kind, key)
+    group = _group(kind)
+    prefer = prefer or (kind,)
+    hit = await _active_match(session, group, key, prefer)
     if hit is not None:
         return hit
-    for c in (await session.execute(
-        select(WorkVocabItem).where(WorkVocabItem.kind == kind, WorkVocabItem.status == "candidate",
+    same = [c for c in (await session.execute(
+        select(WorkVocabItem).where(WorkVocabItem.kind.in_(group), WorkVocabItem.status == "candidate",
                                     WorkVocabItem.candidate_sku_id == sku_id, WorkVocabItem.deleted_at.is_(None))
-    )).scalars():
-        if key in identity_names(c):
-            # AI 推定的候選之後在句子裡被明寫：來源升級成明寫（推定只在完全沒有明寫來源時保留）
-            if c.candidate_source == "ai_inferred" and source != "ai_inferred":
-                c.candidate_source = source
-            return c
+        .order_by(WorkVocabItem.created_at, WorkVocabItem.id)
+    )).scalars() if key in identity_names(c)]
+    if same:
+        c = next((x for x in same if x.kind in prefer), same[0])
+        # AI 推定的候選之後在句子裡被明寫：來源升級成明寫（推定只在完全沒有明寫來源時保留）
+        if c.candidate_source == "ai_inferred" and source != "ai_inferred":
+            c.candidate_source = source
+        return c
     item = WorkVocabItem(id=uuid.uuid4(), kind=kind, name_zh=name, name_en=name_en, status="candidate",
                          candidate_sku_id=sku_id, candidate_source=source, source_system="local")
     # 同名候選的唯一索引擋併發：另一個交易先建了就改拿它
@@ -362,11 +391,13 @@ async def resolve(
             session.add(item)
             await session.flush()
     except IntegrityError:  # 唯一索引：另一個交易先建了同名候選，重查即可
+        # 唯一索引：零件與地點同一組、工具與手各自一組（v2_0063）
+        index_group = (vk.PART, vk.PLACE) if kind in (vk.PART, vk.PLACE) else (kind,)
         again = (await session.execute(
-            select(WorkVocabItem).where(WorkVocabItem.kind == kind, WorkVocabItem.status == "candidate",
+            select(WorkVocabItem).where(WorkVocabItem.kind.in_(index_group), WorkVocabItem.status == "candidate",
                                         WorkVocabItem.candidate_sku_id == sku_id, WorkVocabItem.deleted_at.is_(None),
                                         func.lower(WorkVocabItem.name_zh) == name.lower())
-        )).scalar_one_or_none()
+        )).scalars().first()
         if again is None:
             raise
         return again
@@ -403,7 +434,7 @@ async def promote_for_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, 
     for c in cands:
         hit = None
         for key in sorted(identity_names(c)):  # 機器中文不參與：碰巧同名不能被併到別的詞彙
-            hit = await _active_match(session, c.kind, key)
+            hit = await _active_match(session, _group(c.kind), key, (c.kind,))
             if hit is not None:
                 break
         if hit is not None:

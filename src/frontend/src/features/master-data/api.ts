@@ -1,7 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiGet, apiPost, apiDelete } from '../../shared/api/client'
 
-export type VocabKind = 'object' | 'component' | 'tool' | 'from' | 'to' | 'hand'
+export type { VocabKind } from '../../shared/vocab/kinds'
+import type { VocabKind } from '../../shared/vocab/kinds'
 export interface VocabItem { id: string; kind: string; name_zh: string; name_en: string | null; external_code: string | null; source_system: string; is_active: boolean; name_en_state?: 'missing' | 'machine' | 'stale' | 'reviewed' | null }
 export interface VocabIn { kind: VocabKind; name_zh: string; name_en?: string | null; external_code?: string | null }
 

@@ -461,7 +461,7 @@ async def _lookup_or_create_vocab(session: "AsyncSession", name_zh: str) -> "Wor
 
     new_v = WorkVocabItem(
         id=uuid.uuid4(),
-        kind="object",
+        kind="part",  # ADR-043 D1
         name_zh=name_zh.strip()[:200],
         source_system="imported",
     )

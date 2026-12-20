@@ -22,7 +22,14 @@ from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ConflictError, NotFoundError, ValidationError
 from ddm_v2.models.v2.zone import SkuObjectZone
-from ddm_v2.schemas.v2.zone import ObjectZoneListOut, ObjectZonesIn, WorksheetObjectsOut, ZoneCategoryOut
+from ddm_v2.schemas.v2.zone import (
+    DefaultFixtureIn,
+    DefaultFixtureOut,
+    ObjectZoneListOut,
+    ObjectZonesIn,
+    WorksheetObjectsOut,
+    ZoneCategoryOut,
+)
 from ddm_v2.services.v2 import layout_service
 from ddm_v2.services.v2 import zone_service as svc
 
@@ -42,6 +49,13 @@ def _map(exc: Exception) -> Exception:
     if isinstance(exc, svc.ZoneNotInLayout):
         return ValidationError("區域不在這份工時表使用的設置裡", detail={
             "code": ErrorCode.ZONE_NOT_IN_LAYOUT, "zone_ids": [str(i) for i in exc.ids[:200]]})
+    if isinstance(exc, svc.ZoneKindMismatch):
+        return ValidationError("物件的類別不能歸到這種區域", detail={
+            "code": ErrorCode.ZONE_KIND_MISMATCH,
+            "items": [{"vocab_item_id": str(v), "kind": k, "zone_type": z} for v, k, z in exc.items[:200]]})
+    if isinstance(exc, svc.FixtureZoneInvalid):
+        return ValidationError("預設治具必須是這份工時表使用的設置裡的治具區", detail={
+            "code": ErrorCode.FIXTURE_ZONE_INVALID, "zone_id": str(exc)})
     if isinstance(exc, svc.VocabNotFound):
         return NotFoundError(
             "物件不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "vocab_item",
@@ -50,7 +64,8 @@ def _map(exc: Exception) -> Exception:
     return exc
 
 
-_DOMAIN = (svc.SkuNotFound, layout_service.WorksheetNotFound, layout_service.NotEditable, svc.NoLayout, svc.ZoneNotInLayout, svc.VocabNotFound)
+_DOMAIN = (svc.SkuNotFound, layout_service.WorksheetNotFound, layout_service.NotEditable, svc.NoLayout, svc.ZoneNotInLayout, svc.ZoneKindMismatch,
+           svc.FixtureZoneInvalid, svc.VocabNotFound)
 
 
 @router.get("/zone-categories", response_model=list[ZoneCategoryOut])
@@ -111,3 +126,18 @@ async def worksheet_objects(
     except _DOMAIN as exc:
         raise _map(exc) from None
     return WorksheetObjectsOut(worksheet_id=worksheet_id, sku_id=sku_id, layout_version_id=vid, objects=objs)
+
+
+@router.put("/worksheets/{worksheet_id}/default-fixture", response_model=DefaultFixtureOut)
+async def set_default_fixture(
+    worksheet_id: uuid.UUID,
+    payload: DefaultFixtureIn,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    _: CurrentUser = Depends(require_role("analyst")),
+) -> DefaultFixtureOut:
+    """工時表的預設治具（ADR-043 D2）：釘住的版本有多個治具區時，零件在產品上（被組裝、CM 的目標物）的座標用它。`zone_id=null` 清掉。"""
+    try:
+        ws = await svc.set_default_fixture(session, worksheet_id, payload.zone_id)
+    except _DOMAIN as exc:
+        raise _map(exc) from None
+    return DefaultFixtureOut(worksheet_id=ws.id, default_fixture_zone_id=ws.default_fixture_zone_id)

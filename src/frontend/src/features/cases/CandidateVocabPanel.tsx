@@ -27,7 +27,6 @@ export interface CandidateVocab {
   similar: { id: string; name_zh: string; name_en: string | null }[]
 }
 
-const NV_OF_KIND: Record<string, 'obj' | 'from' | 'to' | 'component'> = { object: 'obj', from: 'from', to: 'to', component: 'component' }
 
 interface TranslateResult {
   translated: { id: string; name_en: string; name_zh?: string | null }[]
@@ -51,15 +50,12 @@ export function CandidateVocabPanel({ worksheetId, editable }: { worksheetId: st
       apiPost<unknown>(`/api/v2/vocab/${v.cand.id}/merge`, { into_vocab_id: v.into }),
     onSuccess: (_r, v) => {
       // 後端已把列改指正式詞彙；畫面上的列同步改，但不算使用者修改（未存檔狀態不變）
-      const nvKey = NV_OF_KIND[v.cand.kind]
-      if (nvKey) {
-        const rows = useWiStore.getState().rows.map((r) =>
-          r.nv[nvKey] === v.cand.id ? { ...r, nv: { ...r.nv, [nvKey]: v.into } } : r)
-        useWiStore.setState({ rows })
-      } else if (v.cand.kind === 'tool') {
-        const rows = useWiStore.getState().rows.map((r) => (r.toolVocab === v.cand.id ? { ...r, toolVocab: v.into } : r))
-        useWiStore.setState({ rows })
-      }
+      // 同一個物件可能出現在任何一格（角色不是類別；ADR-043 D1）：每一格都改
+      const rows = useWiStore.getState().rows.map((r) => {
+        const nv = Object.fromEntries(Object.entries(r.nv).map(([k, id]) => [k, id === v.cand.id ? v.into : id])) as typeof r.nv
+        return { ...r, nv, toolVocab: r.toolVocab === v.cand.id ? v.into : r.toolVocab }
+      })
+      useWiStore.setState({ rows })
       qc.invalidateQueries({ queryKey: ['candidate-vocab', worksheetId] })
       qc.invalidateQueries({ queryKey: ['vocab'] })
       qc.invalidateQueries({ queryKey: draftsKey(worksheetId) })

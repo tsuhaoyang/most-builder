@@ -35,7 +35,8 @@ function useProgress(ws: string) {
   const { data: versions } = useLayouts(typeof objects?.sku_id === 'string' ? objects.sku_id : undefined)
   // 回應形狀不對（例：權限不足、測試的通用 mock）時當成沒有資料，不讓整頁壞掉
   const objList = Array.isArray(objects?.objects) ? objects!.objects : null
-  const unzoned = (objList ?? []).filter((o) => !o.zone_id).length
+  // 要處理的物件：要歸區卻沒歸、歸到類別不符的區域（零件只當到哪裡等時用治具區，不必歸區；ADR-043 D1）
+  const unzoned = (objList ?? []).filter((o) => (o.needs_zone !== false && !o.zone_id) || o.zone_ok === false).length
   const workItems = Array.isArray(work?.items) ? work!.items : null
   const work4 = workItems
     ? workItems.filter((r) => r.kind === 'draft' || r.issues.some((i) => i.severity === 'block')).length

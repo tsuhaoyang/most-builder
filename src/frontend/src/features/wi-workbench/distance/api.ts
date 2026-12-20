@@ -1,6 +1,6 @@
 // 區域、DSX 同步、物件歸區、距離建議與設定（ADR-038 D5；後端 W7a／W7b）。型別取自 api.d.ts。
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiDelete, apiGet, apiPost, apiPut } from '../../../shared/api/client'
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../shared/api/client'
 import type { components } from '../../../shared/types/api'
 
 type S = components['schemas']
@@ -63,6 +63,14 @@ export function useZoneMutations(ws: string) {
   return {
     assign: useInvalidating((items: Array<{ vocab_item_id: string; zone_id: string | null }>) =>
       apiPut<ObjectZones>(`/api/v2/worksheets/${ws}/object-zones`, { items }), refresh),
+    // ADR-043 D2：多個治具區時，零件在產品上的座標用哪一個
+    defaultFixture: useInvalidating((zoneId: string | null) =>
+      apiPut<{ worksheet_id: string; default_fixture_zone_id: string | null }>(
+        `/api/v2/worksheets/${ws}/default-fixture`, { zone_id: zoneId }), refresh),
+    // ADR-043 D1：改物件類別（候選；正式詞彙在主數據頁由 approver 改）。歸區不符時要帶 clear 才清
+    setKind: useInvalidating((b: { id: string; kind: string; clear: boolean }) =>
+      apiPatch<{ id: string; kind: string }>(`/api/v2/vocab/${b.id}`, { kind: b.kind, clear_conflicting_zones: b.clear }),
+    (qc) => { refresh(qc); void qc.invalidateQueries({ queryKey: ['vocab'] }) }),
   }
 }
 

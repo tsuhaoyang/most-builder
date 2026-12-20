@@ -41,6 +41,9 @@ export interface VocabItemPatch {
   name_en?: string
   external_code?: string
   is_active?: boolean
+  // ADR-043 D1：改類別（正式詞彙限 approver）；歸區不符時帶 clear_conflicting_zones 才清
+  kind?: 'part' | 'tool' | 'place' | 'hand'
+  clear_conflicting_zones?: boolean
 }
 
 const VOCAB_QK = 'vocab-items' as const

@@ -84,10 +84,13 @@ class ErrorCode(str, Enum):
     VOCAB_MERGE_INVALID = "VOCAB_MERGE_INVALID"              # 422：合併來源不是候選、目標不是同類正式詞彙
     VOCAB_CANDIDATE_NAME_TAKEN = "VOCAB_CANDIDATE_NAME_TAKEN"  # 409：同 SKU 同類已有同名候選
     VOCAB_CANDIDATE_IN_USE = "VOCAB_CANDIDATE_IN_USE"          # 409：候選還有列在用，不能刪（請改用合併）
+    VOCAB_KIND_ZONES_CONFLICT = "VOCAB_KIND_ZONES_CONFLICT"    # 409：改類別後有歸區與新類別不符，要確認清掉（ADR-043 D1）
 
     # --- 每列的處理紀錄（ADR-041 §3）---
     ROW_ID_TAKEN = "ROW_ID_TAKEN"  # 409：存檔的新列 id 已屬於別張工時表
     ZONE_NOT_IN_LAYOUT = "ZONE_NOT_IN_LAYOUT"  # 422：區域不屬於這份工時表釘住的設置版本（ADR-041 §3.5 修訂）
+    ZONE_KIND_MISMATCH = "ZONE_KIND_MISMATCH"  # 422：物件類別不能歸到這種區域（零件只能拿料區、工具只能工具區、手不歸區；ADR-043 D1）
+    FIXTURE_ZONE_INVALID = "FIXTURE_ZONE_INVALID"  # 422：預設治具不是這份工時表釘住設置版本裡的治具區（ADR-043 D2）
     LAYOUT_NOT_FOUND = "LAYOUT_NOT_FOUND"  # 404：設置版本不存在（或屬於別的 SKU）
     NO_LAYOUT = "NO_LAYOUT"  # 409：這個 SKU 還沒有任何工作站設置（先在步驟 1 開 DSX 調整並擷取）
     LAYOUT_SESSION_EXPIRED = "LAYOUT_SESSION_EXPIRED"  # 409：DSX 說這個 session 不存在或已逾時，請重新開啟

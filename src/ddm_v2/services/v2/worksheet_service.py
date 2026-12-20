@@ -720,6 +720,7 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
                            distance_check_required=ws.distance_check_required,
                            # 另存新檔沿用同一版 SKU 設置（距離與歸區的依據不變）
                            layout_version_id=ws.layout_version_id,
+                           default_fixture_zone_id=ws.default_fixture_zone_id,  # 同一版設置的預設治具（ADR-043 D2）
                            last_edited_by=actor, last_edited_at=datetime.now(timezone.utc))
     session.add(new_pv)
     session.add(new_ws)

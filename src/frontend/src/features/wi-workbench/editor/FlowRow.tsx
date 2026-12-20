@@ -11,6 +11,7 @@ import { PickerDialog, type PickerOption } from '../../../shared/ui/PickerDialog
 import { TMU_SEC } from '../../../shared/config'
 import { migrateSeqState, type CycleState } from '../cycle'
 import type { Vocab } from '../api'
+import { FIELD_KINDS, type VocabKind } from '../../../shared/vocab/kinds'
 
 export type SlotKey = 'a0' | 'b1' | 'g' | 'a3' | 'b4' | 'p' | 'm' | 'x' | 'i' | 'a6'
 type NvKey = 'obj' | 'from' | 'to' | 'component' | 'where'
@@ -20,35 +21,36 @@ export interface SlotView { key: SlotKey; isFilled: boolean; abbrev: string }
 const HAND_CODES = ['RH', 'LH', 'BH'] as const
 const EMPTY: PickerOption[] = []
 
-interface ContextItem { type: 'context'; key: string; labelKey: string; nvKey: NvKey; kind: string }
+// kinds：這一格可選的物件類別（第一個是「＋ 新增」時的類別；ADR-043 D2）
+interface ContextItem { type: 'context'; key: string; labelKey: string; nvKey: NvKey; fieldKey: keyof typeof FIELD_KINDS; kinds: readonly VocabKind[] }
 interface SlotItem { type: 'slot'; key: string; slotKey: SlotKey; param: string; captionKey: string }
 type Item = { type: 'hand'; key: 'hand' } | ContextItem | SlotItem
 
 const GM_ITEMS: Item[] = [
   { type: 'hand', key: 'hand' },
-  { type: 'context', key: 'from', labelKey: 'from', nvKey: 'from', kind: 'from' },
+  { type: 'context', key: 'from', labelKey: 'from', nvKey: 'from', fieldKey: 'from', kinds: FIELD_KINDS.from },
   { type: 'slot', key: 'A1', slotKey: 'a0', param: 'A', captionKey: 'aGrasp' },
   { type: 'slot', key: 'B1', slotKey: 'b1', param: 'B', captionKey: 'bGrasp' },
   { type: 'slot', key: 'G', slotKey: 'g', param: 'G', captionKey: 'g' },
-  { type: 'context', key: 'target', labelKey: 'target', nvKey: 'obj', kind: 'object' },
-  { type: 'context', key: 'component', labelKey: 'component', nvKey: 'component', kind: 'component' },
+  { type: 'context', key: 'target', labelKey: 'target', nvKey: 'obj', fieldKey: 'target', kinds: FIELD_KINDS.target },
+  { type: 'context', key: 'component', labelKey: 'component', nvKey: 'component', fieldKey: 'component', kinds: FIELD_KINDS.component },
   { type: 'slot', key: 'A2', slotKey: 'a3', param: 'A', captionKey: 'aMove' },
   { type: 'slot', key: 'B2', slotKey: 'b4', param: 'B', captionKey: 'bMove' },
   { type: 'slot', key: 'P', slotKey: 'p', param: 'P', captionKey: 'p' },
-  { type: 'context', key: 'to', labelKey: 'to', nvKey: 'to', kind: 'to' },
+  { type: 'context', key: 'to', labelKey: 'to', nvKey: 'to', fieldKey: 'to', kinds: FIELD_KINDS.to },
   { type: 'slot', key: 'A3', slotKey: 'a6', param: 'A', captionKey: 'aReturn' },
 ]
 
 const CM_ITEMS: Item[] = [
   { type: 'hand', key: 'hand' },
-  { type: 'context', key: 'from', labelKey: 'from', nvKey: 'from', kind: 'from' },
+  { type: 'context', key: 'from', labelKey: 'from', nvKey: 'from', fieldKey: 'from', kinds: FIELD_KINDS.from },
   { type: 'slot', key: 'A1', slotKey: 'a0', param: 'A', captionKey: 'aGrasp' },
   { type: 'slot', key: 'B1', slotKey: 'b1', param: 'B', captionKey: 'bGrasp' },
   { type: 'slot', key: 'G', slotKey: 'g', param: 'G', captionKey: 'g' },
-  { type: 'context', key: 'target', labelKey: 'target', nvKey: 'obj', kind: 'object' },
-  { type: 'context', key: 'component', labelKey: 'component', nvKey: 'component', kind: 'component' },
+  { type: 'context', key: 'target', labelKey: 'target', nvKey: 'obj', fieldKey: 'target', kinds: FIELD_KINDS.target },
+  { type: 'context', key: 'component', labelKey: 'component', nvKey: 'component', fieldKey: 'component', kinds: FIELD_KINDS.component },
   { type: 'slot', key: 'M', slotKey: 'm', param: 'M', captionKey: 'm' },
-  { type: 'context', key: 'to', labelKey: 'to', nvKey: 'to', kind: 'to' },
+  { type: 'context', key: 'to', labelKey: 'to', nvKey: 'to', fieldKey: 'to', kinds: FIELD_KINDS.to },
   { type: 'slot', key: 'X', slotKey: 'x', param: 'X', captionKey: 'x' },
   { type: 'slot', key: 'I', slotKey: 'i', param: 'I', captionKey: 'i' },
   { type: 'slot', key: 'A3', slotKey: 'a6', param: 'A', captionKey: 'aReturn' },
@@ -101,7 +103,15 @@ export function FlowRow({
     }
     return m
   }, [vocab, t])
-  const vopts = (kind: string) => byKind.get(kind) ?? EMPTY
+  // 每一格可選的類別合併成一份清單（同一個物件不論當哪個角色都是同一個；ADR-043 D2）
+  const byField = useMemo(() => {
+    const m = new Map<string, PickerOption[]>()
+    for (const [field, kinds] of Object.entries(FIELD_KINDS)) {
+      m.set(field, (kinds as readonly string[]).flatMap((k) => byKind.get(k) ?? EMPTY))
+    }
+    return m
+  }, [byKind])
+  const vopts = (field: string) => byField.get(field) ?? EMPTY
   const pickNv = (nvKey: NvKey, id: string) => setCur((c) => ({ ...c, nv: { ...c.nv, [nvKey]: id } }))
 
   const effTmu = tmu != null ? Math.round(tmu * (cur.freq || 1) * 1000) / 1000 : null
@@ -145,11 +155,11 @@ export function FlowRow({
         {t(`workbench.slot.context.${it.labelKey}`)}
       </span>
       <div className="w-full min-w-0">
-        <PickerDialog options={vopts(it.kind)} value={cur.nv[it.nvKey]} group={`vocab:${it.kind}`}
+        <PickerDialog options={vopts(it.fieldKey)} value={cur.nv[it.nvKey]} group={`vocab:${it.key}`}
           title={t('picker.title', { field: t(`workbench.slot.context.${it.labelKey}`) })}
           placeholder={t(`workbench.slot.context.${it.labelKey}`)} testId={`picker-${it.key}`}
           onPick={(id) => pickNv(it.nvKey, id)}
-          onCreate={onCreateVocab ? (name) => onCreateVocab(it.kind, name, (id) => pickNv(it.nvKey, id)) : undefined} />
+          onCreate={onCreateVocab ? (name) => onCreateVocab(it.kinds[0], name, (id) => pickNv(it.nvKey, id)) : undefined} />
       </div>
     </div>
   )

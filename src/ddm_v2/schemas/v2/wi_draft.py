@@ -197,10 +197,13 @@ class DraftObjectOut(BaseModel):
     kind: str
     name_zh: str
     name_en: str | None
-    roles: list[Literal["object", "from", "to", "tool"]]
+    roles: list[Literal["object", "component", "from", "to", "tool"]]
     draft_count: int
     zone_id: uuid.UUID | None
     candidate: bool
+    # ADR-043 D1：要不要歸區（零件只在當 GM 目標物時要；其他角色用治具區座標）、目前的歸區是否符合類別
+    needs_zone: bool = True
+    zone_ok: bool = True
 
 
 class DraftObjectsOut(BaseModel):
@@ -208,6 +211,9 @@ class DraftObjectsOut(BaseModel):
     sku_id: uuid.UUID
     objects: list[DraftObjectOut]
     drafts_without_object: int  # 沒有任何物件的草稿（例：目視確認）：沒有距離可算
+    # ADR-043 D2：釘住版本的治具區；兩個以上時零件在產品上的座標用工時表的預設治具（沒指定＝需 IE 裁決）
+    fixture_zone_ids: list[uuid.UUID] = []
+    default_fixture_zone_id: uuid.UUID | None = None
 
 
 class DraftComputeIn(BaseModel):

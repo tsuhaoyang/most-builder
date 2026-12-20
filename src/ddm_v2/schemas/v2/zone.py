@@ -72,3 +72,14 @@ class WorksheetObjectsOut(BaseModel):
     layout_version_id: uuid.UUID | None
     objects: list[WorksheetObjectOut]
 
+
+class DefaultFixtureIn(BaseModel):
+    """工時表的預設治具（ADR-043 D2）。null＝清掉。"""
+
+    model_config = ConfigDict(extra="forbid")
+    zone_id: uuid.UUID | None
+
+
+class DefaultFixtureOut(BaseModel):
+    worksheet_id: uuid.UUID
+    default_fixture_zone_id: uuid.UUID | None

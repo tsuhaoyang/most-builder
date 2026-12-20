@@ -235,7 +235,8 @@ async def test_manual_draft_values_are_kept_and_marked_manual(client, db_session
 async def test_human_set_status_is_kept_and_unassigned_zone_clears_computed_values(client, db_session):
     """審查 B2：人標的「此動作無距離」不被計算改掉；上次計算填、這次算不出來的格位清回空值、撤回「已確認」。"""
     w = await World().build(db_session)
-    na, d = await _add(client, w.ws_id, [w.gm(frm=w.v_mid, to=w.v_mid), w.gm(frm=w.v_obj, to=w.v_mid)])
+    # d：沒有從哪裡 → 起點用目標物（零件當 GM 目標物用自己的拿料區；ADR-043 D2）
+    na, d = await _add(client, w.ws_id, [w.gm(frm=w.v_mid, to=w.v_mid), w.gm(obj=w.v_obj, to=w.v_mid)])
     await _as_parsed(db_session, [na, d])
     content = (await _drafts(client, w.ws_id))[na["id"]]["content"]
     content["distance_status"] = "not_applicable"

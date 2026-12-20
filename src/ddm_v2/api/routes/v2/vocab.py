@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
-from ddm_v2.exceptions import ConflictError, NotFoundError, ValidationError
+from ddm_v2.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from ddm_v2.models.v2.vocab import WorkVocabItem
 from ddm_v2.schemas.v2.vocab import (
     CandidateMergeIn,
@@ -74,7 +74,9 @@ async def list_vocab(
     if not include_inactive:
         stmt = stmt.where(WorkVocabItem.is_active.is_(True))
     if kind:
-        stmt = stmt.where(WorkVocabItem.kind == kind)
+        from ddm_v2.services.v2.vocab_kinds import canonical
+
+        stmt = stmt.where(WorkVocabItem.kind == canonical(kind))  # 舊類別名稱仍可查（ADR-043 §5）
     if q:
         # 英文原名移到 name_en 的詞彙也要用英文找得到
         stmt = stmt.where(or_(WorkVocabItem.name_zh.ilike(f"%{q}%"), WorkVocabItem.name_en.ilike(f"%{q}%")))
@@ -128,18 +130,15 @@ async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncS
     zh_changed = payload.name_zh is not None and _norm(payload.name_zh) != _norm(v.name_zh)
     if payload.name_zh is not None and v.status == "candidate":
         # 候選改名：同 SKU 同類不能重名（唯一索引），先查好回 409，不讓 IntegrityError 變 500
-        from ddm_v2.services.v2.vocab_candidate_service import clean_name, normalize
+        from ddm_v2.services.v2.vocab_candidate_service import clean_name
 
         name = clean_name(payload.name_zh)
-        dup = (await session.execute(
-            select(WorkVocabItem.id, WorkVocabItem.name_zh).where(
-                WorkVocabItem.status == "candidate", WorkVocabItem.candidate_sku_id == v.candidate_sku_id,
-                WorkVocabItem.kind == v.kind, WorkVocabItem.deleted_at.is_(None), WorkVocabItem.id != v.id)
-        )).all()
-        if any(normalize(n) == normalize(name) for _i, n in dup):
+        if await _candidate_name_taken(session, v, name, payload.kind or v.kind):
             raise ConflictError("這個 SKU 已有同名的候選物件",
                                 detail={"code": ErrorCode.VOCAB_CANDIDATE_NAME_TAKEN, "id": str(v.id)})
         payload.name_zh = name
+    if payload.kind is not None and payload.kind != v.kind:
+        await _change_kind(session, v, payload.kind, payload.clear_conflicting_zones, user)
     if payload.name_zh is not None:
         v.name_zh = payload.name_zh
     # 人改了中文名，或明確按「確認中文」：不再是「機器翻譯、待覆核」（只改英文名不算看過中文）
@@ -158,6 +157,55 @@ async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncS
         v.is_active = payload.is_active
     await session.flush()
     return await _out_with_state(session, v)
+
+
+async def _candidate_name_taken(session: AsyncSession, v: WorkVocabItem, name: str, kind: str) -> bool:
+    """候選同名唯一（同 SKU；零件與地點同一組，v2_0063）。先查好回 409，不讓 IntegrityError 變 500。"""
+    from ddm_v2.services.v2 import vocab_kinds as vk
+    from ddm_v2.services.v2.vocab_candidate_service import normalize
+
+    group = (vk.PART, vk.PLACE) if kind in (vk.PART, vk.PLACE) else (kind,)
+    dup = (await session.execute(
+        select(WorkVocabItem.name_zh).where(
+            WorkVocabItem.status == "candidate", WorkVocabItem.candidate_sku_id == v.candidate_sku_id,
+            WorkVocabItem.kind.in_(group), WorkVocabItem.deleted_at.is_(None), WorkVocabItem.id != v.id)
+    )).scalars().all()
+    return any(normalize(n) == normalize(name) for n in dup)
+
+
+async def _change_kind(session: AsyncSession, v: WorkVocabItem, kind: str, clear_zones: bool, user: CurrentUser) -> None:
+    """改物件類別（ADR-043 D1）。
+
+    - 候選（只屬於一個 SKU）：analyst 可改。正式詞彙（跨 SKU 共用）：approver 以上；改到或改離工具會改變之後的 LB 匯出
+      （tool-held 判定看 `kind == 'tool'`），畫面先提示。已凍結版本的距離不重算。
+    - 歸區與新類別不符（例：零件改成工具，原本歸在拿料區）：沒帶 `clear_conflicting_zones` → 409 列出幾筆、哪些設置版本；
+      帶了就清掉那些歸區。稽核記一筆。
+    """
+    from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone, ZoneCategory
+    from ddm_v2.services.v2 import vocab_kinds as vk
+    from ddm_v2.services.v2.audit_service import log_audit
+
+    if v.status != "candidate" and not user.has("approver"):
+        raise ForbiddenError("正式詞彙的類別只有 approver 以上能改（會影響所有 SKU）",
+                             detail={"code": ErrorCode.FORBIDDEN, "id": str(v.id)})
+    if v.status == "candidate" and await _candidate_name_taken(session, v, v.name_zh, kind):
+        raise ConflictError("這個 SKU 已有同名的候選物件",
+                            detail={"code": ErrorCode.VOCAB_CANDIDATE_NAME_TAKEN, "id": str(v.id)})
+    rows = (await session.execute(
+        select(SkuObjectZone, ZoneCategory.code).join(SkuZone, SkuZone.id == SkuObjectZone.zone_id)
+        .join(ZoneCategory, ZoneCategory.id == SkuZone.category_id).where(SkuObjectZone.vocab_item_id == v.id)
+    )).all()
+    conflicts = [oz for oz, code in rows if not vk.zone_allowed(kind, code)]
+    if conflicts and not clear_zones:
+        raise ConflictError("改類別後有歸區不符，確認後會清掉這些歸區", detail={
+            "code": ErrorCode.VOCAB_KIND_ZONES_CONFLICT, "id": str(v.id), "count": len(conflicts),
+            "layout_version_ids": sorted({str(oz.layout_version_id) for oz in conflicts})})
+    for oz in conflicts:
+        await session.delete(oz)
+    before = v.kind
+    v.kind = kind
+    await log_audit(session, entity_type="vocab_item", entity_id=v.id, action="kind_change", from_status=before,
+                    to_status=kind, actor=user.employee_no, payload={"cleared_zones": len(conflicts)})
 
 
 @router.delete("/vocab/{item_id}", status_code=204)
@@ -241,7 +289,11 @@ async def merge_candidate_vocab(
     dst = await session.get(WorkVocabItem, payload.into_vocab_id)
     if dst is None or dst.deleted_at is not None:
         raise _vocab_not_found(payload.into_vocab_id)
-    if src.status != "candidate" or dst.status != "active" or not dst.is_active or dst.kind != src.kind:
+    from ddm_v2.services.v2 import vocab_kinds as vk
+
+    # 同一個東西：零件、地點、工具之間可以合併（ADR-043 D5）；手只能併到手
+    same_group = (src.kind == vk.HAND) == (dst.kind == vk.HAND)
+    if src.status != "candidate" or dst.status != "active" or not dst.is_active or not same_group:
         raise ValidationError("只能把候選物件合併到同一類的正式詞彙",
                               detail={"code": ErrorCode.VOCAB_MERGE_INVALID, "id": str(item_id),
                                       "into_vocab_id": str(dst.id)})

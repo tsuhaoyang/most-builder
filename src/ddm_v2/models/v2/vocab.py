@@ -1,4 +1,4 @@
-"""詞彙庫主數據（器具/從/到/物件/元件/手勢）。
+"""詞彙庫主數據（物件：零件／工具／地點，與手；ADR-043 D1）。
 
 依據 data-model-and-storage-spec §3.1。
 - external_code：對外語言中立碼（可空，發碼前）。
@@ -14,11 +14,13 @@ from uuid import UUID
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from ddm_v2.models.v2.base import Base, TimestampMixin, uuid_pk
 
-_KIND_CK = "kind IN ('object','component','tool','from','to','hand')"
+_KIND_CK = "kind IN ('part','tool','place','hand')"  # ADR-043 D1（v2_0063 起）
+# 候選同名唯一：零件與地點同一組（同一個東西只會有一個物件；ADR-043 D5）
+CANDIDATE_NAME_GROUP = "CASE WHEN kind IN ('part','place') THEN 'spatial' ELSE kind END"
 _SOURCE_CK = "source_system IN ('local','mes','erp','plm','imported')"  # 2b: 加 imported（匯入批次建立的詞彙）
 
 
@@ -52,7 +54,15 @@ class WorkVocabItem(Base, TimestampMixin):
             name="candidate_source",
         ),
         Index(
-            "uq_work_vocab_items_candidate_name", "candidate_sku_id", "kind", text("lower(name_zh)"), unique=True,
+            "uq_work_vocab_items_candidate_name", "candidate_sku_id", text(f"({CANDIDATE_NAME_GROUP})"), text("lower(name_zh)"),
+            unique=True,
             postgresql_where=text("status = 'candidate' AND deleted_at IS NULL"),
         ),
     )
+
+    @validates("kind")
+    def _canonical_kind(self, _key: str, value: str) -> str:
+        # 舊類別（object／component／from／to）換成新類別：輸入相容一個版本（ADR-043 §5 第 5 項）
+        from ddm_v2.services.v2.vocab_kinds import canonical
+
+        return canonical(value)

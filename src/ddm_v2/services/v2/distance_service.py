@@ -8,6 +8,16 @@
 ＋人端偏移（`person_offset`，建模政策；ADR-040 起新版本預設身體中心 95 cm，舊版本沒有設定時肩高 140 cm）。物件的位置：
 歸區時有物件座標就用它（`object_coordinate`），否則用所屬區域的中心（`zone_center`，ADR-038 D5.5；中心由 DSX 區域同步而來）。距離一律直線 3D（ADR-031 D5）。
 
+依物件類別找座標（ADR-043 D2）：
+- 地點、工具：它自己的歸區（同上）。
+- 零件當 GM 的目標物（去拿它）：它自己的歸區（拿料區）。
+- 零件其他情況（GM 的從哪裡／到哪裡；CM 的目標物／從哪裡／到哪裡）：零件已在產品上、產品在治具上 → 治具區中心（`fixture_for_part`）。
+  釘住的版本只有一個治具區就用它；多個時用工時表的預設治具（`default_fixture_zone_id`），沒指定 → 需 IE 裁決（`fixture_ambiguous`）；
+  沒有治具區 → 算不出來（`no_fixture_zone`）。
+- 手（到哪裡＝手上）：不是座標 → 需 IE 裁決（`to_hand`）。
+- 起點與終點都是 `fixture_for_part`：A3／M3 不算 0，需 IE 裁決（`same_fixture_endpoints`）。
+- 被合併掉的詞彙（v2_0063、`attributes.merged_into`）用保留者的類別與歸區。
+
 填哪個欄位（D5.6 (b)(c)）：
 - a0／a3：≤ 門檻填 `reach_cm`，> 門檻填 `foot_cm`。
 - a6：≤ 門檻填 `reach_cm`；> 門檻標「需 IE 裁決」（A6 不得填 foot，不自動改填、不歸零）。
@@ -22,7 +32,7 @@ from __future__ import annotations
 import math
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
@@ -34,13 +44,15 @@ from ddm_v2.models.v2.distance import WiRowDistanceSuggestion
 from ddm_v2.models.v2.policy import ModelingPolicyVersion
 from ddm_v2.models.v2.rule_set import RuleSet
 from ddm_v2.models.v2.worksheet import LevelEntry, MostCycle, MostWorksheet, ProcessVersion, WiRow
-from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone
+from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone, ZoneCategory
 from ddm_v2.most_engine import load_rule_set_from_db
 from ddm_v2.schemas.v2.most import CycleIn
 from ddm_v2.schemas.v2.worksheet import LevelFieldsIn, WiRowSaveIn, WorksheetSaveIn
 from ddm_v2.services.v2 import layout_service as ls
+from ddm_v2.services.v2 import vocab_kinds as vk
 from ddm_v2.services.v2.policy_service import distance_settings
 
+FIXTURE_FOR_PART = "fixture_for_part"
 M_MAX_CM = 75.0  # 引擎 ladder 值表上限（超過是錯誤，不是飽和）
 ROUND_DIGITS = 1
 
@@ -77,10 +89,11 @@ class Endpoint:
     vocab_item_id: uuid.UUID | None = None
     zone_id: uuid.UUID | None = None
     point: tuple[float, float, float] | None = None
-    source: str | None = None  # person_offset｜dsx_operator｜zone_center｜object_coordinate
+    source: str | None = None  # person_offset｜dsx_operator｜zone_center｜object_coordinate｜fixture_for_part（ADR-043）
     point_source: str | None = None  # DSX：dsx_zone（區域中心）；舊快照：anchor｜station_local
     layout_version_id: uuid.UUID | None = None  # zone_center 時：中心座標來自哪一版設置
-    reason: str | None = None  # 沒有座標時：endpoint_missing｜not_assigned｜zone_not_synced
+    reason: str | None = None  # 沒有座標時：endpoint_missing｜not_assigned｜zone_not_synced｜no_fixture_zone｜fixture_ambiguous｜to_hand
+    needs_ie: bool = False  # 沒有座標、而且要 IE 裁決（不是「還沒歸區」這種補了就好的情況）
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -119,7 +132,11 @@ def suggest_slot(
     """一格的建議。純函式。`ladder_components` 只用於 m3（該格 ladder 動詞分量的個數）。"""
     if start.point is None or end.point is None:
         missing = start if start.point is None else end
-        return SlotSuggestion(slot, "unavailable", None, None, missing.reason, start, end)
+        return SlotSuggestion(slot, "needs_ie" if missing.needs_ie else "unavailable", None, None, missing.reason,
+                              start, end)
+    if slot in ("a3", "m3") and start.source == end.source == FIXTURE_FOR_PART:
+        # 兩端都是產品上的零件：同一個治具中心，算出來是 0，但實際不是 0（ADR-043 D2）
+        return SlotSuggestion(slot, "needs_ie", None, None, "same_fixture_endpoints", start, end)
     # 用原始距離比門檻與 75 cm，只在記錄與寫入時取到 0.1 cm（不讓取整把 70.04 悄悄算成 ≤ 70）
     raw = math.dist(start.point, end.point)
     d = _round(raw)
@@ -207,6 +224,28 @@ class Locator:
     # 這一版設置的作業員身體中心（DSX 沒給為 None）
     operator: tuple[float, float, float] | None = None
     layout_version_id: uuid.UUID | None = None
+    # ADR-043：詞彙類別、被合併掉的詞彙 → 保留者、區域類型、工時表的預設治具
+    kinds: dict[uuid.UUID, str] = field(default_factory=dict)
+    merged: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
+    zone_types: dict[uuid.UUID, str] = field(default_factory=dict)
+    default_fixture_zone_id: uuid.UUID | None = None
+
+    def canonical(self, vocab_id: uuid.UUID) -> uuid.UUID:
+        return self.merged.get(vocab_id, vocab_id)
+
+    def kind_of(self, vocab_id: uuid.UUID | None) -> str | None:
+        return self.kinds.get(self.canonical(vocab_id)) if vocab_id else None
+
+    def fixture_zone(self) -> tuple[SkuZone | None, str | None]:
+        """(治具區, 找不到時的理由)。"""
+        fx = [z for z in self.zones.values() if self.zone_types.get(z.id) == "fixture"]
+        if self.default_fixture_zone_id is not None:
+            hit = next((z for z in fx if z.id == self.default_fixture_zone_id), None)
+            if hit is not None:
+                return hit, None
+        if len(fx) == 1:
+            return fx[0], None
+        return None, ("no_fixture_zone" if not fx else "fixture_ambiguous")
 
     def person(self, settings: dict[str, Any]) -> Endpoint:
         """人的位置：有 DSX 作業員身體中心就用它，否則用建模政策的人端偏移。"""
@@ -215,10 +254,20 @@ class Locator:
         ox, oy, oz = (float(v) for v in settings["person_offset_cm"])
         return Endpoint("person", point=(ox, oy, oz), source="person_offset")
 
-    def endpoint(self, role: str, vocab_id: uuid.UUID | None) -> Endpoint:
+    def endpoint(self, role: str, vocab_id: uuid.UUID | None, seq: str = "GM") -> Endpoint:
+        """`role`：from｜object｜to（列上的格）；`seq`：GM｜CM。座標依物件類別與角色找（ADR-043 D2，見模組說明）。"""
         if vocab_id is None:
             return Endpoint(role, reason="endpoint_missing")
-        a = self.assignments.get(vocab_id)
+        kind = self.kind_of(vocab_id)
+        if kind == vk.HAND:
+            return Endpoint(role, vocab_id, reason="to_hand", needs_ie=True)
+        if vk.uses_fixture(kind, role, seq):
+            z, why = self.fixture_zone()
+            if z is None:
+                return Endpoint(role, vocab_id, reason=why, needs_ie=why == "fixture_ambiguous")
+            return Endpoint(role, vocab_id, z.id, (float(z.center_x), float(z.center_y), float(z.center_z)),
+                            FIXTURE_FOR_PART, "dsx_zone", self.layout_version_id)
+        a = self.assignments.get(self.canonical(vocab_id))
         if a is None:
             return Endpoint(role, vocab_id, reason="not_assigned")
         if a.object_x is not None and a.object_y is not None and a.object_z is not None:
@@ -231,16 +280,86 @@ class Locator:
                         "zone_center", "dsx_zone", self.layout_version_id)
 
 
-async def locator(session: AsyncSession, layout_version_id: uuid.UUID | None) -> Locator:
-    """某一版設置的物件 → 端點。沒有版本（SKU 還沒有任何設置）時什麼都找不到：端點回 not_assigned。"""
+async def locator(session: AsyncSession, layout_version_id: uuid.UUID | None, ws: MostWorksheet | None = None,
+                  ) -> Locator:
+    """某一版設置的物件 → 端點。沒有版本（SKU 還沒有任何設置）時什麼都找不到：端點回 not_assigned。
+
+    `ws`：載入這份工時表（列與未寫入草稿）用到的詞彙類別、合併對應，與預設治具（ADR-043）。沒給時不知道類別，
+    一律用物件自己的歸區（舊行為）。"""
     if layout_version_id is None:
-        return Locator({}, {}, None, None)
-    zones = {z.id: z for z in await ls.zones_of(session, layout_version_id)}
-    assignments = {a.vocab_item_id: a for a in (await session.execute(
-        select(SkuObjectZone).where(SkuObjectZone.layout_version_id == layout_version_id)
-    )).scalars()}
-    op = ls.operator_point(await ls.get_version(session, layout_version_id))
-    return Locator(zones, assignments, (op["x"], op["y"], op["z"]) if op else None, layout_version_id)
+        loc = Locator({}, {}, None, None)
+    else:
+        zones = {z.id: z for z in await ls.zones_of(session, layout_version_id)}
+        assignments = {a.vocab_item_id: a for a in (await session.execute(
+            select(SkuObjectZone).where(SkuObjectZone.layout_version_id == layout_version_id)
+        )).scalars()}
+        op = ls.operator_point(await ls.get_version(session, layout_version_id))
+        types = dict((await session.execute(
+            select(SkuZone.id, ZoneCategory.code).join(ZoneCategory, ZoneCategory.id == SkuZone.category_id)
+            .where(SkuZone.layout_version_id == layout_version_id)
+        )).all())
+        loc = Locator(zones, assignments, (op["x"], op["y"], op["z"]) if op else None, layout_version_id,
+                      zone_types=types)
+    if ws is not None:
+        loc.default_fixture_zone_id = ws.default_fixture_zone_id
+        await load_vocab(session, loc, await worksheet_vocab_ids(session, ws.id))
+    return loc
+
+
+async def worksheet_vocab_ids(session: AsyncSession, worksheet_id: uuid.UUID) -> set[uuid.UUID]:
+    """工時表列與未寫入草稿用到的詞彙。"""
+    from ddm_v2.models.v2.wi_draft import WiDraftRow
+
+    ids: set[uuid.UUID] = set()
+    for row in (await session.execute(
+        select(*(getattr(WiRow, f) for f in vk.ROW_FIELDS)).where(WiRow.worksheet_id == worksheet_id)
+    )).all():
+        ids.update(v for v in row if v)
+    for content in (await session.execute(
+        select(WiDraftRow.content).where(WiDraftRow.worksheet_id == worksheet_id, WiDraftRow.status != "committed")
+    )).scalars():
+        for f in vk.ROW_FIELDS:
+            raw = (content or {}).get(f)
+            if raw:
+                try:
+                    ids.add(uuid.UUID(str(raw)))
+                except ValueError:
+                    continue
+    return ids
+
+
+async def load_vocab(session: AsyncSession, loc: Locator, ids: set[uuid.UUID]) -> None:
+    """把詞彙類別與合併對應（被併掉的 → 保留者，保留者的類別）載進定位器。"""
+    from ddm_v2.models.v2.vocab import WorkVocabItem
+
+    todo = set(ids) - set(loc.kinds)
+    for _ in range(3):  # merged_into 理論上只有一層；防禦性地多走兩層
+        if not todo:
+            break
+        nxt: set[uuid.UUID] = set()
+        for vid, kind, attrs, deleted in (await session.execute(
+            select(WorkVocabItem.id, WorkVocabItem.kind, WorkVocabItem.attributes, WorkVocabItem.deleted_at)
+            .where(WorkVocabItem.id.in_(list(todo)))
+        )).all():
+            loc.kinds[vid] = kind
+            into = (attrs or {}).get("merged_into") if deleted is not None else None
+            if into:
+                try:
+                    target = uuid.UUID(str(into))
+                except ValueError:
+                    continue
+                loc.merged[vid] = target
+                if target not in loc.kinds:
+                    nxt.add(target)
+        todo = nxt
+    # 多層合併壓平
+    for k in list(loc.merged):
+        seen = {k}
+        t = loc.merged[k]
+        while t in loc.merged and t not in seen:
+            seen.add(t)
+            t = loc.merged[t]
+        loc.merged[k] = t
 
 
 async def ladder_codes(session: AsyncSession, cycles: Sequence[dict[str, Any]], ws: MostWorksheet) -> set[str]:
@@ -263,7 +382,7 @@ async def _compute(
     threshold = float(settings["reach_foot_threshold_cm"])
     # 用這份工時表釘住的設置版本（第一次會釘當時的最新版；SKU 之後出新版不自動變，ADR-041 §3.5 修訂）
     layout_version_id = await ls.ensure_pinned(session, ws, pv)
-    loc = await locator(session, layout_version_id)
+    loc = await locator(session, layout_version_id, ws)
     person = loc.person(settings)
     rows = (await session.execute(
         select(WiRow, MostCycle).join(MostCycle, MostCycle.wi_row_id == WiRow.id)
@@ -273,10 +392,12 @@ async def _compute(
     out: dict[uuid.UUID, list[SlotSuggestion]] = {}
     for wr, cyc in rows:
         cycle = cyc.slot_inputs or {}
-        origin = loc.endpoint("from", wr.from_vocab_id) if wr.from_vocab_id else loc.endpoint("object", wr.object_vocab_id)
-        destination = loc.endpoint("to", wr.to_vocab_id)
+        seq = cyc.seq_kind or cycle.get("seq") or "GM"
+        origin = (loc.endpoint("from", wr.from_vocab_id, seq) if wr.from_vocab_id
+                  else loc.endpoint("object", wr.object_vocab_id, seq))
+        destination = loc.endpoint("to", wr.to_vocab_id, seq)
         n_ladder = sum(1 for c in ((cycle.get("m3") or {}).get("m_components") or []) if c.get("verb_code") in ladder)
-        out[wr.id] = suggest_row(cyc.seq_kind or cycle.get("seq") or "GM", person=person, origin=origin,
+        out[wr.id] = suggest_row(seq, person=person, origin=origin,
                                  destination=destination, threshold_cm=threshold, ladder_components=n_ladder)
     return out, settings, layout_version_id, policy.id if policy else None
 

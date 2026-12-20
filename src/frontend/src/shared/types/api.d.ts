@@ -2257,6 +2257,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/worksheets/{worksheet_id}/default-fixture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Default Fixture
+         * @description 工時表的預設治具（ADR-043 D2）：釘住的版本有多個治具區時，零件在產品上（被組裝、CM 的目標物）的座標用它。`zone_id=null` 清掉。
+         */
+        put: operations["set_default_fixture_api_v2_worksheets__worksheet_id__default_fixture_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/skus/{sku_id}/layouts": {
         parameters: {
             query?: never;
@@ -2679,8 +2699,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /** Kind */
-            kind: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "part" | "tool" | "place" | "hand";
             /** Name Zh */
             name_zh: string;
             /** Name En */
@@ -2875,6 +2898,24 @@ export interface components {
             frequency: number;
             /** Simo Group Id */
             simo_group_id?: string | null;
+        };
+        /**
+         * DefaultFixtureIn
+         * @description 工時表的預設治具（ADR-043 D2）。null＝清掉。
+         */
+        DefaultFixtureIn: {
+            /** Zone Id */
+            zone_id: string | null;
+        };
+        /** DefaultFixtureOut */
+        DefaultFixtureOut: {
+            /**
+             * Worksheet Id
+             * Format: uuid
+             */
+            worksheet_id: string;
+            /** Default Fixture Zone Id */
+            default_fixture_zone_id: string | null;
         };
         /**
          * DefaultRuleSetInfo
@@ -3101,13 +3142,23 @@ export interface components {
             /** Name En */
             name_en: string | null;
             /** Roles */
-            roles: ("object" | "from" | "to" | "tool")[];
+            roles: ("object" | "component" | "from" | "to" | "tool")[];
             /** Draft Count */
             draft_count: number;
             /** Zone Id */
             zone_id: string | null;
             /** Candidate */
             candidate: boolean;
+            /**
+             * Needs Zone
+             * @default true
+             */
+            needs_zone: boolean;
+            /**
+             * Zone Ok
+             * @default true
+             */
+            zone_ok: boolean;
         };
         /** DraftObjectsOut */
         DraftObjectsOut: {
@@ -3125,6 +3176,13 @@ export interface components {
             objects: components["schemas"]["DraftObjectOut"][];
             /** Drafts Without Object */
             drafts_without_object: number;
+            /**
+             * Fixture Zone Ids
+             * @default []
+             */
+            fixture_zone_ids: string[];
+            /** Default Fixture Zone Id */
+            default_fixture_zone_id?: string | null;
         };
         /** DraftSlotOut */
         DraftSlotOut: {
@@ -4653,7 +4711,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "object" | "component" | "tool" | "from" | "to" | "hand";
+            kind: "part" | "tool" | "place" | "hand" | "object" | "component" | "from" | "to";
             /** Name Zh */
             name_zh: string;
             /** Name En */
@@ -4677,8 +4735,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /** Kind */
-            kind: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "part" | "tool" | "place" | "hand";
             /** Name Zh */
             name_zh: string;
             /** Name En */
@@ -4712,6 +4773,13 @@ export interface components {
              * @default false
              */
             confirm_name_zh: boolean;
+            /** Kind */
+            kind?: ("part" | "tool" | "place" | "hand" | "object" | "component" | "from" | "to") | null;
+            /**
+             * Clear Conflicting Zones
+             * @default false
+             */
+            clear_conflicting_zones: boolean;
             /** Name Zh */
             name_zh?: string | null;
             /** Name En */
@@ -10312,6 +10380,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorksheetObjectsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_default_fixture_api_v2_worksheets__worksheet_id__default_fixture_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DefaultFixtureIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultFixtureOut"];
                 };
             };
             /** @description Validation Error */

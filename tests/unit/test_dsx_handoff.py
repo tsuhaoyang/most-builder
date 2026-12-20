@@ -94,7 +94,7 @@ def test_limits_in_the_checker_equal_the_limits_in_most():
 
 
 def _full() -> dict:
-    return json.loads((HANDOFF / "fixtures" / "valid" / "full_five_zone_types.json").read_text(encoding="utf-8"))
+    return json.loads((HANDOFF / "fixtures" / "valid" / "full_four_zone_types.json").read_text(encoding="utf-8"))
 
 
 def _mutations():

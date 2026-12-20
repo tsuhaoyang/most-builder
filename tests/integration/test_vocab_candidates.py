@@ -190,8 +190,10 @@ async def test_vocab_list_hides_candidates_unless_sku_given(client, db_session):
     assert name not in names(await client.get("/api/v2/vocab", params={"q": name}))
     assert name in names(await client.get("/api/v2/vocab", params={"q": name, "sku_id": str(sku.id)}))
     assert name not in names(await client.get("/api/v2/vocab", params={"q": name, "sku_id": str(sku2.id)}))
-    bad = await client.post("/api/v2/vocab", json={"kind": "hand", "name_zh": "x", "candidate_sku_id": str(sku.id)})
+    bad = await client.post("/api/v2/vocab", json={"kind": "gadget", "name_zh": "x", "candidate_sku_id": str(sku.id)})
     assert bad.status_code == 422
+    # 舊類別名稱輸入仍收，回應給新類別（ADR-043 §5）
+    assert r.json()["kind"] == "part"
     missing = await client.post("/api/v2/vocab", json={"kind": "object", "name_zh": "x",
                                                       "candidate_sku_id": str(uuid.uuid4())})
     assert missing.status_code == 404
@@ -242,8 +244,8 @@ async def test_merge_repoints_rows_records_alias_and_old_id_still_saves(client, 
 
     assert (await client.post(f"/api/v2/vocab/{cand['id']}/merge", json={"into_vocab_id": str(target.id)},
                               headers=await _viewer(client))).status_code == 403
-    tool = await _active(db_session, "tool", _uniq("起子"))
-    bad = await client.post(f"/api/v2/vocab/{cand['id']}/merge", json={"into_vocab_id": str(tool.id)})
+    hand = await _active(db_session, "hand", _uniq("左手"))  # 零件、地點、工具之間可併（ADR-043 D5）；手不行
+    bad = await client.post(f"/api/v2/vocab/{cand['id']}/merge", json={"into_vocab_id": str(hand.id)})
     assert bad.status_code == 422 and bad.json()["error"]["detail"]["code"] == "VOCAB_MERGE_INVALID"
     ok = await client.post(f"/api/v2/vocab/{cand['id']}/merge", json={"into_vocab_id": str(target.id)})
     assert ok.status_code == 200 and ok.json()["id"] == str(target.id), ok.text
@@ -473,8 +475,8 @@ async def test_poc006_from_sentence_links_stated_locations_and_drops_inferred_on
             "模型自報「明寫」也不信：原句沒有就丟"
         vf = await db_session.get(WorkVocabItem, uuid.UUID(c["from_vocab_id"]))
         vc = await db_session.get(WorkVocabItem, uuid.UUID(c["component_vocab_id"]))
-        assert (vf.kind, vf.candidate_source) == ("from", "ai")
-        assert (vc.kind, vc.candidate_source) == ("component", "ai")
+        assert (vf.kind, vf.candidate_source) == ("place", "ai")
+        assert (vc.kind, vc.candidate_source) == ("part", "ai")
     finally:
         rt.reset_for_tests()
 

@@ -133,7 +133,7 @@ function install(page: Page, fake: FakeDistance) {
       return json(route, { worksheet_id: WS, sku_id: SKU, objects: [], drafts_without_object: 0 })
     if (path === `/api/v2/worksheets/${WS}/objects`)
       return json(route, { worksheet_id: WS, sku_id: SKU, layout_version_id: fake.pinnedId, objects: [
-        { vocab_item_id: VOCAB, kind: 'object', name_zh: '螺絲', name_en: 'Screw', roles: ['object'], row_count: 2,
+        { vocab_item_id: VOCAB, kind: 'part', name_zh: '螺絲', name_en: 'Screw', roles: ['object'], row_count: 2,
           zone_id: fake.assignments[VOCAB] ?? null },
       ] })
     if (path === '/api/v2/zone-categories') return json(route, [CAT])
@@ -469,14 +469,14 @@ test('步驟 4 列出候選物件，合併到相近的正式詞彙（ADR-040 D2�
   const fake = new FakeDistance()
   fake.rows.forEach((r) => { r.distance_status = 'manual' })
   await install(page, fake)
-  let cands = [{ id: 'c-1', kind: 'object', name_zh: '螺絲M3', name_en: null, candidate_source: 'ai_inferred', row_count: 2, draft_row_count: 1,
+  let cands = [{ id: 'c-1', kind: 'part', name_zh: '螺絲M3', name_en: null, candidate_source: 'ai_inferred', row_count: 2, draft_row_count: 1,
     similar: [{ id: VOCAB, name_zh: '螺絲', name_en: null }] }]
   const merges: unknown[] = []
   await page.route(`**/api/v2/worksheets/${WS}/candidate-vocab`, (route) => route.fulfill({ json: cands }))
   await page.route('**/api/v2/vocab/c-1/merge', (route) => {
     merges.push(JSON.parse(route.request().postData() ?? '{}'))
     cands = []
-    return route.fulfill({ json: { id: VOCAB, kind: 'object', name_zh: '螺絲', name_en: null, external_code: null,
+    return route.fulfill({ json: { id: VOCAB, kind: 'part', name_zh: '螺絲', name_en: null, external_code: null,
       source_system: 'local', is_active: true, status: 'active', candidate_source: null } })
   })
   await enterWorkspace(page)
@@ -484,7 +484,7 @@ test('步驟 4 列出候選物件，合併到相近的正式詞彙（ADR-040 D2�
   const panel = page.getByTestId('candidate-vocab')
   await expect(panel.getByTestId('candidate-c-1')).toContainText('螺絲M3')
   await expect(panel.getByTestId('candidate-c-1')).toContainText('AI 推定')
-  await expect(panel.getByTestId('candidate-c-1')).toContainText('目標物')
+  await expect(panel.getByTestId('candidate-c-1')).toContainText('零件')
   await panel.getByTestId(`candidate-merge-c-1-${VOCAB}`).click()
   await expect(panel.getByTestId('candidate-vocab-empty')).toBeVisible()
   expect(merges).toEqual([{ into_vocab_id: VOCAB }])
@@ -499,7 +499,7 @@ test('步驟 6 候選物件補翻譯名稱：待翻譯 → 機器翻譯待覆核
   let down = true
   const calls: unknown[] = []
   await page.route(`**/api/v2/worksheets/${WS}/candidate-vocab`, (route) => route.fulfill({ json: [{
-    id: 'c-1', kind: 'object', name_zh: '機箱', name_en: state === 'machine' ? 'Chassis' : null, name_en_state: state,
+    id: 'c-1', kind: 'part', name_zh: '機箱', name_en: state === 'machine' ? 'Chassis' : null, name_en_state: state,
     candidate_source: 'manual', row_count: 1, draft_row_count: 0, similar: [] }] }))
   await page.route('**/api/v2/vocab/translate-names', (route) => {
     calls.push(JSON.parse(route.request().postData() ?? '{}'))
@@ -525,7 +525,7 @@ test('步驟 6 候選物件補翻譯名稱：待翻譯 → 機器翻譯待覆核
   const patches: unknown[] = []
   await page.route('**/api/v2/vocab/c-1', (route) => {
     patches.push(JSON.parse(route.request().postData() ?? '{}'))
-    return route.fulfill({ json: { id: 'c-1', kind: 'object', name_zh: '機箱', name_en: 'Server chassis', external_code: null,
+    return route.fulfill({ json: { id: 'c-1', kind: 'part', name_zh: '機箱', name_en: 'Server chassis', external_code: null,
       source_system: 'local', is_active: true, status: 'candidate', candidate_source: 'manual', name_en_state: 'unverified',
       name_zh_machine: false } })
   })
@@ -542,13 +542,13 @@ test('名稱本身是英文的候選：中文名標「機器翻譯、待覆核�
   await install(page, fake)
   let machine = true
   await page.route(`**/api/v2/worksheets/${WS}/candidate-vocab`, (route) => route.fulfill({ json: [{
-    id: 'c-2', kind: 'object', name_zh: 'SATA 線', name_en: 'SATA Cable', name_en_state: 'original', name_zh_machine: machine,
+    id: 'c-2', kind: 'part', name_zh: 'SATA 線', name_en: 'SATA Cable', name_en_state: 'original', name_zh_machine: machine,
     candidate_source: 'ai', row_count: 1, draft_row_count: 0, similar: [] }] }))
   const patches: unknown[] = []
   await page.route('**/api/v2/vocab/c-2', (route) => {
     patches.push(JSON.parse(route.request().postData() ?? '{}'))
     machine = false
-    return route.fulfill({ json: { id: 'c-2', kind: 'object', name_zh: 'SATA 線', name_en: 'SATA Cable', external_code: null,
+    return route.fulfill({ json: { id: 'c-2', kind: 'part', name_zh: 'SATA 線', name_en: 'SATA Cable', external_code: null,
       source_system: 'local', is_active: true, status: 'candidate', candidate_source: 'ai', name_en_state: 'unverified',
       name_zh_machine: false } })
   })
@@ -582,9 +582,9 @@ test('步驟 2 解析結果 → 步驟 3 物件複選歸區、自動算 A、B �
   await page.route(`**/api/v2/worksheets/${WS}/drafts`, (route) => route.fulfill({ json: { worksheet_id: WS, items: drafts } }))
   await page.route(`**/api/v2/worksheets/${WS}/drafts/objects`, (route) => route.fulfill({ json: {
     worksheet_id: WS, sku_id: SKU, drafts_without_object: 1, objects: [
-      { vocab_item_id: 'v-bin', kind: 'from', name_zh: '料盒', name_en: null, roles: ['from'], draft_count: 2,
+      { vocab_item_id: 'v-bin', kind: 'place', name_zh: '料盒', name_en: null, roles: ['from'], draft_count: 2,
         zone_id: fake.assignments['v-bin'] ?? null, candidate: true },
-      { vocab_item_id: VOCAB, kind: 'object', name_zh: '螺絲', name_en: null, roles: ['object'], draft_count: 2,
+      { vocab_item_id: VOCAB, kind: 'part', name_zh: '螺絲', name_en: null, roles: ['object'], draft_count: 2,
         zone_id: fake.assignments[VOCAB] ?? null, candidate: false }] } }))
   await page.route(`**/api/v2/worksheets/${WS}/drafts/compute-distances`, (route) => {
     computes.push(JSON.parse(route.request().postData() ?? '{}'))
@@ -637,4 +637,77 @@ test('步驟 2 解析結果 → 步驟 3 物件複選歸區、自動算 A、B �
   await page.getByTestId('compute-to-review').click()
   await expect(page.getByTestId('ws-step-4')).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByTestId('draft-area')).toBeVisible()
+})
+
+test('步驟 3：一個物件只出現一次、零件只當到哪裡用治具區、歸錯區要重歸、候選改類別、多治具指定預設（ADR-043 D1–D3）', async ({ page }) => {
+  const fake = new FakeDistance()
+  const cats = [CAT, { ...CAT, id: 'cat-tool', code: 'tool', name_zh: '工具區' }, { ...CAT, id: 'cat-fix', code: 'fixture', name_zh: '治具區' }]
+  fake.versions.push({ id: 'lv-1', version_no: 1, base: null, zones: [
+    { id: 'z-pick', layout_version_id: 'lv-1', category_id: 'cat-pick', name: '拿料區', dsx_zone_code: 'PICK', center: { x: 30, y: 20, z: 90 }, dsx_objects: [] },
+    { id: 'z-tool', layout_version_id: 'lv-1', category_id: 'cat-tool', name: '工具區', dsx_zone_code: 'TOOL', center: { x: -30, y: 20, z: 100 }, dsx_objects: [] },
+    { id: 'z-fix1', layout_version_id: 'lv-1', category_id: 'cat-fix', name: '治具一', dsx_zone_code: 'FIX1', center: { x: 0, y: 40, z: 90 }, dsx_objects: [] },
+    { id: 'z-fix2', layout_version_id: 'lv-1', category_id: 'cat-fix', name: '治具二', dsx_zone_code: 'FIX2', center: { x: 0, y: 60, z: 90 }, dsx_objects: [] },
+  ] })
+  let kind = 'part'
+  let fixture: string | null = null
+  const patches: unknown[] = []
+  const fixtures: unknown[] = []
+  await install(page, fake)
+  await page.route('**/api/v2/zone-categories', (route) => route.fulfill({ json: cats }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts`, (route) => route.fulfill({ json: { worksheet_id: WS, items: [] } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/compute-distances`, (route) => route.fulfill({ json: { worksheet_id: WS, rows: [] } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/objects`, (route) => route.fulfill({ json: {
+    worksheet_id: WS, sku_id: SKU, drafts_without_object: 0, fixture_zone_ids: ['z-fix1', 'z-fix2'], default_fixture_zone_id: fixture,
+    objects: [
+      { vocab_item_id: 'v-rail', kind: 'part', name_zh: '滑軌', name_en: null, roles: ['object', 'to'], draft_count: 9,
+        zone_id: 'z-pick', candidate: false, needs_zone: true, zone_ok: true },
+      { vocab_item_id: 'v-board', kind: 'part', name_zh: '主板', name_en: null, roles: ['to'], draft_count: 2,
+        zone_id: null, candidate: false, needs_zone: false, zone_ok: true },
+      { vocab_item_id: 'v-screw', kind: 'part', name_zh: '螺絲', name_en: null, roles: ['object'], draft_count: 3,
+        zone_id: 'z-tool', candidate: false, needs_zone: true, zone_ok: false },
+      { vocab_item_id: 'c-driver', kind, name_zh: '電動起子', name_en: null, roles: ['object'], draft_count: 1,
+        zone_id: kind === 'part' ? 'z-pick' : null, candidate: true, needs_zone: true, zone_ok: true },
+    ] } }))
+  await page.route('**/api/v2/vocab/c-driver', (route) => {
+    const b = JSON.parse(route.request().postData() ?? '{}')
+    patches.push(b)
+    if (!b.clear_conflicting_zones) return route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: 'x',
+      detail: { code: 'VOCAB_KIND_ZONES_CONFLICT', count: 1, layout_version_ids: ['lv-1'] } } } })
+    kind = b.kind
+    return route.fulfill({ json: { id: 'c-driver', kind } })
+  })
+  await page.route(`**/api/v2/worksheets/${WS}/default-fixture`, (route) => {
+    fixture = JSON.parse(route.request().postData() ?? '{}').zone_id
+    fixtures.push(fixture)
+    return route.fulfill({ json: { worksheet_id: WS, default_fixture_zone_id: fixture } })
+  })
+  await page.goto('/')
+  await page.waitForLoadState('networkidle')
+  await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
+  await page.getByText('距離測試').click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.getByTestId('ws-step-3').click()
+
+  const objs = page.getByTestId('zoning-object')
+  await expect(objs).toHaveCount(4)
+  await expect(page.getByTestId('zoning-counts')).toContainText('1 個要處理')  // 只有歸錯區的螺絲
+  await expect(objs.filter({ hasText: '滑軌' })).toContainText('目標物/到哪裡')
+  await expect(objs.filter({ hasText: '主板' }).getByTestId('zoning-zone-name')).toHaveText('用治具區座標')
+  await expect(objs.filter({ hasText: '螺絲' }).getByTestId('zoning-zone-name')).toContainText('需重新歸區')
+  await page.getByTestId('zoning-filter-unassigned').click()
+  await expect(objs).toHaveCount(1)
+  await page.getByTestId('zoning-filter-all').click()
+  // 勾了零件：區域只剩拿料區
+  await objs.filter({ hasText: '螺絲' }).getByTestId('zoning-pick').check()
+  await expect(page.getByTestId('zoning-zone').locator('option')).toHaveText(['未歸區', '拿料區 · PICK'])
+  // 正式詞彙的類別在主數據頁改；候選可以在這裡改，歸區不符時先問
+  await expect(objs.filter({ hasText: '滑軌' }).locator('select[data-testid=zoning-kind]')).toHaveCount(0)
+  page.once('dialog', (d) => void d.accept())
+  await objs.filter({ hasText: '電動起子' }).getByTestId('zoning-kind').selectOption('tool')
+  await expect(page.getByTestId('zoning-msg')).toContainText('已改類別')
+  expect(patches).toEqual([{ kind: 'tool', clear_conflicting_zones: false }, { kind: 'tool', clear_conflicting_zones: true }])
+  // 多個治具區：指定預設治具
+  await page.getByTestId('zoning-fixture-select').selectOption('z-fix2')
+  await expect(page.getByTestId('zoning-msg')).toContainText('已設定預設治具')
+  expect(fixtures).toEqual(['z-fix2'])
 })

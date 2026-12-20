@@ -625,7 +625,7 @@ test('草稿用到詞彙清單裡沒有的候選物件：重讀詞彙一次，�
   await page.route('**/api/v2/vocab**', (route) => {
     vocabCalls += 1
     // 第一次讀還沒有（解析時才在後端建出），第二次就有了
-    return route.fulfill({ json: vocabCalls === 1 ? [] : [{ id: 'v-new', kind: 'object', name_zh: '新物件甲', status: 'candidate' }] })
+    return route.fulfill({ json: vocabCalls === 1 ? [] : [{ id: 'v-new', kind: 'part', name_zh: '新物件甲', status: 'candidate' }] })
   })
   await enterWorkspace(page)
   await expect(page.getByTestId('draft-narr').first()).toContainText('新物件甲')
@@ -816,17 +816,17 @@ test('從哪裡／目標物／元件／到哪裡改成點選開視窗搜尋：�
   fake.add({ cycle: GM, narrative: '只有一列' })
   await install(page, fake)
   await page.route('**/api/v2/vocab**', (route) => route.fulfill({ json: [
-    { id: 'v-a', kind: 'from', name_zh: '料架', name_en: 'Rack', status: 'active' },
-    { id: 'v-b', kind: 'from', name_zh: '料盒', name_en: 'Bin', status: 'active' },
-    { id: 'v-c', kind: 'from', name_zh: '工具架', name_en: 'Tool rack', status: 'candidate' },
-    { id: 'v-d', kind: 'to', name_zh: '主板', name_en: 'Motherboard', status: 'active' },
+    { id: 'v-a', kind: 'place', name_zh: '料架', name_en: 'Rack', status: 'active' },
+    { id: 'v-b', kind: 'place', name_zh: '料盒', name_en: 'Bin', status: 'active' },
+    { id: 'v-c', kind: 'place', name_zh: '工具架', name_en: 'Tool rack', status: 'candidate' },
+    { id: 'v-d', kind: 'hand', name_zh: '左手', name_en: 'Left hand', status: 'active' },  // 手只能當到哪裡
   ] }))
   await enterWorkspace(page)
   await page.getByTestId('draft-edit').first().click()
   const drawer = page.getByTestId('row-drawer')
   await drawer.getByTestId('picker-from').click()
   const dlg = page.getByTestId('picker-dialog')
-  await expect(dlg.getByTestId('picker-option')).toHaveCount(3)  // 只列這一類
+  await expect(dlg.getByTestId('picker-option')).toHaveCount(3)  // 只列這一格可選的類別（ADR-043 D2：從哪裡不可選手）
   await dlg.getByTestId('picker-search').fill('rack')            // 英文也比對
   await expect(dlg.getByTestId('picker-option')).toHaveCount(2)
   await expect(dlg.getByTestId('picker-option').last()).toContainText('候選')

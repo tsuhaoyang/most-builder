@@ -1,7 +1,7 @@
 """區域類型、設置版本裡的區域、物件歸區（ADR-038 D5；ADR-041 §3.5 修訂／migration v2_0060）。
 
 一個 SKU 一個標準工作站（D5.1）；工作站的設置是**版本**（`layout.SkuLayoutVersion`，不可變）。區域屬於版本，
-編號是 DSX 的區域編號，類型固定五種（`ZONE_TYPES`），不提供手動新增。座標是站內局部座標（公分，原點＝作業員站位），
+編號是 DSX 的區域編號，類型固定（新擷取四種 `ZONE_TYPES`；既有版本另可有舊的組裝區，`ZONE_TYPES_READ`），不提供手動新增。座標是站內局部座標（公分，原點＝作業員站位），
 只來自 DSX 回報、使用者按「擷取目前設置」存成的版本（I6）。物件歸區按版本記，可編輯。
 """
 from __future__ import annotations
@@ -30,8 +30,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from ddm_v2.models.v2.base import Base, uuid_pk
 
-# ADR-041 §3.5：固定五種區域類型（DSX 回的 type 必須是其中之一）
-ZONE_TYPES = ("pick", "assembly", "tool", "trash", "fixture")
+# ADR-043 D3：DSX 回的 type 只收四種（拿料、工具、治具、垃圾）；組裝在產品上、產品在治具上，不需要組裝區。
+# 既有設置版本不可變，舊的 `assembly` 區域保留可讀（CHECK 仍允許，只為既有版本）。
+ZONE_TYPES = ("pick", "tool", "trash", "fixture")
+ZONE_TYPES_READ = ("pick", "assembly", "tool", "trash", "fixture")
 
 
 def _now_col() -> Mapped[datetime]:

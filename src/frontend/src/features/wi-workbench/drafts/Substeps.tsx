@@ -4,7 +4,9 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
-import { useWorksheetLayout, useZoneMutations } from '../distance/api'
+import { useCategories, useWorksheetLayout, useZoneMutations } from '../distance/api'
+import { ApiError } from '../../../shared/api/client'
+import { zoneAllowed } from '../../../shared/vocab/kinds'
 import { LayoutBlock } from '../distance/LayoutBlock'
 import { MsgLine, dynKey, type Msg } from '../distance/DistancePanel'
 import { useRowNarr } from '../useRowNarr'
@@ -92,13 +94,46 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
   const [zone, setZone] = useState('')
   const [msg, setMsg] = useState<Msg>(null)
   const all = objects.data?.objects ?? []
-  const unassigned = all.filter(o => !o.zone_id).length
-  // 篩選（ADR-041 §2.5）：全部、未歸區（「AI 推定」已移除：推定的位置不再進草稿，ADR-043 D4）
+  // 要處理的：要歸區卻沒歸、歸到類別不符的區域（ADR-043 D1；零件只當到哪裡等時用治具區，不必歸區）
+  const todo = (o: (typeof all)[number]) => (o.needs_zone !== false && !o.zone_id) || o.zone_ok === false
+  const unassigned = all.filter(todo).length
+  // 篩選（ADR-041 §2.5）：全部、待處理（「AI 推定」已移除：推定的位置不再進草稿，ADR-043 D4）
   const [filter, setFilter] = useState<'all' | 'unassigned'>('all')
-  const list = all.filter(o => filter === 'all' || !o.zone_id)
+  const list = all.filter(o => filter === 'all' || todo(o))
   // 只對看得到的物件動作（切了篩選，看不到的勾選不算）
   const shown = new Set(list.map(o => o.vocab_item_id))
   const pickedShown = [...picked].filter(id => shown.has(id))
+  // 區域選單只列勾選的物件都能歸的區域（零件只能拿料區、工具只能工具區）
+  const categories = useCategories()
+  const catCode = new Map((categories.data ?? []).map(c => [c.id, c.code]))
+  const pickedKinds = all.filter(o => pickedShown.includes(o.vocab_item_id)).map(o => o.kind)
+  const zoneChoices = zoneList.filter(z => pickedKinds.every(k => zoneAllowed(k, catCode.get(z.category_id) ?? '')))
+  const fixtures = objects.data?.fixture_zone_ids ?? []
+
+  async function changeKind(id: string, kind: string) {
+    setMsg(null)
+    try {
+      await m.setKind.mutateAsync({ id, kind, clear: false })
+    } catch (e) {
+      const det = e instanceof ApiError ? ((e.detail as { detail?: { code?: string; count?: number } } | null)?.detail ?? null) : null
+      if (det?.code !== 'VOCAB_KIND_ZONES_CONFLICT') { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }); return }
+      if (!window.confirm(t('workbench.substep.kindClearsZones', { count: det.count ?? 1 }))) return
+      try { await m.setKind.mutateAsync({ id, kind, clear: true }) } catch (e2) {
+        setMsg({ kind: 'err', text: resolveErrorMessage(e2, i18n) }); return
+      }
+    }
+    try { await compute.mutateAsync(undefined) } catch { /* 重算失敗不影響改類別；下方「計算」可再試 */ }
+    setMsg({ kind: 'ok', text: t('workbench.substep.kindChanged') })
+  }
+
+  async function setFixture(zoneId: string) {
+    setMsg(null)
+    try {
+      await m.defaultFixture.mutateAsync(zoneId || null)
+      await compute.mutateAsync(undefined)
+      setMsg({ kind: 'ok', text: t('workbench.substep.fixtureSet') })
+    } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }) }
+  }
 
   async function assign(zoneId: string | null, ids: string[]) {
     setMsg(null)
@@ -147,13 +182,26 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
           </p>
         )}
         <MsgLine msg={msg} id="zoning-msg" />
+        {fixtures.length > 1 && (
+          <label className="flex flex-wrap items-center gap-2 text-sm" data-testid="zoning-fixture">
+            <span>{t('workbench.substep.defaultFixture')}</span>
+            <select className="border rounded px-1 py-0.5" value={objects.data?.default_fixture_zone_id ?? ''}
+              disabled={!editable || m.defaultFixture.isPending} data-testid="zoning-fixture-select"
+              onChange={e => void setFixture(e.target.value)}>
+              <option value="">{t('workbench.substep.defaultFixtureNone')}</option>
+              {zoneList.filter(z => fixtures.includes(z.id)).map(z => (
+                <option key={z.id} value={z.id}>{`${z.name} · ${z.dsx_zone_code}`}</option>))}
+            </select>
+            <span className="text-xs text-slate-500">{t('workbench.substep.defaultFixtureHint')}</span>
+          </label>
+        )}
         {editable && list.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span>{t('workbench.substep.picked', { count: pickedShown.length })}</span>
             <select className="border rounded px-1 py-0.5" value={zone} onChange={e => setZone(e.target.value)} data-testid="zoning-zone">
               <option value="">{t('workbench.distance.objects.noZone')}</option>
               {/* 只列這份工時表釘住的設置版本的區域（ADR-041 §3.5 修訂）；選項附 DSX 編號，同名也分得出來 */}
-              {zoneList.map(z => <option key={z.id} value={z.id}>{`${z.name} · ${z.dsx_zone_code}`}</option>)}
+              {zoneChoices.map(z => <option key={z.id} value={z.id}>{`${z.name} · ${z.dsx_zone_code}`}</option>)}
             </select>
             <button type="button" className="px-2 py-1 bg-blue-600 text-white rounded disabled:opacity-40" data-testid="zoning-assign"
               disabled={!pickedShown.length || !zone || m.assign.isPending || compute.isPending} onClick={() => void assign(zone, pickedShown)}>
@@ -174,11 +222,23 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
                 {i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh}
                 {o.candidate && <span className="ml-1 text-xs text-slate-500">{t('workbench.slot.candidateTag')}</span>}
               </span>
+              {/* 類別（ADR-043 D1）：候選可在這裡改；正式詞彙在主數據頁改（approver） */}
+              {editable && o.candidate
+                ? <select className="text-xs border rounded px-1" value={o.kind} data-testid="zoning-kind"
+                    aria-label={t('workbench.substep.kindLabel')} disabled={m.setKind.isPending}
+                    onChange={e => void changeKind(o.vocab_item_id, e.target.value)}>
+                    {(['part', 'tool', 'place'] as const).map(k => <option key={k} value={k}>{t(`workbench.substep.kind.${k}`)}</option>)}
+                  </select>
+                : <span className="text-xs px-1 rounded bg-slate-100 text-slate-600" data-testid="zoning-kind">
+                    {t(dynKey(i18n, 'workbench.substep.kind', o.kind))}</span>}
               <span className="text-xs text-slate-400">
                 {t('workbench.substep.usage', { roles: o.roles.map(r => t(`workbench.substep.role.${r}`)).join('/'), count: o.draft_count })}
               </span>
-              <span className={`text-xs ${o.zone_id ? 'text-slate-600' : 'text-amber-700'}`} data-testid="zoning-zone-name">
-                {o.zone_id ? (zoneList.find(z => z.id === o.zone_id)?.name ?? '—') : t('workbench.substep.notAssigned')}
+              <span className={`text-xs ${o.zone_ok === false ? 'text-red-700' : o.zone_id || o.needs_zone === false ? 'text-slate-600' : 'text-amber-700'}`}
+                data-testid="zoning-zone-name" title={o.needs_zone === false ? t('workbench.substep.usesFixtureHint') : undefined}>
+                {o.zone_id ? (zoneList.find(z => z.id === o.zone_id)?.name ?? '—')
+                  : o.needs_zone === false ? t('workbench.substep.usesFixture') : t('workbench.substep.notAssigned')}
+                {o.zone_ok === false && ` · ${t('workbench.substep.rezone')}`}
               </span>
             </li>
           ))}
