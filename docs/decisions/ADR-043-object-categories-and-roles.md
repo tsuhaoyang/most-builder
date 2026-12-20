@@ -2,8 +2,8 @@
 
 ## 狀態
 
-🟡 **proposed**（2026-12-18 起草；方向由 Howard 2026-12-18 驗收時逐項決定，見 §7；已經 spatial-distance、nlp-compiler 領域審查一輪並修訂；
-待核可全文與 §8 待確認項）。上線前實作，分三段上線：D4 → D1–D3（含搬移）→ D5。
+🟢 **accepted**（2026-12-20，Howard 核可全文與 §8 五項建議）。2026-12-18 起草；方向由 Howard 2026-12-18 驗收時逐項決定（§7）；
+經 spatial-distance、nlp-compiler 領域審查一輪並修訂。上線前實作，分三段上線：D4 → D1–D3（含搬移）→ D5。
 
 - **關聯與修訂範圍**（對既有不變量的逐條影響見 §6）：
   - [ADR-040](ADR-040-zone-first-parse-candidate-objects-bilingual.md)：**取代 D1 追記〈推定的 from／to〉**（D4）；
