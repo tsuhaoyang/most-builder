@@ -17,17 +17,20 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ddm_v2.models.v2.vocab import LEGACY_KINDS
+
 PART, TOOL, PLACE, HAND = "part", "tool", "place", "hand"
 KINDS: tuple[str, ...] = (PART, TOOL, PLACE, HAND)
-# 舊類別 → 新類別（輸入相容；資料已由 migration v2_0063 換掉）
-LEGACY_KINDS: dict[str, str] = {"object": PART, "component": PART, "from": PLACE, "to": PLACE}
+# 同名就是同一個東西（比對、候選同名檢查用）：零件、地點、工具一組；手自己一組。
+# 唯一索引只涵蓋零件與地點（v2_0063；工具不與零件、地點合併，避免改變 LB 的工具持有判定）。
+MATCH_GROUP: tuple[str, ...] = (PART, PLACE, TOOL)
 INPUT_KINDS: tuple[str, ...] = KINDS + tuple(LEGACY_KINDS)
 
 # 列上的格 → 可選的類別（第一個是建新物件時的預設類別）
 FIELD_KINDS: dict[str, tuple[str, ...]] = {
     "object_vocab_id": (PART, TOOL),
     "component_vocab_id": (PART,),
-    "from_vocab_id": (PLACE, PART, TOOL),
+    "from_vocab_id": (PLACE, PART, TOOL, HAND),
     "to_vocab_id": (PLACE, PART, TOOL, HAND),
     "tool_vocab_id": (TOOL,),
 }
@@ -50,6 +53,15 @@ _SPACES = re.compile(r"\s+")
 def canonical(kind: str) -> str:
     """輸入的類別（新或舊）→ 新類別。不認得的原樣回傳，交給呼叫端或 DB CHECK 擋。"""
     return LEGACY_KINDS.get(kind, kind)
+
+
+def group_of(kind: str) -> tuple[str, ...]:
+    return (HAND,) if canonical(kind) == HAND else MATCH_GROUP
+
+
+def tool_flip(before: str, after: str) -> bool:
+    """改到或改離工具：LB 匯出的工具持有判定看 `kind == 'tool'`。"""
+    return (canonical(before) == TOOL) != (canonical(after) == TOOL)
 
 
 def default_kind(field: str, name: str = "") -> str:

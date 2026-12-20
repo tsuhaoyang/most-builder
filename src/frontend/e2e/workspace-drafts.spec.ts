@@ -606,7 +606,8 @@ test('有未存檔修改時返回清單：確認離開後再打開同一份，�
 test('GM 沒有「到哪裡」：列上顯示「待補：到哪裡」；舊快照的推定標記不再顯示（ADR-043 D4）', async ({ page }) => {
   const fake = new FakeDrafts()
   const a = fake.add({ cycle: GM, narrative: '拿螺絲', from_vocab_id: 'v-bin' }, { source: 'ai_service',
-    parse_snapshot: { complete: true, dropped_inferred: { to: '手' }, objects: {
+    parse_snapshot: { complete: true, dropped_inferred: { to: '手' },
+      kind_mismatch: { object: { text: '料盒', vocab_id: 'v-bin', kind: 'place' } }, objects: {
       from_vocab_id: { text: '料盒', vocab_id: 'v-bin', candidate: true, inferred: true } } } } as never)
   fake.extraIssues[a.id] = [{ code: 'distance_missing', severity: 'block', field: 'to_vocab_id', detail: { reason: 'to_missing' } }]
   await install(page, fake)
@@ -614,6 +615,8 @@ test('GM 沒有「到哪裡」：列上顯示「待補：到哪裡」；舊快�
   const row = page.getByTestId('draft-row').first()
   await expect(row.getByTestId('work-issue-distance_missing')).toHaveText('待補：到哪裡')
   await expect(row.getByTestId('draft-inferred')).toHaveCount(0)
+  // 解析出的文字對到的物件類別不能放這一格（ADR-043）：列上說明為什麼沒填
+  await expect(row.getByTestId('draft-kind-mismatch')).toContainText('「料盒」，但它是地點，不能當目標物')
 })
 
 
@@ -819,14 +822,14 @@ test('從哪裡／目標物／元件／到哪裡改成點選開視窗搜尋：�
     { id: 'v-a', kind: 'place', name_zh: '料架', name_en: 'Rack', status: 'active' },
     { id: 'v-b', kind: 'place', name_zh: '料盒', name_en: 'Bin', status: 'active' },
     { id: 'v-c', kind: 'place', name_zh: '工具架', name_en: 'Tool rack', status: 'candidate' },
-    { id: 'v-d', kind: 'hand', name_zh: '左手', name_en: 'Left hand', status: 'active' },  // 手只能當到哪裡
+    { id: 'v-d', kind: 'hand', name_zh: '左手', name_en: 'Left hand', status: 'active' },
   ] }))
   await enterWorkspace(page)
   await page.getByTestId('draft-edit').first().click()
   const drawer = page.getByTestId('row-drawer')
   await drawer.getByTestId('picker-from').click()
   const dlg = page.getByTestId('picker-dialog')
-  await expect(dlg.getByTestId('picker-option')).toHaveCount(3)  // 只列這一格可選的類別（ADR-043 D2：從哪裡不可選手）
+  await expect(dlg.getByTestId('picker-option')).toHaveCount(4)  // 從哪裡可選地點、零件、工具、手（ADR-043 D2）
   await dlg.getByTestId('picker-search').fill('rack')            // 英文也比對
   await expect(dlg.getByTestId('picker-option')).toHaveCount(2)
   await expect(dlg.getByTestId('picker-option').last()).toContainText('候選')
@@ -850,4 +853,8 @@ test('從哪裡／目標物／元件／到哪裡改成點選開視窗搜尋：�
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('picker-dialog')).toHaveCount(0)
   await expect(drawer).toBeVisible()
+  // 元件只能是零件：地點與手都不列
+  await drawer.getByTestId('picker-component').click()
+  await expect(page.getByTestId('picker-dialog').getByTestId('picker-option')).toHaveCount(0)
+  await page.keyboard.press('Escape')
 })

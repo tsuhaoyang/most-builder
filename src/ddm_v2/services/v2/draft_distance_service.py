@@ -81,7 +81,7 @@ async def _open_drafts(session: AsyncSession, worksheet_id: uuid.UUID, *, lock: 
 async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[str, Any]:
     """步驟 3 的物件清單（ADR-043 D1）：一個物件只出現一次，附它在這份工時表當過的角色（含元件）、類別與歸區。
 
-    - `needs_zone`：這個物件要不要歸區。地點、工具：要；零件：只有當 GM 的目標物（去拿它）時才要，
+    - `needs_zone`：這個物件要不要歸區。地點、工具：要；零件：只有當 GM 的目標物、而且沒寫從哪裡（去它放的地方拿）時才要，
       其他角色用治具區座標；手：不歸區（不列出）。
     - `zone_ok`：目前的歸區符合類別（零件只能拿料區、工具只能工具區）；False＝需重新歸區（例：v2_0063 搬移前歸在舊組裝區）。
     - 被合併掉的詞彙（`merged_into`）算在保留者身上。
@@ -105,8 +105,8 @@ async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[
             vid = loc.canonical(raw)
             roles.setdefault(vid, set()).add(role)
             seen.add(vid)
-            if role == "object" and seq != "CM":
-                picked_gm.add(vid)
+            if role == "object" and seq != "CM" and not c.get("from_vocab_id"):
+                picked_gm.add(vid)  # 去它放的地方拿（沒寫從哪裡時起點是目標物）
         for vid in seen:
             counts[vid] = counts.get(vid, 0) + 1
         if not seen:

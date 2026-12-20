@@ -351,6 +351,7 @@ const en: Widen<typeof zhTW> = {
       noNarr: '(No description)',
       incomplete: 'Parsed incompletely: press "Edit", fill in the slots, then confirm.',
       wiGroupTruncated: 'The job name was longer than 200 characters and was cut.',
+      kindMismatch: 'Parsed "{{text}}", but it is a {{kind}} and cannot be the {{role}}, so it was not filled in. Pick one when editing, or change its kind under object zones.',
       quantity: {
         applied: 'Excel quantity {{n}}: prefilled (rule {{rule}}). Please check.',
         notApplied: 'Excel quantity {{n}}: not prefilled (rule {{rule}}, {{reason}}). An IE needs to set it.',
@@ -531,6 +532,7 @@ const en: Widen<typeof zhTW> = {
         fixture_ambiguous: 'several fixture zones; set the default fixture in step 3 (needs an IE decision)',
         same_fixture_endpoints: 'both ends are on the product (same fixture); needs an IE decision',
         to_hand: 'placed into a hand; needs an IE decision',
+        from_hand: 'taken from a hand; needs an IE decision',
         no_suggestion: 'this row has not been computed',
         marked_not_applicable: 'marked "No distance in this motion"',
         needs_ie: 'needs an IE decision',
@@ -1710,7 +1712,7 @@ const en: Widen<typeof zhTW> = {
         circuit_open: 'The translation service is temporarily unavailable; try again later',
         other: 'Translation is unavailable now; English names stay pending',
       },
-kind: { part: 'Part', tool: 'Tool', place: 'Place', hand: 'Hand', other: 'Other' },
+      kind: { part: 'Part', tool: 'Tool', place: 'Place', hand: 'Hand', other: 'Other' },
       source: { ai: 'AI parse', ai_inferred: 'AI inferred', rule: 'Rule parse', manual: 'Manual', import: 'Import', other: 'Other' },
     },
     step4: {

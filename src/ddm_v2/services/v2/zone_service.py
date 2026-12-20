@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.models.v2.vocab import WorkVocabItem
@@ -89,8 +89,8 @@ async def set_worksheet_object_zones(
     return pv.sku_id, vid, await set_object_zones(session, pv.sku_id, vid, items, actor=actor)
 
 
-async def set_default_fixture(session: AsyncSession, worksheet_id: uuid.UUID, zone_id: uuid.UUID | None,
-                              ) -> MostWorksheet:
+async def set_default_fixture(session: AsyncSession, worksheet_id: uuid.UUID, zone_id: uuid.UUID | None, *,
+                              actor: str) -> MostWorksheet:
     """指定（或清掉）工時表的預設治具（ADR-043 D2）：釘住的版本有多個治具區時，零件在產品上的座標用它。只有草稿版本能改。
     改了之後草稿的計算指紋會變（端點的區域變了），確認時自動重算。"""
     ws, pv = await ls.worksheet_context(session, worksheet_id, lock=True)
@@ -106,7 +106,19 @@ async def set_default_fixture(session: AsyncSession, worksheet_id: uuid.UUID, zo
         )).scalar_one_or_none()
         if ok is None:
             raise FixtureZoneInvalid(str(zone_id))
-    ws.default_fixture_zone_id = zone_id
+    if ws.default_fixture_zone_id != zone_id:
+        from ddm_v2.models.v2.distance import WiRowDistanceSuggestion
+        from ddm_v2.services.v2.audit_service import log_audit
+
+        before = ws.default_fixture_zone_id
+        ws.default_fixture_zone_id = zone_id
+        # 已存的距離建議是用舊治具算的：刪掉（同改用新版設置），要重算
+        await session.execute(delete(WiRowDistanceSuggestion).where(WiRowDistanceSuggestion.worksheet_id == ws.id))
+        # 工時表與工序版本 1:1；稽核表的實體類型沿用 process_version
+        await log_audit(session, entity_type="process_version", entity_id=pv.id, action="default_fixture_set",
+                        from_status=None, to_status=None, actor=actor,
+                        payload={"worksheet_id": str(ws.id), "from": str(before) if before else None,
+                                 "to": str(zone_id) if zone_id else None})
     await session.flush()
     return ws
 

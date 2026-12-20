@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ddm_v2.schemas.v2.most import CycleIn
+from ddm_v2.schemas.v2.vocab import VocabKindOut
 from ddm_v2.schemas.v2.worksheet import DistanceStatus
 
 DraftSource = Literal["manual", "ai_service", "rule_based", "imported"]
@@ -194,7 +195,7 @@ class WiDraftBlankFromImportIn(BaseModel):
 
 class DraftObjectOut(BaseModel):
     vocab_item_id: uuid.UUID
-    kind: str
+    kind: VocabKindOut
     name_zh: str
     name_en: str | None
     roles: list[Literal["object", "component", "from", "to", "tool"]]

@@ -80,7 +80,7 @@ const errorsZh: ErrorCatalog = {
   DISTANCE_STATUS_MISSING: '有列尚未標示距離狀態，無法核准',
   // ── 候選物件（ADR-040 D2）────────────────────────────────────────────
   VOCAB_CANDIDATE_OTHER_SKU: '有列用到別的 SKU 的候選物件，請重新選擇物件',
-  VOCAB_MERGE_INVALID: '只能把候選物件合併到同一類的正式詞彙',
+  VOCAB_MERGE_INVALID: '只能把候選物件合併到相容類別的正式詞彙（零件與地點可互併；工具只併工具；手只併手）',
   VOCAB_CANDIDATE_NAME_TAKEN: '這個 SKU 已有同名的候選物件',
   VOCAB_CANDIDATE_IN_USE: '這個候選物件還有列在用，不能刪除；請改用合併',
   ROW_ID_TAKEN: '有新列的識別碼和別份工時表重複，請重新整理後再存檔',
@@ -88,6 +88,8 @@ const errorsZh: ErrorCatalog = {
   ZONE_KIND_MISMATCH: '這個物件的類別不能歸到這種區域：零件只能歸拿料區、工具只能歸工具區，手不歸區',
   FIXTURE_ZONE_INVALID: '預設治具必須是這份工時表使用的工作站設置裡的治具區',
   VOCAB_KIND_ZONES_CONFLICT: '改成這個類別後有歸區不符，確認後才會清掉',
+  VOCAB_KIND_USED_BY_FROZEN: '已核准的版本用到這個詞彙：不能改到或改離「工具」（會改變它們匯出給 LB 的結果）',
+  VOCAB_KIND_FIELD_CONFLICT: '草稿裡有格位不能放這個類別（例：元件只能是零件），請先改那些列',
   LAYOUT_NOT_FOUND: '找不到這個工作站設置版本',
   NO_LAYOUT: '這個 SKU 還沒有工作站設置，請先在「工作站」步驟開 DSX 調整並按「擷取目前設置」',
   LAYOUT_SESSION_EXPIRED: 'DSX 的調整畫面已逾時或已關閉，請重新開啟',

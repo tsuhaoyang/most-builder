@@ -47,9 +47,7 @@ MAX_NAME = 200
 ROW_FIELDS: dict[str, str] = {f: kinds[0] for f, kinds in vk.FIELD_KINDS.items()}
 
 
-def _group(kind: str) -> tuple[str, ...]:
-    """同名就是同一個東西的類別：零件、地點、工具一組；手自己一組。"""
-    return (vk.HAND,) if kind == vk.HAND else (vk.PART, vk.PLACE, vk.TOOL)
+_group = vk.group_of  # 同名就是同一個東西的類別：零件、地點、工具一組；手自己一組
 
 _SPACES = re.compile(r"\s+")
 
@@ -246,6 +244,7 @@ async def merge_into(session: AsyncSession, cand: WorkVocabItem, target: WorkVoc
     ws_ids = await draft_worksheet_ids(session, cand.candidate_sku_id)
     touched: set[uuid.UUID] = set()
     n_rows = 0
+    zones_dropped = 0
     for field in ROW_FIELDS:
         col = getattr(WiRow, field)
         res = await session.execute(
@@ -261,12 +260,17 @@ async def merge_into(session: AsyncSession, cand: WorkVocabItem, target: WorkVoc
         from ddm_v2.models.v2.layout import SkuLayoutVersion
 
         sku_versions = select(SkuLayoutVersion.id).where(SkuLayoutVersion.sku_id == cand.candidate_sku_id)
-        for oz in (await session.execute(
-            select(SkuObjectZone).where(SkuObjectZone.vocab_item_id == cand.id,
-                                        SkuObjectZone.layout_version_id.in_(sku_versions))
-        )).scalars().all():
+        from ddm_v2.models.v2.zone import SkuZone, ZoneCategory
+
+        for oz, zone_type in (await session.execute(
+            select(SkuObjectZone, ZoneCategory.code).join(SkuZone, SkuZone.id == SkuObjectZone.zone_id)
+            .join(ZoneCategory, ZoneCategory.id == SkuZone.category_id)
+            .where(SkuObjectZone.vocab_item_id == cand.id, SkuObjectZone.layout_version_id.in_(sku_versions))
+        )).all():
             mine = await session.get(SkuObjectZone, (oz.layout_version_id, target.id))
-            if mine is None:
+            if mine is None and not vk.zone_allowed(target.kind, zone_type):
+                zones_dropped += 1  # 目標的類別不能歸到這種區域（例：地點歸在治具區、併進零件）：不帶過去
+            elif mine is None:
                 session.add(SkuObjectZone(layout_version_id=oz.layout_version_id, vocab_item_id=target.id,
                                           zone_id=oz.zone_id, object_x=oz.object_x, object_y=oz.object_y,
                                           object_z=oz.object_z, assigned_by=oz.assigned_by))
@@ -299,14 +303,92 @@ async def merge_into(session: AsyncSession, cand: WorkVocabItem, target: WorkVoc
 
         await set_content_hash(session, worksheet_id=wid,
                                content_hash=content_hash_from_read(await read_worksheet(session, wid)))
-    return {"rows": n_rows, "worksheets": len(touched)}
+    return {"rows": n_rows, "worksheets": len(touched), "zones_dropped": zones_dropped}
+
+
+async def draft_field_usage(session: AsyncSession, sku_id: uuid.UUID | None, vocab_id: uuid.UUID) -> set[str]:
+    """這個詞彙在這個 SKU 草稿工時表（列與未寫入草稿）用在哪些格。"""
+    ws_ids = await draft_worksheet_ids(session, sku_id) if sku_id is not None else []
+    return await field_usage(session, vocab_id, ws_ids)
+
+
+async def field_usage(session: AsyncSession, vocab_id: uuid.UUID, ws_ids: list[uuid.UUID] | None) -> set[str]:
+    """詞彙在哪些格被用到：`ws_ids=None` 看所有草稿版本的工時表，否則只看這幾份。"""
+    if ws_ids is None:
+        ws_ids = list((await session.execute(
+            select(MostWorksheet.id).join(ProcessVersion, ProcessVersion.id == MostWorksheet.process_version_id)
+            .where(ProcessVersion.status == "draft"))).scalars())
+    if not ws_ids:
+        return set()
+    used: set[str] = set()
+    for f in ROW_FIELDS:
+        col = getattr(WiRow, f)
+        if (await session.execute(select(WiRow.id).where(col == vocab_id, WiRow.worksheet_id.in_(ws_ids)).limit(1))).first():
+            used.add(f)
+    s_id = str(vocab_id)
+    for content in (await session.execute(
+        select(WiDraftRow.content).where(WiDraftRow.worksheet_id.in_(ws_ids), WiDraftRow.status != "committed")
+    )).scalars():
+        used |= {f for f in ROW_FIELDS if (content or {}).get(f) == s_id}
+    return used
+
+
+async def frozen_row_refs(session: AsyncSession, vocab_id: uuid.UUID) -> int:
+    """已核准、已退役（非草稿）版本的工時表列引用這個詞彙的列數。"""
+    from sqlalchemy import or_
+
+    return (await session.execute(
+        select(func.count()).select_from(WiRow)
+        .join(MostWorksheet, MostWorksheet.id == WiRow.worksheet_id)
+        .join(ProcessVersion, ProcessVersion.id == MostWorksheet.process_version_id)
+        .where(ProcessVersion.status != "draft", or_(*(getattr(WiRow, f) == vocab_id for f in ROW_FIELDS)))
+    )).scalar_one()
+
+
+async def merged_targets(session: AsyncSession, ids: set[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
+    """被合併掉的詞彙（已刪、記了 `merged_into`；候選合併或 v2_0063）→ 最終的保留者。沿鏈走到底（最多 3 層）。"""
+    out: dict[uuid.UUID, uuid.UUID] = {}
+    todo = set(ids)
+    for _ in range(3):
+        if not todo:
+            break
+        nxt: set[uuid.UUID] = set()
+        for vid, attrs in (await session.execute(
+            select(WorkVocabItem.id, WorkVocabItem.attributes)
+            .where(WorkVocabItem.id.in_(list(todo)), WorkVocabItem.deleted_at.is_not(None))
+        )).all():
+            into = (attrs or {}).get("merged_into")
+            if not into:
+                continue
+            try:
+                out[vid] = uuid.UUID(str(into))
+            except ValueError:
+                continue
+            nxt.add(out[vid])
+        todo = nxt
+    for k in list(out):
+        t, seen = out[k], {k}
+        while t in out and t not in seen:
+            seen.add(t)
+            t = out[t]
+        out[k] = t
+    return out
 
 
 async def remap_row_vocab(session: AsyncSession, ws: MostWorksheet, rows: list[WiRowSaveIn]) -> None:
-    """存檔前：已合併的候選改指正式詞彙；指到別的 SKU 的候選 → 422。就地修改 `rows`（WiRowSaveIn）。"""
+    """存檔前：被合併掉的詞彙（候選合併、或 v2_0063 併掉的正式詞彙）改指保留者；指到別的 SKU 的候選 → 422。
+    就地修改 `rows`（WiRowSaveIn）。"""
     ids = {getattr(r, f) for r in rows for f in ROW_FIELDS if getattr(r, f, None) is not None}
     if not ids:
         return
+    merged = await merged_targets(session, ids)
+    if merged:
+        for r in rows:
+            for f in ROW_FIELDS:
+                v = getattr(r, f, None)
+                if v in merged:
+                    setattr(r, f, merged[v])
+        ids = {merged.get(i, i) for i in ids}
     items = {v.id: v for v in (await session.execute(
         select(WorkVocabItem).where(WorkVocabItem.id.in_(ids), WorkVocabItem.status == "candidate")
     )).scalars()}
@@ -328,9 +410,7 @@ async def remap_row_vocab(session: AsyncSession, ws: MostWorksheet, rows: list[W
                     "這個候選物件屬於別的 SKU",
                     detail={"code": ErrorCode.VOCAB_CANDIDATE_OTHER_SKU, "field": f, "vocab_id": str(v.id)},
                 )
-            into = (v.attributes or {}).get("merged_into") if v.deleted_at is not None else None
-            if into:
-                setattr(r, f, uuid.UUID(into))
+            # 被合併掉的已在上面改指；這裡只剩候選本身
 
 
 async def resolve_for_field(
@@ -434,7 +514,9 @@ async def promote_for_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, 
     for c in cands:
         hit = None
         for key in sorted(identity_names(c)):  # 機器中文不參與：碰巧同名不能被併到別的詞彙
-            hit = await _active_match(session, _group(c.kind), key, (c.kind,))
+            # 升格時不跨工具／非工具合併：會悄悄改變這一版 LB 匯出的工具持有判定
+            same = (vk.TOOL,) if c.kind == vk.TOOL else tuple(k for k in _group(c.kind) if k != vk.TOOL)
+            hit = await _active_match(session, same, key, (c.kind,))
             if hit is not None:
                 break
         if hit is not None:

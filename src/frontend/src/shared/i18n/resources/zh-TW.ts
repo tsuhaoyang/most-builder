@@ -314,6 +314,7 @@ const zhTW = {
       noNarr: '（無敘述）',
       incomplete: '解析不完整：請按「編輯」補齊格位後再確認。',
       wiGroupTruncated: '作業名稱超過 200 字，已截斷。',
+      kindMismatch: '解析出「{{text}}」，但它是{{kind}}，不能當{{role}}：沒有填入。請在編輯時選擇，或到物件歸區改它的類別。',
       quantity: {
         applied: 'Excel 數量 {{n}}：已預填（規則 {{rule}}），請確認。',
         notApplied: 'Excel 數量 {{n}}：未預填（規則 {{rule}}，{{reason}}），請由 IE 指定。',
@@ -496,6 +497,7 @@ const zhTW = {
         fixture_ambiguous: '有多個治具區，請在步驟 3 指定預設治具（需 IE 裁決）',
         same_fixture_endpoints: '兩端都在產品上（同一個治具），需 IE 裁決',
         to_hand: '放到手上，需 IE 裁決',
+        from_hand: '從手上拿，需 IE 裁決',
         no_suggestion: '這列還沒算距離',
         marked_not_applicable: '已標「此動作無距離」',
         needs_ie: '需 IE 裁決',
@@ -1647,7 +1649,7 @@ const zhTW = {
         circuit_open: '翻譯服務暫時不可用，稍後再試',
         other: '翻譯暫時無法使用，英文名稱維持待翻譯',
       },
-kind: { part: '零件', tool: '工具', place: '地點', hand: '手', other: '其他' },
+      kind: { part: '零件', tool: '工具', place: '地點', hand: '手', other: '其他' },
       source: { ai: 'AI 解析', ai_inferred: 'AI 推定', rule: '規則解析', manual: '手填', import: '匯入', other: '其他' },
     },
     step4: {

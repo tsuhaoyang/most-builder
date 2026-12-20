@@ -19,6 +19,8 @@ from sqlalchemy.orm import Mapped, mapped_column, validates
 from ddm_v2.models.v2.base import Base, TimestampMixin, uuid_pk
 
 _KIND_CK = "kind IN ('part','tool','place','hand')"  # ADR-043 D1（v2_0063 起）
+# 舊類別 → 新類別（ADR-043 §5 第 5 項：輸入相容一個版本；資料已由 v2_0063 換掉）
+LEGACY_KINDS: dict[str, str] = {"object": "part", "component": "part", "from": "place", "to": "place"}
 # 候選同名唯一：零件與地點同一組（同一個東西只會有一個物件；ADR-043 D5）
 CANDIDATE_NAME_GROUP = "CASE WHEN kind IN ('part','place') THEN 'spatial' ELSE kind END"
 _SOURCE_CK = "source_system IN ('local','mes','erp','plm','imported')"  # 2b: 加 imported（匯入批次建立的詞彙）
@@ -63,6 +65,4 @@ class WorkVocabItem(Base, TimestampMixin):
     @validates("kind")
     def _canonical_kind(self, _key: str, value: str) -> str:
         # 舊類別（object／component／from／to）換成新類別：輸入相容一個版本（ADR-043 §5 第 5 項）
-        from ddm_v2.services.v2.vocab_kinds import canonical
-
-        return canonical(value)
+        return LEGACY_KINDS.get(value, value)

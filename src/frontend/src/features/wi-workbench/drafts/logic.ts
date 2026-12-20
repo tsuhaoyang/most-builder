@@ -61,6 +61,19 @@ export function parseIssues(d: WiDraft): string[] {
 
 export interface QuantityNote { excel: unknown; rule: string; applied: boolean; reason: string | null }
 
+export interface KindMismatch { role: 'object' | 'component' | 'from' | 'to'; text: string; kind: string }
+
+/** 解析時對到的物件類別不能放這一格（ADR-043：例「料盒」是地點，不能當目標物）→ 沒連詞彙。那一格人填過就不再顯示。 */
+export function kindMismatches(d: WiDraft): KindMismatch[] {
+  const snap = d.parse_snapshot as { kind_mismatch?: Record<string, { text?: string; kind?: string }> } | null | undefined
+  const c = contentOf(d)
+  const field = { object: 'object_vocab_id', component: 'component_vocab_id', from: 'from_vocab_id', to: 'to_vocab_id' } as const
+  return Object.entries(snap?.kind_mismatch ?? {}).flatMap(([role, m]) => {
+    const f = field[role as keyof typeof field]
+    return f && !c[f] && m?.text ? [{ role: role as KindMismatch['role'], text: m.text, kind: m.kind ?? '' }] : []
+  })
+}
+
 /** Excel 數量的預填依據（ADR-037 D6；後端 parse_snapshot.quantity）。 */
 export function quantityNote(d: WiDraft): QuantityNote | null {
   const snap = d.parse_snapshot as { quantity?: QuantityNote } | null | undefined

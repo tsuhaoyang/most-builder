@@ -9,7 +9,7 @@ export type VocabKind = (typeof VOCAB_KINDS)[number]
 export const FIELD_KINDS = {
   target: ['part', 'tool'],
   component: ['part'],
-  from: ['place', 'part', 'tool'],
+  from: ['place', 'part', 'tool', 'hand'],
   to: ['place', 'part', 'tool', 'hand'],
   tool: ['tool'],
 } as const satisfies Record<string, readonly VocabKind[]>

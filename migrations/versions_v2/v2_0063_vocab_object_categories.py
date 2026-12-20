@@ -3,8 +3,9 @@
 1. 詞彙類別改值（每筆原類別存在 `attributes.kind_before_adr043`）：
    `object`、`component` → `part`；`tool` → `tool`；`hand` → `hand`；`from`、`to` → 名稱是「手」類詞的 → `hand`，其餘 → `place`。
 2. 同名合併（未刪除的詞彙；名稱任一語言或同義詞正規化後相同，機器譯名不算）：
-   - 零件、地點、工具一組比（手另一組）；正式詞彙之間、正式與候選之間、同 SKU 的候選之間才合併（不同 SKU 的候選不併）。
-   - 保留者：正式優先於候選，工具 > 零件 > 地點，再依引用列數多者，再依建立時間。
+   - 零件與地點一組比；工具只和工具併、手只和手併（工具與非工具合併會改變 LB 的工具持有判定，不做，依審查建議）。
+     正式詞彙之間、正式與候選之間、同 SKU 的候選之間才合併（不同 SKU 的候選不併）；兩筆都有外部碼且不同的不併（列入報告）。
+   - 保留者：啟用優先於停用，正式優先於候選，零件優先於地點，再依引用列數多者，再依建立時間。
    - **已凍結版本不改**：已核准、已退役版本的 `wi_rows` 不改指、`content_hash` 不變。被併掉的詞彙軟刪，記 `attributes.merged_into`
      與 `merged_by_migration`，類別保留自己的；程式依 `merged_into` 找保留者（距離、步驟 3）。
    - 草稿版本：`wi_rows` 五個詞彙欄、`wi_draft_rows.content` 與 `parse_snapshot.objects[*].vocab_id` 改指保留者；
@@ -16,7 +17,8 @@
 4. CHECK 只收新類別；候選同名唯一改為零件與地點同一組。
 5. `most_worksheets.default_fixture_zone_id`：一個設置版本有多個治具區時，零件在產品上的座標用哪一個（ADR-043 D2）。
 
-報告寫到 log（logger `alembic.v2_0063`）與 `$DDM_MIGRATION_REPORT`（預設 `/tmp/v2_0063_report.txt`）。
+報告寫到 log（logger `alembic.v2_0063`）與 `$DDM_MIGRATION_REPORT`（預設 `data/migration-reports/v2_0063-<UTC 時間>.txt`，
+權限 0600、不覆蓋既有檔）。
 
 downgrade：拒絕（合併不可逆；ADR-011 的例外，登記在 ADR-043 §5）。回退一律還原備份。跑之前先備份（`make db-backup`）。
 """
@@ -46,7 +48,7 @@ KIND_MAP = {"object": "part", "component": "part", "tool": "tool", "hand": "hand
 # 「手」類名稱（與 services/v2/vocab_kinds 相同；migration 凍結自己的一份）
 HAND_NAMES = frozenset({"手", "左手", "右手", "雙手", "hand", "hands", "left hand", "right hand", "both hands",
                         "the other hand", "other hand"})
-KIND_RANK = {"tool": 0, "part": 1, "place": 2, "hand": 3}
+KIND_RANK = {"part": 0, "place": 1, "tool": 2, "hand": 3}
 ZONE_RULES = {"part": {"pick"}, "tool": {"tool"}, "place": None, "hand": set()}
 MAX_ALIASES = 50
 _SPACES = re.compile(r"\s+")
@@ -90,7 +92,6 @@ class _UF:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    report: list[str] = []
     op.execute(sa.text("LOCK TABLE work_vocab_items IN EXCLUSIVE MODE"))
 
     op.add_column("most_worksheets", sa.Column(
@@ -101,9 +102,39 @@ def upgrade() -> None:
         op.execute(sa.text(f"ALTER TABLE work_vocab_items DROP CONSTRAINT IF EXISTS {name}"))
     op.drop_index("uq_work_vocab_items_candidate_name", table_name="work_vocab_items")
 
+    report = merge_and_map(bind)
+
+    op.create_check_constraint(op.f("ck_work_vocab_items_kind"), "work_vocab_items",
+                               "kind IN ('part','tool','place','hand')")
+    op.create_index(
+        "uq_work_vocab_items_candidate_name", "work_vocab_items",
+        ["candidate_sku_id", sa.text("(CASE WHEN kind IN ('part','place') THEN 'spatial' ELSE kind END)"),
+         sa.text("lower(name_zh)")],
+        unique=True, postgresql_where=sa.text("status = 'candidate' AND deleted_at IS NULL"))
+    _write_report(report)
+
+
+def _write_report(report: list[str]) -> None:
+    for line in report:
+        log.info(line)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = os.environ.get("DDM_MIGRATION_REPORT") or os.path.join("data", "migration-reports", f"v2_0063-{stamp}.txt")
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(report) + "\n")
+        log.info("v2_0063 report written to %s", path)
+    except OSError as exc:  # 報告寫不出去不擋 migration（log 裡也有）
+        log.warning("v2_0063 report not written to %s: %s", path, exc)
+
+
+def merge_and_map(bind) -> list[str]:
+    """類別改值與同名合併（不含 DDL）；回傳報告。抽出來給整合測試在交易內直接呼叫。"""
+    report: list[str] = []
     rows = bind.execute(sa.text(
-        "SELECT id, kind, name_zh, name_en, attributes, status, candidate_sku_id, deleted_at, created_at "
-        "FROM work_vocab_items")).mappings().all()
+        "SELECT id, kind, name_zh, name_en, attributes, status, candidate_sku_id, deleted_at, created_at, "
+        "is_active, external_code FROM work_vocab_items")).mappings().all()
     machine_en = {r[0] for r in bind.execute(sa.text(
         "SELECT scope_key FROM i18n_review_state WHERE entity_type = 'vocab_item' AND field = 'name' "
         "AND source IN ('machine','legacy_seed','untranslated')")).all()}
@@ -132,15 +163,17 @@ def upgrade() -> None:
     for (content,) in bind.execute(sa.text("SELECT content FROM wi_draft_rows WHERE status <> 'committed'")):
         for col in ROW_COLS:
             raw = (content or {}).get(col)
-            if raw:
-                refs[_as_uuid(raw)] += 1
+            vid = _as_uuid(raw) if raw else None
+            if vid is not None:
+                refs[vid] += 1
 
     # 同名分組
     alive = [v for v in items.values() if v["deleted_at"] is None]
     uf = _UF()
+    skipped: set = set()
     by_key: dict[tuple[str, str], list] = defaultdict(list)
     for v in alive:
-        group = "hand" if v["new_kind"] == "hand" else "spatial"
+        group = {"hand": "hand", "tool": "tool"}.get(v["new_kind"], "spatial")
         keys = identity(v)
         if v["status"] == "candidate":
             keys.add(_norm(v["name_zh"]))  # 同 SKU 候選：中文名相同一定要併（唯一索引）
@@ -156,11 +189,18 @@ def upgrade() -> None:
                         continue
                 elif not (identity(a) & identity(b)):
                     continue  # 正式詞彙只依身分名稱併（機器中文碰巧同名不併）
+                if a["external_code"] and b["external_code"] and a["external_code"] != b["external_code"]:
+                    # 兩個外部系統的碼不同：可能真的是兩個東西，不併，交人判斷（經第三筆連起來的整組檢查見下）
+                    skipped.add(tuple(sorted((a["id"], b["id"]), key=str)))
+                    continue
                 uf.union(a["id"], b["id"])
     comps: dict = defaultdict(list)
     for v in alive:
         comps[uf.find(v["id"])].append(v)
 
+    for a, b in sorted(skipped, key=str):
+        report.append(f"外部碼不同未併\t{items[a]['name_zh']}（{items[a]['external_code']}）／"
+                      f"{items[b]['name_zh']}（{items[b]['external_code']}）")
     draft_ws = {r[0] for r in bind.execute(sa.text(
         "SELECT w.id FROM most_worksheets w JOIN process_versions pv ON pv.id = w.process_version_id "
         "WHERE pv.status = 'draft'"))}
@@ -170,8 +210,12 @@ def upgrade() -> None:
     for members in comps.values():
         if len(members) < 2:
             continue
-        members.sort(key=lambda v: (v["status"] != "active", KIND_RANK.get(v["new_kind"], 9), -refs.get(v["id"], 0),
-                                    v["created_at"], str(v["id"])))
+        codes = {v["external_code"] for v in members if v["external_code"]}
+        if len(codes) > 1:  # 經由第三筆連起來、但外部碼不同：整組不併
+            report.append("外部碼不同未併\t" + "／".join(f"{v['name_zh']}（{v['external_code'] or '-'}）" for v in members))
+            continue
+        members.sort(key=lambda v: (not v["is_active"], v["status"] != "active", KIND_RANK.get(v["new_kind"], 9),
+                                    -refs.get(v["id"], 0), v["created_at"], str(v["id"])))
         keeper, losers = members[0], members[1:]
         for lo in losers:
             merges += 1
@@ -180,8 +224,10 @@ def upgrade() -> None:
             _add_aliases(keeper, lo, identity, machine_en)
             lo["attributes"].update({"merged_into": str(keeper["id"]), "merged_by_migration": "v2_0063"})
             lo["deleted_at"] = now
-            report.append(f"合併\t{lo['kind']}「{lo['name_zh']}」({lo['id']}) → {keeper['new_kind']}「{keeper['name_zh']}」"
-                          f"({keeper['id']})")
+            report.append(f"合併\t{lo['kind']}→{lo['new_kind']}「{lo['name_zh']}」({lo['id']}) → "
+                          f"{keeper['kind']}→{keeper['new_kind']}「{keeper['name_zh']}」({keeper['id']})")
+            if lo["name_en"] and not keeper["name_en"]:
+                report.append(f"英文名\t保留者「{keeper['name_zh']}」沒有英文名，被併者有「{lo['name_en']}」（只記成同義詞）")
     for wid in sorted(touched_ws, key=str):
         bind.execute(sa.text("UPDATE most_worksheets SET content_hash = NULL WHERE id = :id"), {"id": wid})
 
@@ -205,23 +251,8 @@ def upgrade() -> None:
         if rule is not None and code not in rule:
             report.append(f"需重新歸區\t{kind}「{name}」({vid}) 在 {code}（設置版本 {lv}）")
 
-    op.create_check_constraint(op.f("ck_work_vocab_items_kind"), "work_vocab_items",
-                               "kind IN ('part','tool','place','hand')")
-    op.create_index(
-        "uq_work_vocab_items_candidate_name", "work_vocab_items",
-        ["candidate_sku_id", sa.text("(CASE WHEN kind IN ('part','place') THEN 'spatial' ELSE kind END)"),
-         sa.text("lower(name_zh)")],
-        unique=True, postgresql_where=sa.text("status = 'candidate' AND deleted_at IS NULL"))
-
     report.insert(0, f"v2_0063 {now.isoformat()}：合併 {merges} 筆、改到 {len(touched_ws)} 份草稿工時表")
-    for line in report:
-        log.info(line)
-    path = os.environ.get("DDM_MIGRATION_REPORT", "/tmp/v2_0063_report.txt")
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("\n".join(report) + "\n")
-    except OSError as exc:  # 報告寫不出去不擋 migration（log 裡也有）
-        log.warning("v2_0063 report not written to %s: %s", path, exc)
+    return report
 
 
 def _as_uuid(raw):
@@ -254,9 +285,9 @@ def _repoint(bind, old, new, draft_ws: set, report: list[str]) -> set:
             if content.get(col) == s_old:
                 content[col] = s_new
                 changed = True
-        snap = dict(snap or {}) if snap is not None else None
-        if snap is not None:
-            objs = dict(snap.get("objects") or {})
+        snap = dict(snap) if snap is not None else None
+        if snap is not None and isinstance(snap.get("objects"), dict):
+            objs = dict(snap["objects"])
             for k, o in list(objs.items()):
                 if isinstance(o, dict) and o.get("vocab_id") == s_old:
                     objs[k] = {**o, "vocab_id": s_new}

@@ -14,8 +14,9 @@
 - 零件其他情況（GM 的從哪裡／到哪裡；CM 的目標物／從哪裡／到哪裡）：零件已在產品上、產品在治具上 → 治具區中心（`fixture_for_part`）。
   釘住的版本只有一個治具區就用它；多個時用工時表的預設治具（`default_fixture_zone_id`），沒指定 → 需 IE 裁決（`fixture_ambiguous`）；
   沒有治具區 → 算不出來（`no_fixture_zone`）。
-- 手（到哪裡＝手上）：不是座標 → 需 IE 裁決（`to_hand`）。
-- 起點與終點都是 `fixture_for_part`：A3／M3 不算 0，需 IE 裁決（`same_fixture_endpoints`）。
+- 手（到哪裡＝手上、從哪裡＝從手上）：不是座標 → 需 IE 裁決（`to_hand`／`from_hand`）。
+- 起點與終點在同一個區域、而且至少一端是產品上的零件（`fixture_for_part`；例：從機殼拆螺絲放到治具上）：
+  A3／M3 不算 0，需 IE 裁決（`same_fixture_endpoints`）。
 - 被合併掉的詞彙（v2_0063、`attributes.merged_into`）用保留者的類別與歸區。
 
 填哪個欄位（D5.6 (b)(c)）：
@@ -134,8 +135,9 @@ def suggest_slot(
         missing = start if start.point is None else end
         return SlotSuggestion(slot, "needs_ie" if missing.needs_ie else "unavailable", None, None, missing.reason,
                               start, end)
-    if slot in ("a3", "m3") and start.source == end.source == FIXTURE_FOR_PART:
-        # 兩端都是產品上的零件：同一個治具中心，算出來是 0，但實際不是 0（ADR-043 D2）
+    if (slot in ("a3", "m3") and FIXTURE_FOR_PART in (start.source, end.source)
+            and start.zone_id is not None and start.zone_id == end.zone_id):
+        # 產品上的零件與同一個治具區（另一個零件或歸在治具區的地點）：同一個中心算出 0，但實際不是 0（ADR-043 D2）
         return SlotSuggestion(slot, "needs_ie", None, None, "same_fixture_endpoints", start, end)
     # 用原始距離比門檻與 75 cm，只在記錄與寫入時取到 0.1 cm（不讓取整把 70.04 悄悄算成 ≤ 70）
     raw = math.dist(start.point, end.point)
@@ -260,7 +262,7 @@ class Locator:
             return Endpoint(role, reason="endpoint_missing")
         kind = self.kind_of(vocab_id)
         if kind == vk.HAND:
-            return Endpoint(role, vocab_id, reason="to_hand", needs_ie=True)
+            return Endpoint(role, vocab_id, reason="from_hand" if role == "from" else "to_hand", needs_ie=True)
         if vk.uses_fixture(kind, role, seq):
             z, why = self.fixture_zone()
             if z is None:

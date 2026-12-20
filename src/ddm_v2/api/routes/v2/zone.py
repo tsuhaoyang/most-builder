@@ -133,11 +133,11 @@ async def set_default_fixture(
     worksheet_id: uuid.UUID,
     payload: DefaultFixtureIn,
     session: AsyncSession = Depends(get_db_session, scope="function"),
-    _: CurrentUser = Depends(require_role("analyst")),
+    user: CurrentUser = Depends(require_role("analyst")),
 ) -> DefaultFixtureOut:
     """工時表的預設治具（ADR-043 D2）：釘住的版本有多個治具區時，零件在產品上（被組裝、CM 的目標物）的座標用它。`zone_id=null` 清掉。"""
     try:
-        ws = await svc.set_default_fixture(session, worksheet_id, payload.zone_id)
+        ws = await svc.set_default_fixture(session, worksheet_id, payload.zone_id, actor=user.employee_no)
     except _DOMAIN as exc:
         raise _map(exc) from None
     return DefaultFixtureOut(worksheet_id=ws.id, default_fixture_zone_id=ws.default_fixture_zone_id)

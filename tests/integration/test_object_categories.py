@@ -238,3 +238,96 @@ async def test_linking_matches_across_kinds_and_flags_a_mismatch(db_session):
     (h,) = await _parsed(db_session, ws.id, [{"action_id": "a1", "object_text": "x", "to_text": "左手"}])
     hv = await db_session.get(WorkVocabItem, uuid.UUID(h.content["to_vocab_id"]))
     assert hv.kind == "hand"
+
+
+async def test_kind_change_keeps_frozen_exports_and_field_rules(client, db_session):
+    """審查修正：已核准版本用到 → 不能改到或改離工具；草稿格放不下新類別 → 409；凍結版本釘住的設置版本歸區不清。"""
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
+
+    s = await Station().build(db_session)
+    # 一份已核准的工時表（同 SKU、同設置版本）用到 part（目標物）
+    pv2 = ProcessVersion(id=uuid.uuid4(), sku_id=s.sku_id, version_no="v0", status="approved", created_by="IEC141289")
+    ws2 = MostWorksheet(id=uuid.uuid4(), process_version_id=pv2.id, status="draft", revision_no=1,
+                        layout_version_id=s.layout_id)
+    db_session.add_all([pv2, ws2])
+    await db_session.flush()
+    db_session.add(WiRow(id=uuid.uuid4(), worksheet_id=ws2.id, seq_no=1, hand="RH", frequency=1,
+                         object_vocab_id=s.part.id))
+    await db_session.commit()
+    r = await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "tool", "clear_conflicting_zones": True})
+    assert r.status_code == 409 and r.json()["error"]["detail"]["code"] == "VOCAB_KIND_USED_BY_FROZEN"
+    # 零件 → 地點：不涉工具，允許；拿料區對地點也合法
+    assert (await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "place"})).status_code == 200
+    # 草稿裡當元件 → 改成地點不行（元件只能是零件）
+    await _add(client, s.ws_id, [{**s.gm(obj=s.place), "component_vocab_id": str(s.part2.id)}])
+    r = await client.patch(f"/api/v2/vocab/{s.part2.id}", json={"kind": "place"})
+    assert r.status_code == 409 and r.json()["error"]["detail"] == {
+        "code": "VOCAB_KIND_FIELD_CONFLICT", "id": str(s.part2.id), "fields": ["component_vocab_id"]}
+
+
+async def test_merge_rules_and_saving_a_merged_id(client, db_session):
+    """候選合併：工具只併工具；格位放不下目標類別 → 422。存檔帶被合併掉的 id → 改指保留者。"""
+    s = await Station().build(db_session)
+    c = (await client.post("/api/v2/vocab", json={"kind": "part", "name_zh": f"件{uuid.uuid4().hex[:4]}",
+                                                  "candidate_sku_id": str(s.sku_id)})).json()
+    await _add(client, s.ws_id, [s.gm(obj=s.place, to=WorkVocabItem(id=uuid.UUID(c["id"])))])
+    r = await client.post(f"/api/v2/vocab/{c['id']}/merge", json={"into_vocab_id": str(s.tool.id)})
+    assert r.status_code == 422 and r.json()["error"]["detail"]["code"] == "VOCAB_MERGE_INVALID", "零件不併進工具"
+    r = await client.post(f"/api/v2/vocab/{c['id']}/merge", json={"into_vocab_id": str(s.place.id)})
+    assert r.status_code == 200, r.text  # 零件↔地點；到哪裡可放地點
+    # 存檔時帶舊 id（畫面還沒更新）→ 改指
+    from ddm_v2.services.v2 import vocab_candidate_service as cand
+
+    assert await cand.merged_targets(db_session, {uuid.UUID(c["id"])}) == {uuid.UUID(c["id"]): s.place.id}
+
+
+async def test_migration_merge_keeps_frozen_rows_and_moves_draft_refs(db_session):
+    """v2_0063 的合併：草稿版本改指、凍結版本不動；工具不與零件或地點合併；外部碼不同不併；歸區移到保留者。"""
+    import importlib.util
+    import pathlib
+
+    from sqlalchemy import text
+
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
+    from ddm_v2.models.v2.zone import SkuObjectZone
+
+    p = pathlib.Path(__file__).resolve().parents[2] / "migrations" / "versions_v2" / "v2_0063_vocab_object_categories.py"
+    spec = importlib.util.spec_from_file_location("_v2_0063", p)
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+
+    s = await Station().build(db_session)
+    name = f"rail{uuid.uuid4().hex[:6]}"
+    keep = WorkVocabItem(id=uuid.uuid4(), kind="part", name_zh=name)
+    dup = WorkVocabItem(id=uuid.uuid4(), kind="place", name_zh=name.upper())
+    tool = WorkVocabItem(id=uuid.uuid4(), kind="tool", name_zh=name)
+    ext_a = WorkVocabItem(id=uuid.uuid4(), kind="part", name_zh=f"x{name}", external_code=f"A-{name}")
+    ext_b = WorkVocabItem(id=uuid.uuid4(), kind="place", name_zh=f"x{name}", external_code=f"B-{name}")
+    db_session.add_all([keep, dup, tool, ext_a, ext_b])
+    await db_session.flush()
+    pv2 = ProcessVersion(id=uuid.uuid4(), sku_id=s.sku_id, version_no="v0", status="approved", created_by="IEC141289")
+    ws2 = MostWorksheet(id=uuid.uuid4(), process_version_id=pv2.id, status="draft", revision_no=1, content_hash="h")
+    db_session.add_all([pv2, ws2])
+    await db_session.flush()
+    frozen = WiRow(id=uuid.uuid4(), worksheet_id=ws2.id, seq_no=1, hand="RH", frequency=1, to_vocab_id=dup.id)
+    draft = WiRow(id=uuid.uuid4(), worksheet_id=s.ws_id, seq_no=1, hand="RH", frequency=1, to_vocab_id=dup.id)
+    db_session.add_all([frozen, draft])
+    assign(db_session, s.layout_id, dup.id, s.zones["FIX"])
+    await db_session.commit()
+
+    report = await db_session.run_sync(lambda sync: mig.merge_and_map(sync.connection()))
+    await db_session.commit()
+    for o in (keep, dup, tool, ext_a, ext_b, frozen, draft):
+        await db_session.refresh(o)
+    assert dup.deleted_at is not None and dup.attributes["merged_into"] == str(keep.id)
+    assert dup.kind == "place", "被併掉的保留自己的類別"
+    assert keep.deleted_at is None
+    assert tool.deleted_at is None, "工具不與零件、地點合併（LB 工具持有判定）"
+    assert ext_a.deleted_at is None and ext_b.deleted_at is None, "外部碼不同：不併"
+    assert frozen.to_vocab_id == dup.id, "已核准版本的列不改指"
+    assert draft.to_vocab_id == keep.id, "草稿版本改指保留者"
+    ch = (await db_session.execute(text("SELECT content_hash FROM most_worksheets WHERE id = :i"), {"i": ws2.id})).scalar()
+    assert ch == "h", "已核准版本的雜湊不動"
+    assert await db_session.get(SkuObjectZone, (s.layout_id, keep.id)) is not None, "歸區移到保留者"
+    assert any(line.startswith("合併") and str(dup.id) in line for line in report)
+    assert any(line.startswith("外部碼不同未併") for line in report)

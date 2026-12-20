@@ -30,9 +30,10 @@ def test_field_kinds_and_defaults():
     assert vk.default_kind("object_vocab_id") == "part"
     assert vk.default_kind("from_vocab_id") == "place" and vk.default_kind("to_vocab_id") == "place"
     assert vk.default_kind("to_vocab_id", " Left Hand ") == "hand"
-    assert vk.default_kind("from_vocab_id", "左手") == "place", "從哪裡不可選手"
+    assert vk.default_kind("from_vocab_id", "左手") == "hand", "從哪裡也可以是手（從右手交到左手）"
     assert vk.allowed("object_vocab_id", "tool") and not vk.allowed("object_vocab_id", "place")
     assert not vk.allowed("component_vocab_id", "tool") and vk.allowed("to_vocab_id", "hand")
+    assert vk.tool_flip("part", "tool") and vk.tool_flip("tool", "place") and not vk.tool_flip("part", "place")
 
 
 @pytest.mark.parametrize(("role", "seq", "fixture"), [
@@ -90,6 +91,14 @@ def test_suggestions_never_turn_same_fixture_or_hand_into_numbers():
                             threshold_cm=70, ladder_components=0)
     assert {s.slot: (s.status, s.reason) for s in rows}["a3"] == ("needs_ie", "to_hand")
     assert {s.slot: s.status for s in rows}["a0"] == "suggested"
+    assert loc.endpoint("from", hand).reason == "from_hand"
+    # 產品上的零件 → 放到歸在同一個治具區的地點（「從機殼拆下螺絲放到治具上」）：同一個中心，也不算 0
+    jig = uuid.uuid4()
+    loc.kinds[jig] = "place"
+    loc.assignments[jig] = SimpleNamespace(zone_id=f1.id, object_x=None, object_y=None, object_z=None)
+    rows = dist.suggest_row("GM", person=person, origin=loc.endpoint("from", part), destination=loc.endpoint("to", jig),
+                            threshold_cm=70, ladder_components=0)
+    assert {s.slot: (s.status, s.reason) for s in rows}["a3"] == ("needs_ie", "same_fixture_endpoints")
 
 
 def _migration():

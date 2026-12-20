@@ -103,12 +103,16 @@ class CheckContext:
     locator: dist.Locator | None = None
     policy_id: uuid.UUID | None = None
 
-    def needs_own_zone(self, vocab_id: uuid.UUID, field: str, seq: str) -> bool:
-        """這個物件在這一格要不要自己的歸區（ADR-043 D1、D2）。不知道類別（沒有定位器）時保守當成要。"""
+    def needs_own_zone(self, vocab_id: uuid.UUID, field: str, seq: str, *, has_from: bool = False) -> bool:
+        """這個物件在這一格要不要自己的歸區（ADR-043 D1、D2）。不知道類別（沒有定位器）時保守當成要。
+
+        零件只在座標取自它的拿料區時才要：GM 的目標物、而且沒寫從哪裡（寫了從哪裡，起點是從哪裡）。"""
         from ddm_v2.services.v2 import vocab_kinds as vk
 
         kind = self.locator.kind_of(vocab_id) if self.locator is not None else None
         if kind == vk.HAND:
+            return False
+        if kind == vk.PART and field == "object_vocab_id" and has_from:
             return False
         return not vk.uses_fixture(kind, _ROLE_OF[field], seq)
 
@@ -139,8 +143,9 @@ class ObjectNotZoned:
             return None
         if row.kind == "row" and not ctx.distance_check_required:
             return None
+        has_from = row.vocab("from_vocab_id") is not None
         missing = [f for f in LOCATION_FIELDS if (v := row.vocab(f)) is not None
-                   and ctx.needs_own_zone(v, f, row.seq) and not ctx.is_zoned(v)]
+                   and ctx.needs_own_zone(v, f, row.seq, has_from=has_from) and not ctx.is_zoned(v)]
         if not missing:
             return None
         return Issue(self.code, self.severity, missing[0],

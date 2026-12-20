@@ -81,10 +81,12 @@ class ErrorCode(str, Enum):
 
     # --- 候選物件（ADR-040 D2，V2）---
     VOCAB_CANDIDATE_OTHER_SKU = "VOCAB_CANDIDATE_OTHER_SKU"  # 422：列指到別的 SKU 的候選物件
-    VOCAB_MERGE_INVALID = "VOCAB_MERGE_INVALID"              # 422：合併來源不是候選、目標不是同類正式詞彙
+    VOCAB_MERGE_INVALID = "VOCAB_MERGE_INVALID"              # 422：合併來源不是候選、目標不是相容類別的正式詞彙（零件↔地點；工具只併工具；手只併手）
     VOCAB_CANDIDATE_NAME_TAKEN = "VOCAB_CANDIDATE_NAME_TAKEN"  # 409：同 SKU 同類已有同名候選
     VOCAB_CANDIDATE_IN_USE = "VOCAB_CANDIDATE_IN_USE"          # 409：候選還有列在用，不能刪（請改用合併）
     VOCAB_KIND_ZONES_CONFLICT = "VOCAB_KIND_ZONES_CONFLICT"    # 409：改類別後有歸區與新類別不符，要確認清掉（ADR-043 D1）
+    VOCAB_KIND_USED_BY_FROZEN = "VOCAB_KIND_USED_BY_FROZEN"    # 409：已核准版本用到，不能改到或改離工具（LB 匯出會變）
+    VOCAB_KIND_FIELD_CONFLICT = "VOCAB_KIND_FIELD_CONFLICT"    # 409：草稿裡有格位不能放這個類別（例：元件只能是零件）
 
     # --- 每列的處理紀錄（ADR-041 §3）---
     ROW_ID_TAKEN = "ROW_ID_TAKEN"  # 409：存檔的新列 id 已屬於別張工時表
