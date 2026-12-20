@@ -1,7 +1,7 @@
 """步驟 1 的「物件歸區」與「計算」子步驟（ADR-040 D1，V3）：在寫入工時表之前，對編輯區草稿做歸區清單與 A、B 計算。
 
-- 物件清單（`draft_objects`）：未寫入草稿用到的物件（目標物、從哪裡、到哪裡、工具）去重列出，附出現的草稿數、
-  目前的歸區、是不是候選。也數出完全沒有物件的草稿（例：目視確認）——它們沒有距離可算。
+- 物件清單（`draft_objects`）：未寫入草稿用到的物件（目標物、元件、從哪裡、到哪裡、工具）去重列出，附出現的草稿數、
+  目前的歸區、是不是候選、要不要歸區（ADR-043 D1）。也數出完全沒有物件的草稿（例：目視確認）——它們沒有距離可算。
 - 計算（`compute_draft_distances`）：只由 MOST 算，不呼叫 AI。
   - A：與步驟 2 相同的端點與規則（`distance_service.suggest_row`）：a0＝人→從哪裡（沒有時用目標物）、
     a3／m3＝從哪裡→到哪裡、a6＝到哪裡→人；≤ 門檻填 reach、> 門檻填 foot（a6 超過門檻、m3 超過 75 cm 標需 IE 裁決）。
@@ -34,17 +34,18 @@ from ddm_v2.models.v2.policy import ModelingPolicyVersion
 from ddm_v2.models.v2.vocab import WorkVocabItem
 from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
-from ddm_v2.models.v2.zone import SkuObjectZone
 from ddm_v2.services.v2 import distance_service as dist
 from ddm_v2.services.v2 import layout_service as ls
 from ddm_v2.services.v2 import row_records as rr
+from ddm_v2.services.v2 import vocab_kinds as vk
 from ddm_v2.services.v2.policy_service import distance_settings
 from ddm_v2.services.v2.wi_draft_service import cycle_hash, is_unfilled_incomplete, slot_values
 from ddm_v2.services.v2.worksheet_service import NotEditable, WorksheetNotFound
 
 OPEN_STATUSES = ("pending", "confirmed")
-_ROLE_FIELDS = (("object", "object_vocab_id"), ("from", "from_vocab_id"), ("to", "to_vocab_id"), ("tool", "tool_vocab_id"))
-_ROLE_ORDER = {"object": 0, "from": 1, "to": 2, "tool": 3}
+_ROLE_FIELDS = (("object", "object_vocab_id"), ("component", "component_vocab_id"), ("from", "from_vocab_id"),
+                ("to", "to_vocab_id"), ("tool", "tool_vocab_id"))
+_ROLE_ORDER = {"object": 0, "component": 1, "from": 2, "to": 3, "tool": 4}
 
 
 def _uuid(v: Any) -> uuid.UUID | None:
@@ -78,20 +79,34 @@ async def _open_drafts(session: AsyncSession, worksheet_id: uuid.UUID, *, lock: 
 # ── 物件歸區清單 ─────────────────────────────────────────────────────────────
 
 async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[str, Any]:
+    """步驟 3 的物件清單（ADR-043 D1）：一個物件只出現一次，附它在這份工時表當過的角色（含元件）、類別與歸區。
+
+    - `needs_zone`：這個物件要不要歸區。地點、工具：要；零件：只有當 GM 的目標物、而且沒寫從哪裡（去它放的地方拿）時才要，
+      其他角色用治具區座標；手：不歸區（不列出）。
+    - `zone_ok`：目前的歸區符合類別（零件只能拿料區、工具只能工具區）；False＝需重新歸區（例：v2_0063 搬移前歸在舊組裝區）。
+    - 被合併掉的詞彙（`merged_into`）算在保留者身上。
+    """
     _ws, pv = await _context(session, worksheet_id)
     drafts = await _open_drafts(session, worksheet_id)
+    layout_version_id = await ls.ensure_pinned(session, _ws, pv)
+    loc = await dist.locator(session, layout_version_id, _ws)
     roles: dict[uuid.UUID, set[str]] = {}
     counts: dict[uuid.UUID, int] = {}
+    picked_gm: set[uuid.UUID] = set()  # 當過 GM 目標物（要自己的拿料區）
     no_object = 0
     for d in drafts:
         c = d.content or {}
+        seq = (c.get("cycle") or {}).get("seq") or "GM"
         seen: set[uuid.UUID] = set()
         for role, field in _ROLE_FIELDS:
-            vid = _uuid(c.get(field))
-            if vid is None:
+            raw = _uuid(c.get(field))
+            if raw is None:
                 continue
+            vid = loc.canonical(raw)
             roles.setdefault(vid, set()).add(role)
             seen.add(vid)
+            if role == "object" and seq != "CM" and not c.get("from_vocab_id"):
+                picked_gm.add(vid)  # 去它放的地方拿（沒寫從哪裡時起點是目標物）
         for vid in seen:
             counts[vid] = counts.get(vid, 0) + 1
         if not seen:
@@ -99,24 +114,27 @@ async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[
     items = {v.id: v for v in (await session.execute(
         select(WorkVocabItem).where(WorkVocabItem.id.in_(list(roles)))
     )).scalars()} if roles else {}
-    layout_version_id = await ls.ensure_pinned(session, _ws, pv)
-    assigned = {a.vocab_item_id: a.zone_id for a in (await session.execute(
-        select(SkuObjectZone).where(SkuObjectZone.layout_version_id == layout_version_id,
-                                    SkuObjectZone.vocab_item_id.in_(list(roles)))
-    )).scalars()} if roles and layout_version_id else {}
     out = []
     for vid, rs in roles.items():
         v = items.get(vid)
-        if v is None:
+        if v is None or v.kind == vk.HAND:
             continue
+        a = loc.assignments.get(vid)
+        zone_id = a.zone_id if a is not None else None
+        zone_type = loc.zone_types.get(zone_id) if zone_id else None
         out.append({
             "vocab_item_id": vid, "kind": v.kind, "name_zh": v.name_zh, "name_en": v.name_en,
             "roles": sorted(rs, key=_ROLE_ORDER.__getitem__), "draft_count": counts.get(vid, 0),
-            "zone_id": assigned.get(vid), "candidate": v.status == "candidate",
+            "zone_id": zone_id, "candidate": v.status == "candidate",
+            "needs_zone": v.kind != vk.PART or vid in picked_gm,
+            "zone_ok": zone_type is None or vk.zone_allowed(v.kind, zone_type),
         })
-    # 還沒歸區的排前面（要人處理的）
-    out.sort(key=lambda o: (o["zone_id"] is not None, o["name_zh"]))
-    return {"worksheet_id": worksheet_id, "sku_id": pv.sku_id, "objects": out, "drafts_without_object": no_object}
+    # 要人處理的排前面：要歸區卻沒歸、歸錯區
+    out.sort(key=lambda o: (not ((o["needs_zone"] and o["zone_id"] is None) or not o["zone_ok"]), o["name_zh"].lower()))
+    fixtures = sorted((z for z in loc.zones.values() if loc.zone_types.get(z.id) == "fixture"),
+                      key=lambda z: z.dsx_zone_code)
+    return {"worksheet_id": worksheet_id, "sku_id": pv.sku_id, "objects": out, "drafts_without_object": no_object,
+            "fixture_zone_ids": [z.id for z in fixtures], "default_fixture_zone_id": _ws.default_fixture_zone_id}
 
 
 # ── 計算 A、B ────────────────────────────────────────────────────────────────
@@ -143,10 +161,14 @@ def compute_fingerprint(content: dict[str, Any], loc: dist.Locator, policy_id: u
     parts: dict[str, Any] = {"policy": str(policy_id) if policy_id else None,
                              "layout_version": str(loc.layout_version_id) if loc.layout_version_id else None,
                              "operator": list(loc.operator) if loc.operator else None}
-    for f in ("object_vocab_id", "from_vocab_id", "to_vocab_id"):
+    # 每個端點的類別、出處與區域也納入（ADR-043 D2）：改物件類別、改預設治具時座標可能剛好不變，仍要重算
+    seq = (content.get("cycle") or {}).get("seq") or "GM"
+    for f, role in (("object_vocab_id", "object"), ("from_vocab_id", "from"), ("to_vocab_id", "to")):
         vid = _uuid(content.get(f))
-        e = loc.endpoint(f, vid) if vid else None
-        parts[f] = [str(vid) if vid else None, list(e.point) if e and e.point else None]
+        e = loc.endpoint(role, vid, seq) if vid else None
+        parts[f] = [str(vid) if vid else None, list(e.point) if e and e.point else None,
+                    loc.kind_of(vid), e.source if e else None, str(e.zone_id) if e and e.zone_id else None,
+                    e.reason if e else None]
     parts["cycle"] = {k: v for k, v in (content.get("cycle") or {}).items() if k != "rule_set_code"}
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:32]
 
@@ -168,7 +190,7 @@ async def compute_draft_distances(
     settings, _src = distance_settings(policy)
     threshold = float(settings["reach_foot_threshold_cm"])
     bend, overhead = float(settings["bend_below_cm"]), float(settings["overhead_above_cm"])
-    loc = await dist.locator(session, await ls.ensure_pinned(session, ws, pv))
+    loc = await dist.locator(session, await ls.ensure_pinned(session, ws, pv), ws)
     person = loc.person(settings)
     drafts = await _open_drafts(session, worksheet_id, lock=True)
     wanted = set(draft_ids) if draft_ids else None
@@ -185,8 +207,8 @@ async def compute_draft_distances(
         cycle = dict(content.get("cycle") or {})
         seq = cycle.get("seq") or "GM"
         from_id, obj_id, to_id = (_uuid(content.get(k)) for k in ("from_vocab_id", "object_vocab_id", "to_vocab_id"))
-        origin = loc.endpoint("from", from_id) if from_id else loc.endpoint("object", obj_id)
-        destination = loc.endpoint("to", to_id)
+        origin = loc.endpoint("from", from_id, seq) if from_id else loc.endpoint("object", obj_id, seq)
+        destination = loc.endpoint("to", to_id, seq)
         n_ladder = sum(1 for c in ((cycle.get("m3") or {}).get("m_components") or []) if c.get("verb_code") in ladder)
         a_sugs = dist.suggest_row(seq, person=person, origin=origin, destination=destination,
                                   threshold_cm=threshold, ladder_components=n_ladder)

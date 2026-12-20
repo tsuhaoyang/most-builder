@@ -226,6 +226,8 @@ CREATE INDEX ix_row_events_ws  ON row_events (worksheet_id, occurred_at);
 
 ### 3.5 工作站與區域（✔ Howard 2026-12-12；DSX 欄位待真 DSX 確認）
 
+> **已由 [ADR-043](ADR-043-object-categories-and-roles.md) 修訂（2026-12-20，區域類型，依審查建議，Howard 授權）**：區域類型由五種改為新擷取四種（`pick`／`tool`／`fixture`／`trash`，DSX 回 `assembly` 整份拒絕）、讀取五種（既有版本的 `assembly` 保留可讀）。本節下列原文（含 §2.3 與下表的「固定五種」）保留。
+
 > **2026-12-12，SKU 設置版本制，Howard 授權**：下表「同步時由 DSX 建立／更新」、「DSX 已無」與 `sku_placement_snapshots` 加作業員位置的做法，已被下方〈修訂：SKU 設置版本制〉取代（原文保留）。
 
 區域從「使用者建、綁 DSX 物件」改成「從 DSX 同步」：

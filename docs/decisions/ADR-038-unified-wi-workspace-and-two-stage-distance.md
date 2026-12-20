@@ -163,6 +163,8 @@ ADR-031 §1.1 量過：正式 gold 的 35 條 cycle，A 格全是 `A0`；距離�
 
 #### D5.2 流程（Howard 2026-11-23）
 
+> **已由 [ADR-043](ADR-043-object-categories-and-roles.md) 修訂（2026-12-20，D2 端點規則，依審查建議，Howard 授權）**：距離端點改依「物件類別＋所在格＋GM／CM」找座標（加 `fixture_for_part`、`to_hand`／`from_hand`、`same_fixture_endpoints`、預設治具）。人端位置、門檻、只算公分、建議需人確認不變。原文保留。
+
 1. **前：設定區域**。使用者為 SKU 的標準工作站建立區域、綁定 DSX 物件，在 DSX 的 3D 介面調整位置，再在 MOST 按「從 DSX 同步區域座標」（D5.4）。
    同一 SKU 只需做一次；之後的工序版本沿用。
 2. **中：編輯 WI**。三種輸入方式（D2），此階段不需要距離。

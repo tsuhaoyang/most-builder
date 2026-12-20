@@ -346,7 +346,8 @@ async def draft_objects(
         raise _not_found_ws(worksheet_id) from None
     return DraftObjectsOut(worksheet_id=worksheet_id, sku_id=r["sku_id"],
                            objects=[DraftObjectOut(**o) for o in r["objects"]],
-                           drafts_without_object=r["drafts_without_object"])
+                           drafts_without_object=r["drafts_without_object"],
+                           fixture_zone_ids=r["fixture_zone_ids"], default_fixture_zone_id=r["default_fixture_zone_id"])
 
 
 @router.post("/worksheets/{worksheet_id}/drafts/compute-distances", response_model=DraftComputeOut)

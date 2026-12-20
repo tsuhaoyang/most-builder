@@ -27,16 +27,6 @@
       ]
     },
     {
-      "code": "PICK-01",
-      "name": "組裝區",
-      "type": "assembly",
-      "center_cm": {
-        "x": 0,
-        "y": 40,
-        "z": 85
-      }
-    },
-    {
       "code": "TOOL-01",
       "type": "tool",
       "center_cm": {
@@ -68,6 +58,16 @@
         "x": 0,
         "y": 45,
         "z": 95
+      }
+    },
+    {
+      "code": "PICK-01",
+      "name": "同編號的另一區",
+      "type": "fixture",
+      "center_cm": {
+        "x": -45.5,
+        "y": 30,
+        "z": 80
       }
     }
   ],

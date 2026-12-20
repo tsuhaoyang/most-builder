@@ -16,7 +16,18 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
 
-VocabKind = Literal["object", "component", "tool", "from", "to", "hand"]
+# ADR-043 D1：零件／工具／地點／手。舊值（object、component、from、to）輸入時仍接受並換成新值（過渡一個版本，§5 第 5 項）；輸出只給新值
+VocabKindOut = Literal["part", "tool", "place", "hand"]
+
+
+def _canonical_kind(v: str) -> str:
+    from ddm_v2.services.v2.vocab_kinds import canonical
+
+    return canonical(v)
+
+
+VocabKind = Literal["part", "tool", "place", "hand", "object", "component", "from", "to"]
+VocabKindIn = Annotated[VocabKind, AfterValidator(_canonical_kind)]
 CandidateSource = Literal["ai", "ai_inferred", "rule", "manual", "import"]
 # 英文名的狀態（ADR-040 D4、ADR-032 D5／D6）：missing＝待翻譯；machine＝機器翻譯、待覆核；
 # unverified＝有英文名但沒有覆核紀錄（人填或匯入），未覆核；stale＝覆核後中文或譯文又改了；reviewed＝已覆核
@@ -35,7 +46,7 @@ NameEn = Annotated[Annotated[str, StringConstraints(strip_whitespace=True, max_l
 
 
 class VocabItemIn(BaseModel):
-    kind: VocabKind
+    kind: VocabKindIn
     name_zh: NameZh
     name_en: NameEn = None
     external_code: Stripped | None = None
@@ -48,6 +59,10 @@ class VocabItemIn(BaseModel):
 class VocabPatchIn(BaseModel):
     # 確認機器翻的中文名沒問題（不改字）。改中文名（值有變）也會清掉「機器翻譯、待覆核」；只改英文名不會。
     confirm_name_zh: bool = False
+    # 改類別（ADR-043 D1）：候選 analyst 可改；正式詞彙限 approver 以上。改後有歸區不符新類別時要帶
+    # clear_conflicting_zones=true 才清掉那些歸區，否則 409 VOCAB_KIND_ZONES_CONFLICT
+    kind: VocabKindIn | None = None
+    clear_conflicting_zones: bool = False
     name_zh: NameZh | None = None
     name_en: NameEn = None
     external_code: Stripped | None = None
@@ -56,7 +71,7 @@ class VocabPatchIn(BaseModel):
 
 class VocabItemOut(BaseModel):
     id: uuid.UUID
-    kind: str
+    kind: VocabKindOut
     name_zh: str
     name_en: str | None
     external_code: str | None
@@ -79,7 +94,7 @@ class CandidateVocabOut(BaseModel):
     """工時表用到的候選物件（ADR-040 D2）。`similar`：名稱相近的正式詞彙，提示 IE 合併。"""
 
     id: uuid.UUID
-    kind: str
+    kind: VocabKindOut
     name_zh: str
     name_en: str | None
     candidate_source: CandidateSource | None

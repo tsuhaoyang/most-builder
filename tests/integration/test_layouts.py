@@ -290,7 +290,7 @@ async def test_capture_carries_assignments_by_zone_code_and_reports_the_dropped(
         {"vocab_item_id": str(a.id), "zone_id": z["Z-PICK"]}, {"vocab_item_id": str(b.id), "zone_id": z["Z-FIX"]}]})
     assert r.status_code == 200, r.text
     del dsx.zones[1]  # DSX 把治具區拿掉了
-    dsx.zones.append(_zone("Z-NEW", "assembly", (0, 40, 85)))
+    dsx.zones.append(_zone("Z-NEW", "pick", (0, 40, 85)))
     r = await _capture(client, sku.id, (await _open(client, sku.id)).json()["session_id"])
     out = r.json()
     assert (out["carried_assignments"], out["dropped_assignments"]) == (1, 1)

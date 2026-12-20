@@ -1,12 +1,12 @@
 # DSX 交付包：MOST 需要 DSX 提供的「工作站設置」介面
 
-**給：** DSX 團隊　**來自：** MOST（Howard）　**契約版本：** v3.1（2026-12-17）
+**給：** DSX 團隊　**來自：** MOST（Howard）　**契約版本：** v3.2（2026-12-20；區域類型改四種，拿掉組裝區，見契約 §9）
 
 MOST 要讓 IE 在 DSX 的 3D 畫面調整某個 SKU 的工作站（區域、作業員位置），再把結果取回來存成版本，用來算動作距離。DSX 要做三支 HTTP 端點和一個可嵌入的頁面。DSX 不保存設置，也不做存檔，存檔由 MOST 觸發。
 
 ## 閱讀順序
 
-1. [dsx-station-layout-contract.md](../dsx-station-layout-contract.md)：契約本文。先讀 §1（流程）、§2（座標）、§3（三支端點）、§4（MOST 拒絕收下的條件）。§8 是 v3.1 補充。
+1. [dsx-station-layout-contract.md](../dsx-station-layout-contract.md)：契約本文。先讀 §1（流程）、§2（座標）、§3（三支端點）、§4（MOST 拒絕收下的條件）。§8 是 v3.1 補充，§9 是 v3.2（拿掉組裝區）。
 2. `fixtures/valid/`、`fixtures/invalid/`：`GET layout` 回應的範例。檔名就是原因，例如 `invalid/zone_code_duplicate.json`。`invalid/` 內每一份 MOST 都會整份拒絕。
 3. `check_dsx_contract.py`：自我檢查腳本，只用 Python 標準函式庫（建議 3.10 以上；腳本沒用新語法，但 MOST 只在 3.11 測過）。
 4. `dsx_dummy_server.py`：MOST 開發用的假 DSX（約 250 行、只用標準函式庫），可當實作參考；它通過上面的檢查。（zip 內才有這個檔；repo 內在 `scripts/`。）

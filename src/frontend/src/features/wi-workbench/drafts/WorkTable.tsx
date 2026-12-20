@@ -16,7 +16,7 @@ import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, usePatchDraft, type WiDraft } from './api'
 import {
-  contentOf, draftAsRow, parseIssues, parsedIncomplete, quantityNote, wiGroupTruncated,
+  contentOf, draftAsRow, kindMismatches, parseIssues, parsedIncomplete, quantityNote, wiGroupTruncated,
 } from './logic'
 import { useConfirmAll, useWorkRows, workRowsKey, type WorkRow } from './workRowsApi'
 
@@ -241,6 +241,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
           const issues = d ? parseIssues(d) : []
           const otherIssues = issues.filter(i => i !== 'ai_unknown_code')
           const qty = d ? quantityNote(d) : null
+          const mism = d ? kindMismatches(d) : []
           return (
             <li key={r.id} data-testid={r.kind === 'draft' ? 'draft-row' : 'work-row'} data-kind={r.kind}
               data-status={r.kind === 'draft' ? r.status : 'written'} data-source={d?.source}
@@ -282,8 +283,14 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                     data-testid="work-edit" onClick={() => onEditRow(wi.id, rowOrder)}>{t('workbench.drafts.edit')}</button>
                 )}
               </div>
-              {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty) && (
+              {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty || mism.length > 0) && (
                 <div className="mt-1 space-y-0.5 text-xs pl-12">
+                  {mism.map(m => (
+                    <div key={m.role} className="text-amber-700" data-testid="draft-kind-mismatch">
+                      {t('workbench.drafts.kindMismatch', { text: m.text, role: t(`workbench.substep.role.${m.role}`),
+                        kind: t(dynKey(i18n, 'workbench.substep.kind', m.kind)) })}
+                    </div>
+                  ))}
                   {d.stale_reason && <div className="text-amber-700" data-testid="draft-stale">{t(`workbench.drafts.stale.${d.stale_reason}`)}</div>}
                   {parsedIncomplete(d) && <div className="text-red-600" data-testid="draft-incomplete">{t('workbench.drafts.incomplete')}</div>}
                   {r.issues.some(i => i.code === 'ai_unknown_code') && (  // 後端讀取時算的檢查：人核對或改過就不再顯示

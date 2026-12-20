@@ -959,13 +959,15 @@ async def add_blank_import_drafts(
 # （`mapper.is_inferred`），不是模型自報。
 # 每列 parse_snapshot["objects"] 記下 {欄位: {text, vocab_id, candidate}}，給審核與歸區畫面顯示來源。
 # AI 推定的從哪裡／到哪裡（句子沒寫）不連詞彙、不建候選，只記在 parse_snapshot["dropped_inferred"] = {from?, to?}（ADR-043 D4）。
+# 同名物件不分類別找（ADR-043 D5）；找到的類別不是這一格可選的（例：目標物格對到地點）→ 不連、不另建，
+# 記在 parse_snapshot["kind_mismatch"] = {格: {text, vocab_id, kind}}，由人改類別或改選。
 
-_LINK_FIELDS: tuple[tuple[str, str, str, str], ...] = (
-    # (草稿欄位, 詞彙類別, plan role, AI label 文字鍵)
-    ("object_vocab_id", "object", "object", "object_text"),
-    ("from_vocab_id", "from", "from_location", "from_text"),
-    ("to_vocab_id", "to", "destination", "to_text"),
-    ("component_vocab_id", "component", "component", "component_text"),
+_LINK_FIELDS: tuple[tuple[str, str, str], ...] = (
+    # (草稿欄位, plan role, AI label 文字鍵)
+    ("object_vocab_id", "object", "object_text"),
+    ("from_vocab_id", "from_location", "from_text"),
+    ("to_vocab_id", "destination", "to_text"),
+    ("component_vocab_id", "component", "component_text"),
 )
 
 
@@ -1000,7 +1002,8 @@ async def link_parsed_objects(
         update: dict[str, Any] = {}
         seen: dict[str, Any] = {}
         dropped: dict[str, str] = {}
-        for field, kind, role, label_key in _LINK_FIELDS:
+        mismatch: dict[str, Any] = {}
+        for field, role, label_key in _LINK_FIELDS:
             if getattr(p.item.content, field) is not None:
                 continue  # 已有值（例：規則解析已連到詞彙）不覆蓋
             text = _role_text(action, role) if action is not None else None
@@ -1016,14 +1019,19 @@ async def link_parsed_objects(
                 dropped[_role_key(field)] = text[:200]
                 continue
             source = "ai" if from_ai else "rule"
-            item = await cand.resolve(session, sku_id=sku_id, kind=kind, text=text, source=source)
+            item, other = await cand.resolve_for_field(session, sku_id=sku_id, field=field, text=text, source=source)
+            if other is not None:
+                mismatch[_role_key(field)] = {"text": text[:200], "vocab_id": str(other.id), "kind": other.kind}
+                continue
             if item is None:
                 continue
             update[field] = item.id
             seen[field] = {"text": text[:200], "vocab_id": str(item.id), "candidate": item.status == "candidate"}
-        snapshot = {**p.snapshot, "dropped_inferred": dropped} if dropped else p.snapshot
+        snapshot = {**p.snapshot, **({"dropped_inferred": dropped} if dropped else {}),
+                    **({"kind_mismatch": mismatch} if mismatch else {})}
         if not update:
-            out.append(p if not dropped else ParsedDraft(item=p.item, candidates=p.candidates, snapshot=snapshot))
+            out.append(p if snapshot == p.snapshot else ParsedDraft(item=p.item, candidates=p.candidates,
+                                                                     snapshot=snapshot))
             continue
         # 解析時的敘述是在還沒有詞彙前組的（物件位置是「目標物」佔位字）：連上詞彙後清掉，
         # 讓畫面用詞彙名重組預覽句；寫入工時表時後端一律依 cycle 與詞彙重建（BL-ENG-27 驗收）

@@ -30,11 +30,10 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-# DSX 的「原始工作站」：作業員站在原點，桌面高約 90 cm。類型固定五種 pick／assembly／tool／trash／fixture
+# DSX 的「原始工作站」：作業員站在原點，桌面高約 90 cm。類型固定四種 pick／tool／trash／fixture（契約 v3.2，ADR-043 D3）
 ORIGINAL_ZONES: list[dict] = [
     {"code": "Z-PICK-1", "name": "拿料區（右）", "type": "pick", "center_cm": {"x": 35, "y": 25, "z": 92}},
     {"code": "Z-PICK-2", "name": "拿料區（左）", "type": "pick", "center_cm": {"x": -40, "y": 30, "z": 92}},
-    {"code": "Z-ASSY-1", "name": "組裝區", "type": "assembly", "center_cm": {"x": 0, "y": 40, "z": 93}},
     {"code": "Z-TOOL-1", "name": "工具區", "type": "tool", "center_cm": {"x": 45, "y": 10, "z": 100}},
     {"code": "Z-TRASH-1", "name": "垃圾桶", "type": "trash", "center_cm": {"x": -60, "y": -10, "z": 40}},
     {"code": "Z-FIX-1", "name": "治具區", "type": "fixture", "center_cm": {"x": 0, "y": 45, "z": 95}},
@@ -45,7 +44,7 @@ ORIGINAL_OBJECTS: dict[str, list[dict]] = {
     "Z-TOOL-1": [{"code": "driver", "label_zh": "電動起子"}],
 }
 ORIGINAL_OPERATOR = {"code": "OP-1", "body_center_cm": {"x": 0, "y": 0, "z": 95}}
-ZONE_TYPES = ("pick", "assembly", "tool", "trash", "fixture")
+ZONE_TYPES = ("pick", "tool", "trash", "fixture")
 MAX_BODY = 2 * 1024 * 1024
 MAX_SESSIONS = 100
 # 契約的 session_id 規則（§3.1）；不存在的 id 也要照契約回應（GET 404、DELETE 冪等成功）

@@ -172,11 +172,11 @@ const MOCK_AUDIT_LOG = { total: 0, items: [] }
 // ─── Vocab items (DictionariesPage) ──────────────────────────────────────────
 
 const MOCK_VOCAB = [
-  { id: 'v1', kind: 'object', name_zh: '主板', source_system: 'manual', is_active: true },
-  { id: 'v2', kind: 'component', name_zh: 'M4 螺絲', source_system: 'manual', is_active: true },
+  { id: 'v1', kind: 'part', name_zh: '主板', source_system: 'manual', is_active: true },
+  { id: 'v2', kind: 'part', name_zh: 'M4 螺絲', source_system: 'manual', is_active: true },
   // from/to（H-DSX：DSX 建議距離查詢需要 WiWorkbench 建立器面板的「從哪裡」／「到哪裡」有值）
-  { id: 'v3', kind: 'from', name_zh: '料架', source_system: 'manual', is_active: true },
-  { id: 'v4', kind: 'to', name_zh: '流水線', source_system: 'manual', is_active: true },
+  { id: 'v3', kind: 'place', name_zh: '料架', source_system: 'manual', is_active: true },
+  { id: 'v4', kind: 'place', name_zh: '流水線', source_system: 'manual', is_active: true },
 ]
 
 const MOCK_TEMPLATES: unknown[] = []

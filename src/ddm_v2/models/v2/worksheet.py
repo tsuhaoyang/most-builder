@@ -95,6 +95,10 @@ class MostWorksheet(Base, TimestampMixin):
     layout_version_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("sku_layout_versions.id", ondelete="SET NULL")
     )
+    # ADR-043 D2（v2_0063）：釘住的版本有多個治具區時，零件在產品上的座標用哪一個（須是釘住版本的治具區；服務層驗證）
+    default_fixture_zone_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("sku_zones.id", ondelete="SET NULL")
+    )
     distance_check_required: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     last_edited_by: Mapped[str | None] = mapped_column(Text)
     last_edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

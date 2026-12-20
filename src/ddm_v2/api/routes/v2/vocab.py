@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
-from ddm_v2.exceptions import ConflictError, NotFoundError, ValidationError
+from ddm_v2.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from ddm_v2.models.v2.vocab import WorkVocabItem
 from ddm_v2.schemas.v2.vocab import (
     CandidateMergeIn,
@@ -74,7 +74,9 @@ async def list_vocab(
     if not include_inactive:
         stmt = stmt.where(WorkVocabItem.is_active.is_(True))
     if kind:
-        stmt = stmt.where(WorkVocabItem.kind == kind)
+        from ddm_v2.services.v2.vocab_kinds import canonical
+
+        stmt = stmt.where(WorkVocabItem.kind == canonical(kind))  # 舊類別名稱仍可查（ADR-043 §5）
     if q:
         # 英文原名移到 name_en 的詞彙也要用英文找得到
         stmt = stmt.where(or_(WorkVocabItem.name_zh.ilike(f"%{q}%"), WorkVocabItem.name_en.ilike(f"%{q}%")))
@@ -101,7 +103,11 @@ async def create_vocab(payload: VocabItemIn, session: AsyncSession = Depends(get
         if await session.get(Sku, payload.candidate_sku_id) is None:
             raise NotFoundError("SKU 不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "sku",
                                                      "id": str(payload.candidate_sku_id)})
-        hit = await resolve(session, sku_id=payload.candidate_sku_id, kind=payload.kind, text=payload.name_zh,
+        from ddm_v2.services.v2 import vocab_kinds as vk
+
+        # 在「到哪裡」等可選地點的格新增「左手」之類：建成手（ADR-043 D1）
+        kind = vk.HAND if payload.kind == vk.PLACE and vk.is_hand_name(payload.name_zh) else payload.kind
+        hit = await resolve(session, sku_id=payload.candidate_sku_id, kind=kind, text=payload.name_zh,
                             source="manual", name_en=payload.name_en)
         if hit is None:  # 正規化後是空字串（例：只有全形空白）
             raise ValidationError("名稱不能是空白", detail={"code": ErrorCode.VALIDATION_ERROR, "field": "name_zh"})
@@ -128,18 +134,15 @@ async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncS
     zh_changed = payload.name_zh is not None and _norm(payload.name_zh) != _norm(v.name_zh)
     if payload.name_zh is not None and v.status == "candidate":
         # 候選改名：同 SKU 同類不能重名（唯一索引），先查好回 409，不讓 IntegrityError 變 500
-        from ddm_v2.services.v2.vocab_candidate_service import clean_name, normalize
+        from ddm_v2.services.v2.vocab_candidate_service import clean_name
 
         name = clean_name(payload.name_zh)
-        dup = (await session.execute(
-            select(WorkVocabItem.id, WorkVocabItem.name_zh).where(
-                WorkVocabItem.status == "candidate", WorkVocabItem.candidate_sku_id == v.candidate_sku_id,
-                WorkVocabItem.kind == v.kind, WorkVocabItem.deleted_at.is_(None), WorkVocabItem.id != v.id)
-        )).all()
-        if any(normalize(n) == normalize(name) for _i, n in dup):
+        if await _candidate_name_taken(session, v, name, payload.kind or v.kind):
             raise ConflictError("這個 SKU 已有同名的候選物件",
                                 detail={"code": ErrorCode.VOCAB_CANDIDATE_NAME_TAKEN, "id": str(v.id)})
         payload.name_zh = name
+    if payload.kind is not None and payload.kind != v.kind:
+        await _change_kind(session, v, payload.kind, payload.clear_conflicting_zones, user)
     if payload.name_zh is not None:
         v.name_zh = payload.name_zh
     # 人改了中文名，或明確按「確認中文」：不再是「機器翻譯、待覆核」（只改英文名不算看過中文）
@@ -158,6 +161,75 @@ async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncS
         v.is_active = payload.is_active
     await session.flush()
     return await _out_with_state(session, v)
+
+
+async def _candidate_name_taken(session: AsyncSession, v: WorkVocabItem, name: str, kind: str) -> bool:
+    """候選同名（同 SKU；零件、地點、工具同一組，與比對 `resolve` 一致）。先查好回 409，不讓 IntegrityError 變 500。"""
+    from ddm_v2.services.v2 import vocab_kinds as vk
+    from ddm_v2.services.v2.vocab_candidate_service import normalize
+
+    group = vk.group_of(kind)
+    dup = (await session.execute(
+        select(WorkVocabItem.name_zh).where(
+            WorkVocabItem.status == "candidate", WorkVocabItem.candidate_sku_id == v.candidate_sku_id,
+            WorkVocabItem.kind.in_(group), WorkVocabItem.deleted_at.is_(None), WorkVocabItem.id != v.id)
+    )).scalars().all()
+    return any(normalize(n) == normalize(name) for n in dup)
+
+
+async def _change_kind(session: AsyncSession, v: WorkVocabItem, kind: str, clear_zones: bool, user: CurrentUser) -> None:
+    """改物件類別（ADR-043 D1）。
+
+    - 候選（只屬於一個 SKU）：analyst 可改。正式詞彙（跨 SKU 共用）：approver 以上。
+    - **已凍結版本不變**：改到或改離工具會改變 LB 匯出的工具持有判定（看 `kind == 'tool'`），所以詞彙被已核准、已退役版本的
+      列用到時不准改到或改離工具（409 `VOCAB_KIND_USED_BY_FROZEN`）。已凍結版本釘住的設置版本裡的歸區不清（畫面標「需重新歸區」）。
+    - 草稿列上用到它的格不能放新類別（例：元件只能是零件）→ 409 `VOCAB_KIND_FIELD_CONFLICT`，列出是哪些格。
+    - 歸區與新類別不符（例：零件改成工具，原本歸在拿料區）：沒帶 `clear_conflicting_zones` → 409 列出幾筆、哪些設置版本；
+      帶了就清掉那些歸區（只清草稿工時表在用或沒人用的設置版本）。稽核記一筆。
+    """
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
+    from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone, ZoneCategory
+    from ddm_v2.services.v2 import vocab_candidate_service as cand
+    from ddm_v2.services.v2 import vocab_kinds as vk
+    from ddm_v2.services.v2.audit_service import log_audit
+
+    if v.status != "candidate" and not user.has("approver"):
+        raise ForbiddenError("正式詞彙的類別只有 approver 以上能改（會影響所有 SKU）",
+                             detail={"code": ErrorCode.FORBIDDEN, "id": str(v.id)})
+    if v.status == "candidate" and await _candidate_name_taken(session, v, v.name_zh, kind):
+        raise ConflictError("這個 SKU 已有同名的候選物件",
+                            detail={"code": ErrorCode.VOCAB_CANDIDATE_NAME_TAKEN, "id": str(v.id)})
+    if vk.tool_flip(v.kind, kind) and (frozen := await cand.frozen_row_refs(session, v.id)):
+        raise ConflictError("已核准的版本用到這個詞彙：改到或改離「工具」會改變它們的 LB 匯出", detail={
+            "code": ErrorCode.VOCAB_KIND_USED_BY_FROZEN, "id": str(v.id), "rows": frozen})
+    used = await cand.field_usage(session, v.id, None if v.status != "candidate" else
+                                  await cand.draft_worksheet_ids(session, v.candidate_sku_id))
+    if bad := sorted(f for f in used if not vk.allowed(f, kind)):
+        raise ConflictError("草稿裡有格位不能放這個類別", detail={
+            "code": ErrorCode.VOCAB_KIND_FIELD_CONFLICT, "id": str(v.id), "fields": bad})
+    frozen_layouts = set((await session.execute(
+        select(MostWorksheet.layout_version_id).join(ProcessVersion, ProcessVersion.id == MostWorksheet.process_version_id)
+        .where(ProcessVersion.status != "draft", MostWorksheet.layout_version_id.is_not(None))
+    )).scalars())
+    rows = (await session.execute(
+        select(SkuObjectZone, ZoneCategory.code).join(SkuZone, SkuZone.id == SkuObjectZone.zone_id)
+        .join(ZoneCategory, ZoneCategory.id == SkuZone.category_id).where(SkuObjectZone.vocab_item_id == v.id)
+    )).all()
+    conflicts = [oz for oz, code in rows if not vk.zone_allowed(kind, code)]
+    clearable = [oz for oz in conflicts if oz.layout_version_id not in frozen_layouts]
+    if clearable and not clear_zones:  # 只有凍結版本的不符歸區（不會清）時不必問
+        raise ConflictError("改類別後有歸區不符，確認後會清掉這些歸區", detail={
+            "code": ErrorCode.VOCAB_KIND_ZONES_CONFLICT, "id": str(v.id), "count": len(clearable),
+            "kept_frozen": len(conflicts) - len(clearable),
+            "layout_version_ids": sorted({str(oz.layout_version_id) for oz in conflicts})})
+    for oz in clearable:
+        await session.delete(oz)
+    before = v.kind
+    v.kind = kind
+    await log_audit(session, entity_type="vocab_item", entity_id=v.id, action="kind_change", from_status=None,
+                    to_status=None, actor=user.employee_no,
+                    payload={"from_kind": before, "to_kind": kind, "cleared_zones": len(clearable),
+                             "kept_frozen_zones": len(conflicts) - len(clearable)})
 
 
 @router.delete("/vocab/{item_id}", status_code=204)
@@ -241,8 +313,15 @@ async def merge_candidate_vocab(
     dst = await session.get(WorkVocabItem, payload.into_vocab_id)
     if dst is None or dst.deleted_at is not None:
         raise _vocab_not_found(payload.into_vocab_id)
-    if src.status != "candidate" or dst.status != "active" or not dst.is_active or dst.kind != src.kind:
-        raise ValidationError("只能把候選物件合併到同一類的正式詞彙",
+    from ddm_v2.services.v2 import vocab_kinds as vk
+
+    # 同一個東西：零件與地點之間可以合併（ADR-043 D5）；工具只併工具（工具持有判定看 kind，LB 匯出會變）、手只併手；
+    # 而且草稿裡用到候選的每一格都要能放目標的類別（例：元件只能是零件）
+    used = await cand.draft_field_usage(session, src.candidate_sku_id, src.id)
+    ok_kind = (vk.group_of(src.kind) == vk.group_of(dst.kind) and not vk.tool_flip(src.kind, dst.kind)
+               and all(vk.allowed(f, dst.kind) for f in used))
+    if src.status != "candidate" or dst.status != "active" or not dst.is_active or not ok_kind:
+        raise ValidationError("只能把候選物件合併到相容類別的正式詞彙（零件↔地點；工具只併工具；手只併手）",
                               detail={"code": ErrorCode.VOCAB_MERGE_INVALID, "id": str(item_id),
                                       "into_vocab_id": str(dst.id)})
     stats = await cand.merge_into(session, src, dst)

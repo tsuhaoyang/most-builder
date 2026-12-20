@@ -29,13 +29,14 @@ import {
 import { I18nReviewTab } from './I18nReviewTab'
 import { VocabNameCell } from './VocabNameCell'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { apiPost } from '../../shared/api/client'
+import { ApiError, apiPost } from '../../shared/api/client'
+import { VOCAB_KINDS as SHARED_VOCAB_KINDS, type VocabKind } from '../../shared/vocab/kinds'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 
 // ── constants ─────────────────────────────────────────────────────────────────
 
-const VOCAB_KINDS = ['object', 'component', 'tool', 'from', 'to', 'hand'] as const
-type VocabKind = (typeof VOCAB_KINDS)[number]
+// ADR-043 D1：零件／工具／地點／手
+const VOCAB_KINDS = SHARED_VOCAB_KINDS
 
 /** 未知 kind 原樣顯示（後端新增列舉值時不會變成空白）。 */
 const kindLabel = (t: TFunction, kind: string) =>
@@ -75,7 +76,24 @@ function VocabTab() {
 
   const [showForm, setShowForm] = useState(false)
   const [newName, setNewName] = useState('')
-  const [newKind, setNewKind] = useState<VocabKind>('object')
+  const [newKind, setNewKind] = useState<VocabKind>('part')
+  const canChangeKind = canPublish(me)  // 正式詞彙的類別跨 SKU 共用：approver 以上（ADR-043 D1）
+  const [kindMsg, setKindMsg] = useState<string | null>(null)
+  const handleKind = async (item: { id: string; kind: string }, kind: string) => {
+    setKindMsg(null)
+    // 改到或改離工具會改變之後的 LB 匯出（tool-held 判定）
+    if ((item.kind === 'tool') !== (kind === 'tool') && !window.confirm(t('masterData.vocab.kindToolWarning'))) return
+    try {
+      await patch.mutateAsync({ id: item.id, body: { kind: kind as VocabKind } })
+    } catch (e) {
+      const det = e instanceof ApiError ? ((e.detail as { detail?: { code?: string; count?: number } } | null)?.detail ?? null) : null
+      if (det?.code !== 'VOCAB_KIND_ZONES_CONFLICT') { setKindMsg(resolveErrorMessage(e, i18n)); return }
+      if (!window.confirm(t('workbench.substep.kindClearsZones', { count: det.count ?? 1 }))) return
+      try {
+        await patch.mutateAsync({ id: item.id, body: { kind: kind as VocabKind, clear_conflicting_zones: true } })
+      } catch (e2) { setKindMsg(resolveErrorMessage(e2, i18n)) }
+    }
+  }
   const [formMsg, setFormMsg] = useState('')
 
   const handleCreate = () => {
@@ -185,6 +203,7 @@ function VocabTab() {
       )}
 
       {trNote && <p className="text-xs text-slate-600" role="status" data-testid="vocab-translate-note">{trNote}</p>}
+      {kindMsg && <p className="text-xs text-red-700" role="alert" data-testid="vocab-kind-msg">{kindMsg}</p>}
 
       {/* Table */}
       <div className="bg-white rounded-xl border overflow-x-auto">
@@ -210,9 +229,15 @@ function VocabTab() {
               <tr key={item.id} className={`border-t ${item.is_active ? '' : 'opacity-50'}`}>
                 <td className="px-3 py-2 font-medium"><VocabNameCell item={item} editable={canModify} /></td>
                 <td className="px-3 py-2">
-                  <span className="px-1.5 py-0.5 rounded text-xs bg-slate-100 text-slate-700">
-                    {kindLabel(t, item.kind)}
-                  </span>
+                  {canChangeKind && item.kind !== 'hand'
+                    ? <select className="text-xs border rounded px-1" value={item.kind} disabled={patch.isPending}
+                        data-testid={`vocab-kind-${item.id}`} aria-label={t('masterData.vocab.kindLabel')}
+                        onChange={e => void handleKind(item, e.target.value)}>
+                        {(['part', 'tool', 'place'] as const).map(k => <option key={k} value={k}>{kindLabel(t, k)}</option>)}
+                      </select>
+                    : <span className="px-1.5 py-0.5 rounded text-xs bg-slate-100 text-slate-700">
+                        {kindLabel(t, item.kind)}
+                      </span>}
                 </td>
                 <td className="px-3 py-2 text-slate-500">{item.source_system}</td>
                 <td className="px-3 py-2">

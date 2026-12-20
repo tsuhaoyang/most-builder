@@ -482,13 +482,21 @@ async def repin(session: AsyncSession, worksheet_id: uuid.UUID, layout_version_i
     if old == layout_version_id:
         return Repinned(unchanged=True)
     carried = dropped = 0
+    new_zones = {z.dsx_zone_code: z for z in await zones_of(session, layout_version_id)}
     if old is not None:
         carried, dropped = await _carry_assignments(
-            session, from_version=old, to_version=layout_version_id,
-            to_zones={z.dsx_zone_code: z for z in await zones_of(session, layout_version_id)}, only_missing=True)
+            session, from_version=old, to_version=layout_version_id, to_zones=new_zones, only_missing=True)
+    # 預設治具（ADR-043 D2）依區域編號帶到新版；新版沒有同編號的區域就清掉
+    fixture = None
+    if ws.default_fixture_zone_id is not None:
+        prev = await session.get(SkuZone, ws.default_fixture_zone_id)
+        hit = new_zones.get(prev.dsx_zone_code) if prev is not None else None
+        fixture = hit.id if hit is not None and hit.category_id == prev.category_id else None
     await session.execute(delete(WiRowDistanceSuggestion).where(WiRowDistanceSuggestion.worksheet_id == ws.id))
-    await session.execute(update(MostWorksheet).where(MostWorksheet.id == ws.id).values(layout_version_id=layout_version_id))
+    await session.execute(update(MostWorksheet).where(MostWorksheet.id == ws.id).values(
+        layout_version_id=layout_version_id, default_fixture_zone_id=fixture))
     ws.layout_version_id = layout_version_id
+    ws.default_fixture_zone_id = fixture
     await session.flush()
     return Repinned(unchanged=False, carried=carried, dropped=dropped)
 

@@ -5,7 +5,7 @@
 
 | 代碼 | 嚴重度 | 條件 |
 |---|---|---|
-| `object_not_zoned` | block | 列上的目標物／從哪裡／到哪裡在釘住的設置版本沒有歸區，且距離狀態不是「此動作無距離」 |
+| `object_not_zoned` | block | 列上的目標物／從哪裡／到哪裡在釘住的設置版本沒有歸區，且距離狀態不是「此動作無距離」。只看**要自己歸區**的物件（ADR-043 D1）：地點、工具都要；零件只在當 GM 目標物時要（其他角色用治具區）；手不歸區 |
 | `parse_incomplete` | block | 草稿解析不完整，且格位沒被人補過（取代 DRAFT_INCOMPLETE 成為使用者看到的擋下） |
 | `ai_unknown_code` | block | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有人處理過：改過距離狀態以外的內容，或按過「已核對」（nlp-compiler：無人確認的採用要排除這類列） |
 | `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」）。GM 沒有「到哪裡」時 `field=to_vocab_id`（畫面顯示「待補：到哪裡」，ADR-043 D4） |
@@ -39,6 +39,7 @@ from ddm_v2.services.v2 import layout_service as ls
 Severity = Literal["block", "auto", "hint"]
 RowKind = Literal["draft", "row"]
 LOCATION_FIELDS = ("object_vocab_id", "from_vocab_id", "to_vocab_id")
+_ROLE_OF = {"object_vocab_id": "object", "from_vocab_id": "from", "to_vocab_id": "to"}
 NO_DISTANCE = "not_applicable"
 
 
@@ -102,6 +103,23 @@ class CheckContext:
     locator: dist.Locator | None = None
     policy_id: uuid.UUID | None = None
 
+    def needs_own_zone(self, vocab_id: uuid.UUID, field: str, seq: str, *, has_from: bool = False) -> bool:
+        """這個物件在這一格要不要自己的歸區（ADR-043 D1、D2）。不知道類別（沒有定位器）時保守當成要。
+
+        零件只在座標取自它的拿料區時才要：GM 的目標物、而且沒寫從哪裡（寫了從哪裡，起點是從哪裡）。"""
+        from ddm_v2.services.v2 import vocab_kinds as vk
+
+        kind = self.locator.kind_of(vocab_id) if self.locator is not None else None
+        if kind == vk.HAND:
+            return False
+        if kind == vk.PART and field == "object_vocab_id" and has_from:
+            return False
+        return not vk.uses_fixture(kind, _ROLE_OF[field], seq)
+
+    def is_zoned(self, vocab_id: uuid.UUID) -> bool:
+        canon = self.locator.canonical(vocab_id) if self.locator is not None else vocab_id
+        return canon in self.zoned
+
     def current_fingerprint(self, row: RowView) -> str | None:
         if self.locator is None:
             return None
@@ -125,7 +143,9 @@ class ObjectNotZoned:
             return None
         if row.kind == "row" and not ctx.distance_check_required:
             return None
-        missing = [f for f in LOCATION_FIELDS if (v := row.vocab(f)) is not None and v not in ctx.zoned]
+        has_from = row.vocab("from_vocab_id") is not None
+        missing = [f for f in LOCATION_FIELDS if (v := row.vocab(f)) is not None
+                   and ctx.needs_own_zone(v, f, row.seq, has_from=has_from) and not ctx.is_zoned(v)]
         if not missing:
             return None
         return Issue(self.code, self.severity, missing[0],
@@ -199,8 +219,7 @@ def blocking(issues: Iterable[Issue]) -> list[Issue]:
 
 # ── 情境 ──
 
-async def build_context(session: AsyncSession, ws: MostWorksheet, pv: ProcessVersion, *,
-                        with_locator: bool = True) -> CheckContext:
+async def build_context(session: AsyncSession, ws: MostWorksheet, pv: ProcessVersion) -> CheckContext:
     """唯讀：釘住的設置版本（還沒釘就看最新版，不寫入）、這一版已歸區的物件、計算指紋要用的定位器與政策。"""
     layout_id = ws.layout_version_id
     if layout_id is None:
@@ -209,7 +228,7 @@ async def build_context(session: AsyncSession, ws: MostWorksheet, pv: ProcessVer
     zoned = set((await session.execute(
         select(SkuObjectZone.vocab_item_id).where(SkuObjectZone.layout_version_id == layout_id)
     )).scalars()) if layout_id else set()
-    loc = await dist.locator(session, layout_id) if with_locator else None
+    loc = await dist.locator(session, layout_id, ws)  # 含詞彙類別、合併對應、預設治具（ADR-043）
     policy = (await session.get(ModelingPolicyVersion, ws.modeling_policy_version_id)
               if ws.modeling_policy_version_id else None)
     return CheckContext(worksheet_id=ws.id, layout_version_id=layout_id, zoned=zoned,
