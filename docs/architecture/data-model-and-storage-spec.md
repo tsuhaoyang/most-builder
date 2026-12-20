@@ -33,7 +33,7 @@ site 廠區
 
 旁掛（跨多處共用）：
 ```
-work_vocab_item  詞彙庫主數據（object/component/tool/from/to/hand）—— 內部 UUID + external_code
+work_vocab_item  詞彙庫主數據（~~object/component/tool/from/to/hand~~ 現為 part/tool/place/hand，ADR-043）—— 內部 UUID + external_code
 rule_set (+ A/B/G/P/M/X/I 子表)  版本化 MOST 規則（計算引擎讀這個）
 code_prefix_registry / external_code  對外編碼治理
 bom_import / bom_item  BOM 暫存與料表（Q3 預留）
@@ -199,7 +199,7 @@ erDiagram
 
 | 表 | 重點 |
 |---|---|
-| `zone_categories` | 區域類別。`code` 唯一；`name_zh`、`name_en`、`sort_order`、`builtin`。`v2_0059` 起固定五種：`pick` 拿料區、`assembly` 組裝區、`tool` 工具區、`trash` 垃圾桶、`fixture` 治具區（CHECK `ck_zone_categories_fixed_codes`，不可自訂）。~~migration `v2_0054` 的 6 個內建類別（`work_surface`、`incoming`、`outgoing`、`tool`、`fixture`、`other`）與 admin 新增~~ 已由 `v2_0059` 取代（2026-12-12，依審查建議，Howard 授權；ADR-041 §3.5） |
+| `zone_categories` | 區域類別。`code` 唯一；`name_zh`、`name_en`、`sort_order`、`builtin`。`v2_0059` 起固定五種（**2026-12-20 起新擷取只收四種，不含 `assembly`，讀取仍五種**，見 [ADR-043](../decisions/ADR-043-object-categories-and-roles.md) D3；依審查建議，Howard 授權）：`pick` 拿料區、`assembly` 組裝區、`tool` 工具區、`trash` 垃圾桶、`fixture` 治具區（CHECK `ck_zone_categories_fixed_codes`，不可自訂）。~~migration `v2_0054` 的 6 個內建類別（`work_surface`、`incoming`、`outgoing`、`tool`、`fixture`、`other`）與 admin 新增~~ 已由 `v2_0059` 取代（2026-12-12，依審查建議，Howard 授權；ADR-041 §3.5） |
 | `sku_layout_versions` | **SKU 設置版本（不可變）**。`id`、`sku_id`（FK skus，CASCADE）、`version_no`（同 SKU 唯一，由 MOST 發，從 1 遞增）、`base_version_id`（NULL＝以原始工作站為底）、`operator`（JSONB，`{code,x,y,z}` 或 NULL；作業員身體中心，站位原點、公分）、`scene`（JSONB 必填，DSX 完整場景，MOST 原樣保存、不解讀，≤ 1 MB）、`scene_hash`、`scene_bytes`、`zone_count`、`created_by`、`created_at`。DB trigger 擋 UPDATE，DELETE 只放行 SKU 刪除的 CASCADE（同 `row_events`），另有 BEFORE TRUNCATE trigger 擋 TRUNCATE（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）（2026-12-12，SKU 設置版本制，Howard 授權；ADR-041 §3.5〈修訂：SKU 設置版本制〉） |
 | `sku_zones` | 屬於版本的區域（`v2_0060` 起）。`layout_version_id` FK→`sku_layout_versions`（CASCADE）取代 `sku_id`；`category_id` FK→`zone_categories`（RESTRICT，固定五種）、`name`、`dsx_zone_code`（同版本唯一）、`center_x/y/z`（必填）、`dsx_objects`（JSONB，選填的區內物件清單，只供建議歸區、不是完整名單）。沒有 `dsx_missing_at`、`center_snapshot_id`。與版本同樣不可變（含擋 TRUNCATE）；另有 BEFORE INSERT trigger：只能在建立版本的同一個交易裡新增（比對版本 `created_at` 與交易時間，所以 `created_at` 一律用資料庫 `NOW()`，不用應用程式時間）（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）（2026-12-12，SKU 設置版本制，Howard 授權） |
 | `layout_sessions` | MOST 開過的 DSX session（`v2_0060` 新增）。`session_id`（PK）、`sku_id`（FK skus，CASCADE）、`mode`（CHECK `edit`／`view`）、`base_version_id`（NULL＝原始工作站）、`created_by`、`created_at`（`NOW()`）；索引 (`created_by`, `created_at`)。擷取與關閉必須對得上，也用來限每人 1 小時內最多 10 個；記錄保留 24 小時後清（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權） |
@@ -325,7 +325,7 @@ erDiagram
 |---|---|---|
 | `id` | UUID PK | 內部主鍵 |
 | `external_code` | text UNIQUE (nullable) | 對外碼（§5）；發碼前可空 |
-| `kind` | text | `object`/`component`/`tool`/`from`/`to`/`hand` |
+| `kind` | text | ~~`object`/`component`/`tool`/`from`/`to`/`hand`~~ 現行為 `part`/`tool`/`place`/`hand`（`v2_0063`；舊值只在輸入時接受並換成新值，見 [ADR-043](../decisions/ADR-043-object-categories-and-roles.md) D1、§5；2026-12-20，依審查建議，Howard 授權） |
 | `name_zh`/`name_en` | text | 中/英名（i18n；外部對接常需英文/碼） |
 | `site_id` | UUID FK (nullable) | 廠區專屬；空＝全域共用 |
 | `source_system` | text | **誰是權威來源**：`local`/`mes`/`erp`/`plm`（守門，外部擁有者唯讀） |

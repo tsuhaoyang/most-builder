@@ -193,7 +193,7 @@
    每筆原種類存到 `attributes.kind_before_adr043`。
 3. **同名合併**（名稱任一語言或同義詞，正規化後相同；機器譯名不算）：
    - 零件與地點之間、同類別之內 → 合併，保留順序：正式詞彙優先於候選，零件優先於地點，再依引用列數多者。
-   - 與工具同名的零件或地點 → 併入工具。
+   - 與工具同名的零件或地點 → 併入工具。（**已由〈D1–D3 審查修正〉取代**：工具不與零件、地點合併。2026-12-20，依審查建議，Howard 授權）
    - **不改已凍結版本**：已核准、已退役版本的 `wi_rows` 不改指、`content_hash` 不變。被併掉的詞彙軟刪並記 `attributes.merged_into`，類別保留自己的；
      距離與步驟 3 依 `merged_into` 找到保留者的歸區，顯示用保留者的名稱。
    - **草稿**：草稿工時表的 `wi_rows`、`wi_draft_rows.content`、`parse_snapshot.objects[*].vocab_id` 改指保留者，`wi_rows` 重算 `content_hash`（同 `merge_into`）。
