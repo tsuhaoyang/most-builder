@@ -5,7 +5,8 @@
 2. 同名合併（未刪除的詞彙；名稱任一語言或同義詞正規化後相同，機器譯名不算）：
    - 零件與地點一組比；工具只和工具併、手只和手併（工具與非工具合併會改變 LB 的工具持有判定，不做，依審查建議）。
      正式詞彙之間、正式與候選之間、同 SKU 的候選之間才合併（不同 SKU 的候選不併）；兩筆都有外部碼且不同的不併（列入報告）。
-   - 保留者：啟用優先於停用，正式優先於候選，零件優先於地點，再依引用列數多者，再依建立時間。
+   - 保留者：啟用優先於停用，正式優先於候選，零件優先於地點，再依引用列數多者，再依建立時間。組裡有零件而保留者是地點 →
+     保留者改成零件（零件能放進地點能放的每一格，反之不行），列入報告。外部碼不同而整組不併時，同 SKU 同名的候選仍會併（唯一索引）。
    - **已凍結版本不改**：已核准、已退役版本的 `wi_rows` 不改指、`content_hash` 不變。被併掉的詞彙軟刪，記 `attributes.merged_into`
      與 `merged_by_migration`，類別保留自己的；程式依 `merged_into` 找保留者（距離、步驟 3）。
    - 草稿版本：`wi_rows` 五個詞彙欄、`wi_draft_rows.content` 與 `parse_snapshot.objects[*].vocab_id` 改指保留者；
@@ -207,16 +208,29 @@ def merge_and_map(bind) -> list[str]:
     now = datetime.now(timezone.utc)
     touched_ws: set = set()
     merges = 0
+    groups: list[list[dict]] = []
     for members in comps.values():
         if len(members) < 2:
             continue
         codes = {v["external_code"] for v in members if v["external_code"]}
         if len(codes) > 1:  # 經由第三筆連起來、但外部碼不同：整組不併
             report.append("外部碼不同未併\t" + "／".join(f"{v['name_zh']}（{v['external_code'] or '-'}）" for v in members))
+            # 但同 SKU 中文名相同的候選仍要併（新的唯一索引不允許並存）
+            by_name: dict = defaultdict(list)
+            for v in members:
+                if v["status"] == "candidate":
+                    by_name[(v["candidate_sku_id"], _norm(v["name_zh"]))].append(v)
+            groups += [g for g in by_name.values() if len(g) > 1]
             continue
+        groups.append(members)
+    for members in groups:
         members.sort(key=lambda v: (not v["is_active"], v["status"] != "active", KIND_RANK.get(v["new_kind"], 9),
                                     -refs.get(v["id"], 0), v["created_at"], str(v["id"])))
         keeper, losers = members[0], members[1:]
+        # 有零件在組裡、保留者是地點 → 保留者改成零件：零件能放進地點能放的每一格（從哪裡、到哪裡），反之不行（目標物、元件）
+        if keeper["new_kind"] == "place" and any(v["new_kind"] == "part" for v in losers):
+            report.append(f"保留者改零件\t「{keeper['name_zh']}」({keeper['id']}) place → part（組裡有零件，避免格位放不下）")
+            keeper["new_kind"] = "part"
         for lo in losers:
             merges += 1
             touched_ws |= _repoint(bind, lo["id"], keeper["id"], draft_ws, report)

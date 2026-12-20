@@ -383,11 +383,24 @@ async def remap_row_vocab(session: AsyncSession, ws: MostWorksheet, rows: list[W
         return
     merged = await merged_targets(session, ids)
     if merged:
+        kinds = dict((await session.execute(
+            select(WorkVocabItem.id, WorkVocabItem.kind).where(WorkVocabItem.id.in_(set(merged.values())))
+        )).all())
         for r in rows:
             for f in ROW_FIELDS:
                 v = getattr(r, f, None)
-                if v in merged:
-                    setattr(r, f, merged[v])
+                if v not in merged:
+                    continue
+                if not vk.allowed(f, kinds.get(merged[v], "")):
+                    from ddm_v2.errors.registry import ErrorCode
+                    from ddm_v2.exceptions import ValidationError
+
+                    raise ValidationError(
+                        "這個物件已合併到另一個類別的物件，這一格放不下，請重新選擇",
+                        detail={"code": ErrorCode.VOCAB_KIND_FIELD_CONFLICT, "field": f, "vocab_id": str(v),
+                                "into_vocab_id": str(merged[v])},
+                    )
+                setattr(r, f, merged[v])
         ids = {merged.get(i, i) for i in ids}
     items = {v.id: v for v in (await session.execute(
         select(WorkVocabItem).where(WorkVocabItem.id.in_(ids), WorkVocabItem.status == "candidate")

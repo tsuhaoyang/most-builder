@@ -217,7 +217,7 @@ async def _change_kind(session: AsyncSession, v: WorkVocabItem, kind: str, clear
     )).all()
     conflicts = [oz for oz, code in rows if not vk.zone_allowed(kind, code)]
     clearable = [oz for oz in conflicts if oz.layout_version_id not in frozen_layouts]
-    if conflicts and not clear_zones:
+    if clearable and not clear_zones:  # 只有凍結版本的不符歸區（不會清）時不必問
         raise ConflictError("改類別後有歸區不符，確認後會清掉這些歸區", detail={
             "code": ErrorCode.VOCAB_KIND_ZONES_CONFLICT, "id": str(v.id), "count": len(clearable),
             "kept_frozen": len(conflicts) - len(clearable),

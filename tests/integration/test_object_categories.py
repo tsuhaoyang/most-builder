@@ -305,6 +305,12 @@ async def test_migration_merge_keeps_frozen_rows_and_moves_draft_refs(db_session
     ext_b = WorkVocabItem(id=uuid.uuid4(), kind="place", name_zh=f"x{name}", external_code=f"B-{name}")
     db_session.add_all([keep, dup, tool, ext_a, ext_b])
     await db_session.flush()
+    # 正式地點與候選零件同名：保留正式地點，但改成零件（零件放得進地點能放的每一格）
+    plc = WorkVocabItem(id=uuid.uuid4(), kind="place", name_zh=f"box{name}")
+    cprt = WorkVocabItem(id=uuid.uuid4(), kind="part", name_zh=f"box{name}", status="candidate",
+                         candidate_sku_id=s.sku_id, candidate_source="manual")
+    db_session.add_all([plc, cprt])
+    await db_session.flush()
     pv2 = ProcessVersion(id=uuid.uuid4(), sku_id=s.sku_id, version_no="v0", status="approved", created_by="IEC141289")
     ws2 = MostWorksheet(id=uuid.uuid4(), process_version_id=pv2.id, status="draft", revision_no=1, content_hash="h")
     db_session.add_all([pv2, ws2])
@@ -317,8 +323,10 @@ async def test_migration_merge_keeps_frozen_rows_and_moves_draft_refs(db_session
 
     report = await db_session.run_sync(lambda sync: mig.merge_and_map(sync.connection()))
     await db_session.commit()
-    for o in (keep, dup, tool, ext_a, ext_b, frozen, draft):
+    for o in (keep, dup, tool, ext_a, ext_b, frozen, draft, plc, cprt):
         await db_session.refresh(o)
+    assert (plc.deleted_at, plc.kind, cprt.attributes.get("merged_into")) == (None, "part", str(plc.id))
+    assert any(line.startswith("保留者改零件") for line in report)
     assert dup.deleted_at is not None and dup.attributes["merged_into"] == str(keep.id)
     assert dup.kind == "place", "被併掉的保留自己的類別"
     assert keep.deleted_at is None
@@ -331,3 +339,36 @@ async def test_migration_merge_keeps_frozen_rows_and_moves_draft_refs(db_session
     assert await db_session.get(SkuObjectZone, (s.layout_id, keep.id)) is not None, "歸區移到保留者"
     assert any(line.startswith("合併") and str(dup.id) in line for line in report)
     assert any(line.startswith("外部碼不同未併") for line in report)
+
+
+async def test_kind_change_keeps_zones_in_layouts_pinned_by_frozen_worksheets(client, db_session):
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
+    from ddm_v2.models.v2.zone import SkuObjectZone
+
+    s = await Station().build(db_session)
+    pv2 = ProcessVersion(id=uuid.uuid4(), sku_id=s.sku_id, version_no="v0", status="approved", created_by="IEC141289")
+    db_session.add(pv2)
+    await db_session.flush()
+    db_session.add(MostWorksheet(id=uuid.uuid4(), process_version_id=pv2.id, status="draft", revision_no=1,
+                                 layout_version_id=s.layout_id))
+    await db_session.commit()
+    r = await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "tool"})
+    assert r.status_code == 200, "不符的歸區都在凍結版本釘住的設置裡：不清、也不必問"
+    assert await db_session.get(SkuObjectZone, (s.layout_id, s.part.id)) is not None
+
+
+async def test_saving_a_merged_candidate_id_repoints_it(client, db_session):
+    from test_vocab_candidates import _row, _save
+
+    from ddm_v2.models.v2.worksheet import WiRow
+
+    s = await Station().build(db_session)
+    c = (await client.post("/api/v2/vocab", json={"kind": "part", "name_zh": f"件{uuid.uuid4().hex[:4]}",
+                                                  "candidate_sku_id": str(s.sku_id)})).json()
+    assert (await client.post(f"/api/v2/vocab/{c['id']}/merge", json={"into_vocab_id": str(s.part.id)})).status_code == 200
+    # 畫面還拿著候選的舊 id 存檔 → 改指正式詞彙
+    r = await _save(client, s.ws_id, [_row(s.rs_code, object_vocab_id=c["id"])], 1)
+    assert r.status_code == 200, r.text
+    (row,) = (await db_session.execute(
+        select(WiRow).where(WiRow.worksheet_id == s.ws_id))).scalars().all()
+    assert row.object_vocab_id == s.part.id
