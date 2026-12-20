@@ -22,16 +22,6 @@
       ]
     },
     {
-      "code": "ASM-01",
-      "name": "組裝區",
-      "type": "assembly",
-      "center_cm": {
-        "x": 0,
-        "y": 40,
-        "z": 85
-      }
-    },
-    {
       "code": "TOOL-01",
       "type": "tool",
       "center_cm": {

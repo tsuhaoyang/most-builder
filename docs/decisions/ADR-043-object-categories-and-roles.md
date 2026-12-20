@@ -90,6 +90,22 @@
 - DSX 契約升為 v3.2；DSX 尚未開發，直接改。同步：`docs/architecture/dsx-station-layout-contract.md`、`docs/architecture/dsx-handoff/**`（README、fixtures、`check_dsx_contract.py`）、
   `scripts/dsx_dummy_server.py`、`scripts/build_dsx_handoff.py`、`tests/unit/test_dsx_handoff.py`。
 
+### D1–D3 實作追記（2026-12-20，實作 PR，依審查建議，Howard 授權）
+
+- **跨類別比對提前到這一段**：解析連詞彙與手動新增候選（`resolve`）已不分類別找同名物件（零件、地點、工具一組；手一組），
+  否則新版唯一索引下會再出現同名的零件與地點。比到的類別不是那一格可選的（例：目標物格對到地點）→ 不連、不另建，
+  記在草稿 `parse_snapshot.kind_mismatch`；畫面提示留到 D5。
+- **每格可選的類別只在畫面上限制**（選單只列可選類別、「＋ 新增」用該格的預設類別）；存檔不另外擋，因為既有列可能有舊資料（例：從哪裡是手）。
+- **預設治具在這一段就做**（§8 第 3 項）：`PUT /worksheets/{id}/default-fixture`（analyst、草稿限定、須是釘住版本的治具區，
+  否則 422 `FIXTURE_ZONE_INVALID`）；改用新版設置時依區域編號帶過去，另存新檔沿用。
+- **改類別**：`PATCH /vocab/{id}` 帶 `kind`；歸區不符 → 409 `VOCAB_KIND_ZONES_CONFLICT`（列出筆數與設置版本），帶 `clear_conflicting_zones` 才清；
+  正式詞彙 analyst → 403。
+- **合併**：零件、地點、工具之間可以合併（`VOCAB_MERGE_INVALID` 只擋手與其他類別互併）。
+- **migration v2_0063**：舊 CHECK 名稱在早期被命名慣例套了兩次（`ck_work_vocab_items_ck_work_vocab_items_kind`），兩種名稱都清。
+  改到 `wi_rows` 的草稿工時表 `content_hash` 設為 NULL（下次存檔重算）。在 Howard 驗收資料的複本上試跑：合併 11 筆（例：`to「slide rail」→ part「slide rail」`、
+  `to/from「chassis」→ part「chassis」`）、2 筆歸區衝突、22 筆需重新歸區（多數是零件歸在工具區或舊組裝區）。
+- 草稿計算指紋改為含端點類別、出處、區域與理由：上線後既有待確認草稿都會判「計算過期」，確認時自動重算一次。
+
 ### D4 AI 不補位置（取代 ADR-040 D1 追記〈推定的 from／to〉）
 
 - **原則**：句子沒寫的從哪裡、到哪裡**留空**，由使用者補；判不準時寧可丟（使用者補一格），不要留下編出來的位置。

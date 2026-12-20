@@ -1,6 +1,6 @@
-# MOST ↔ DSX 工作站設置契約（v3.1）
+# MOST ↔ DSX 工作站設置契約（v3.2）
 
-**狀態：** 📤 正式版，待 DSX 團隊確認（文末〈待 DSX 回覆〉）。v3.1（2026-12-17）只補寫 MOST 接收端本來就會檢查的細節（見文末〈v3.1 補充〉），欄位與流程沒變。**交付包：** [dsx-handoff/](dsx-handoff/README.md)（給 DSX 團隊的說明、範例檔、自我檢查腳本）
+**狀態：** 📤 正式版，待 DSX 團隊確認（文末〈待 DSX 回覆〉）。v3.1（2026-12-17）只補寫 MOST 接收端本來就會檢查的細節（見〈v3.1 補充〉），欄位與流程沒變。v3.2（2026-12-20）區域類型由五種改為四種，拿掉組裝區（見〈v3.2〉）。**交付包：** [dsx-handoff/](dsx-handoff/README.md)（給 DSX 團隊的說明、範例檔、自我檢查腳本）
 **文件類型：** 跨專案契約（MOST 對 DSX 的需求與格式；DSX 照此開發。由 Howard 轉交 DSX repo）
 **建立日期：** 2026-12-12（2026-12-12，SKU 設置版本制，Howard 授權）
 **依據：** [ADR-041](../decisions/ADR-041-six-step-flow-and-row-lifecycle.md) §3.5〈修訂：SKU 設置版本制〉、
@@ -97,7 +97,7 @@ MOST 是版本的正本；DSX 只負責讓 IE 在 3D 畫面調整場景，並在
       "center_cm": {"x": -45.5, "y": 30, "z": 80},
       "objects": [{"code": "SCREW-M3", "label_zh": "M3 螺絲"}]
     },
-    {"code": "ASM-01", "name": "組裝區", "type": "assembly", "center_cm": {"x": 0, "y": 40, "z": 85}}
+    {"code": "FIX-01", "name": "治具區", "type": "fixture", "center_cm": {"x": 0, "y": 40, "z": 85}}
   ],
   "scene": {"…": "DSX 自己的完整場景資料，MOST 不解讀"}
 }
@@ -119,7 +119,7 @@ MOST 是版本的正本；DSX 只負責讓 IE 在 3D 畫面調整場景，並在
 - 回應不是 JSON 物件，或必填欄位缺漏、型別不符。
 - `mode` 不是 `edit` 或 `view`（`GET layout` 的 `mode` 也要是這兩者之一）。
 - `zones` 缺漏（沒有區域要回 `[]`）。
-- `type` 不在 `pick`（拿料區）／`assembly`（組裝區）／`tool`（工具區）／`trash`（垃圾桶）／`fixture`（治具區）。
+- `type` 不在 `pick`（拿料區）／`tool`（工具區）／`trash`（垃圾桶）／`fixture`（治具區）。v3.2 起 `assembly`（組裝區）也拒絕。
 - `code` 為空、超過 200 字，或在同一場景重複。
 - `name`（區域名稱）或物件 `label_zh` 等標籤給了但超過 200 字（只有沒給或全空白才退回編號）。
 - 任何字串（含 `scene` 內的值與鍵）含 NUL（`\u0000`），因為 MOST 的資料庫不收（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
@@ -176,3 +176,10 @@ POST /api/v1/sessions
 7. **iframe**（回答〈待 DSX 回覆〉第 5 題的 MOST 端事實）：MOST 以 `<iframe src=embed_url sandbox="allow-scripts allow-same-origin" allow="autoplay; fullscreen" referrerpolicy="no-referrer">` 嵌入，放在全螢幕對話框內。DSX 的 `embed_url` 回應**不得**帶 `X-Frame-Options`，也不得用 `frame-ancestors` 擋掉 MOST 的網域。MOST **不使用** `postMessage`：使用者調整完在 MOST 按「擷取目前設置」，MOST 才呼叫 `GET layout`。sandbox **沒有**開放 `allow-forms`、`allow-popups`、`allow-modals`、`allow-pointer-lock`、`allow-downloads`：嵌入頁不能送表單、開彈窗、用 `alert` 或鎖定滑鼠指標；若 DSX 的 3D 互動需要其中任何一項，請現在提出。**部署前提**：DSX 與 MOST 的對外網址不得同源（`allow-same-origin` 只在不同源時安全，ADR-041 §3.5），且 MOST 若是 https，`embed_url` 也必須是 https（否則瀏覽器擋混合內容）。
 8. **關閉 session**：使用者按關閉鈕，或擷取成功後，MOST 盡力呼叫 `DELETE`；失敗不重試；直接關分頁或重新整理不會呼叫。所以 DSX 的 session 必須在閒置約 1 小時（§1）後自行逾時釋放。
 9. **MOST 端的數量限制**：同一人 1 小時內「尚未關閉」的 session 最多 10 個（成功呼叫 `DELETE` 後不再計入；`DELETE` 失敗的會佔到 1 小時後），超過 MOST 直接回 429，不會打到 DSX。MOST 只對自己開過、且屬於該 SKU 的 session 發 `GET layout` 與 `DELETE`。
+
+## 9. v3.2（2026-12-20，ADR-043 D3，Howard 核可）
+
+- **區域類型改四種：`pick`（拿料區）、`tool`（工具區）、`fixture`（治具區）、`trash`（垃圾桶）。** 拿掉 `assembly`（組裝區）：
+  組裝在產品上進行，產品放在治具上，所以零件被組裝時 MOST 用治具區的座標，不需要另一個區。回應裡出現 `assembly` → MOST 整份拒絕（`DSX_UNREACHABLE`）。
+- **建議每個工作站至少一個治具區**：沒有治具區時，「裝到某零件上」這類動作 MOST 算不出距離。一個站有多個治具區時，MOST 的使用者會在工時表指定預設治具。
+- 其他欄位、流程、上限都不變。交付包（[dsx-handoff/](dsx-handoff/README.md)）已同步：`fixtures/valid/full_four_zone_types.json`、`fixtures/invalid/zone_type_assembly_removed.json`、檢查腳本。

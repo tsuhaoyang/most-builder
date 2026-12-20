@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-ZONE_TYPES = ("pick", "assembly", "tool", "trash", "fixture")
+ZONE_TYPES = ("pick", "tool", "trash", "fixture")  # 契約 v3.2：沒有組裝區
 MAX_TEXT = 200
 MAX_ZONES = 200
 MAX_OBJECTS = 200
