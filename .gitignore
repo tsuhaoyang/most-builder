@@ -36,3 +36,4 @@ docs/*.pdf
 !docs/**/*.png
 .mypy_cache/
 .ruff_cache/
+data/migration-reports/
