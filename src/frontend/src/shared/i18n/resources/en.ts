@@ -228,11 +228,10 @@ const en: Widen<typeof zhTW> = {
     },
     substep: {
       parseTitle: 'Parse results',
-      parseHint: 'The object, component, from and to extracted for each motion. "AI inferred" means the sentence did not say it and the AI filled it in; please check.',
+      parseHint: 'The object, component, from and to extracted for each motion. A location the sentence does not mention is left empty; fill it in when editing.',
       noDrafts: 'No drafts yet. Add some under "Input" first.',
       colMotion: 'Motion',
       colStatus: 'Distance status',
-      inferred: 'AI inferred',
       zoningTitle: 'Objects used by this input',
       zoningCounts: '{{total}} in total, {{unassigned}} without a zone',
       zoningHint: 'Tick objects, pick a zone and assign them at once. Zones are remembered per SKU, so the same object is filled in next time.',
@@ -241,7 +240,7 @@ const en: Widen<typeof zhTW> = {
       assign: 'Assign to this zone',
       unassign: 'Clear zone',
       assigned: 'Set the zone of {{count}} objects',
-      zoningFilter: { all: 'All', unassigned: 'Not zoned', inferred: 'AI inferred' },
+      zoningFilter: { all: 'All', unassigned: 'Not zoned' },
       assignedComputed: 'Set the zone of {{count}} objects and recomputed the unconfirmed rows',
       assignedNotComputed: 'Set the zone of {{count}} objects, but recomputing failed: {{message}}. Press "Compute" below to try again',
       usage: '{{roles}} · {{count}} rows',
@@ -323,10 +322,10 @@ const en: Widen<typeof zhTW> = {
       dotNone: '{{stage}}: no record',
       dotTitle: '{{stage}}: {{outcome}} · {{when}} · {{actor}}',
       status: { pending: 'Unconfirmed', confirmed: 'Confirmed', written: 'Written' },
-      filter: { all: 'All', todo: 'To fix', unconfirmed: 'Unconfirmed', inferred: 'AI inferred', edited: 'Edited by a person', stale: 'Compute outdated', blocked: 'Blocked' },
+      filter: { all: 'All', todo: 'To fix', unconfirmed: 'Unconfirmed', edited: 'Edited by a person', stale: 'Compute outdated', blocked: 'Blocked' },
       issue: {
-        object_not_zoned: 'Not zoned', parse_incomplete: 'Incomplete parse', ai_unknown_code: 'Unknown codes', distance_missing: 'Distance missing',
-        compute_stale: 'Recomputed on confirm', ai_inferred: 'AI inferred', other: 'Other problem',
+        object_not_zoned: 'Not zoned', parse_incomplete: 'Incomplete parse', ai_unknown_code: 'Unknown codes', distance_missing: 'Distance missing', distance_missing_to: 'To fill: destination',
+        compute_stale: 'Recomputed on confirm', other: 'Other problem',
       },
     },
     drafts: {
@@ -340,7 +339,6 @@ const en: Widen<typeof zhTW> = {
       edit: 'Edit',
       noNarr: '(No description)',
       incomplete: 'Parsed incompletely: press "Edit", fill in the slots, then confirm.',
-      inferred: 'AI inferred (not in the sentence): {{list}}; please check',
       wiGroupTruncated: 'The job name was longer than 200 characters and was cut.',
       quantity: {
         applied: 'Excel quantity {{n}}: prefilled (rule {{rule}}). Please check.',

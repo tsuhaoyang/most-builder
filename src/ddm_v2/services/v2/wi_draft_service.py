@@ -956,7 +956,8 @@ async def add_blank_import_drafts(
 # 解析得到的目標物／從哪裡／到哪裡／元件文字，對到正式主數據或建成這個 SKU 的候選物件，填進草稿的詞彙欄。
 # 文字來源：規則解析的 plan roles（object／from_location／destination），或外部 AI 的 motion_labels
 # （object_text；新 bundle 起另有 from_text／to_text／component_text 與 *_inferred）。
-# 每列 parse_snapshot["objects"] 記下 {欄位: {text, vocab_id, candidate, inferred}}，給審核與歸區畫面顯示來源。
+# 每列 parse_snapshot["objects"] 記下 {欄位: {text, vocab_id, candidate}}，給審核與歸區畫面顯示來源。
+# AI 推定的從哪裡／到哪裡（句子沒寫）不連詞彙、不建候選，只記在 parse_snapshot["dropped_inferred"] = {from?, to?}（ADR-043 D4）。
 
 _LINK_FIELDS: tuple[tuple[str, str, str, str], ...] = (
     # (草稿欄位, 詞彙類別, plan role, AI label 文字鍵)
@@ -965,6 +966,11 @@ _LINK_FIELDS: tuple[tuple[str, str, str, str], ...] = (
     ("to_vocab_id", "to", "destination", "to_text"),
     ("component_vocab_id", "component", "component", "component_text"),
 )
+
+
+def _role_key(field: str) -> str:
+    """草稿欄位 → `parse_snapshot.dropped_inferred` 的鍵（`from_vocab_id` → `from`）。"""
+    return field.removesuffix("_vocab_id")
 
 
 def _role_text(action: Any, role: str) -> str | None:
@@ -992,6 +998,7 @@ async def link_parsed_objects(
         action, label = actions.get(aid), labels.get(aid) or {}
         update: dict[str, Any] = {}
         seen: dict[str, Any] = {}
+        dropped: dict[str, str] = {}
         for field, kind, role, label_key in _LINK_FIELDS:
             if getattr(p.item.content, field) is not None:
                 continue  # 已有值（例：規則解析已連到詞彙）不覆蓋
@@ -1003,21 +1010,23 @@ async def link_parsed_objects(
                 from_label = text is not None
             if not text:
                 continue
-            # 推定旗標只對 AI label 的文字有意義（文字取自規則解析時不採用）；模型自報、不可靠，只用來標示
-            inferred = from_label and from_ai and label.get(label_key.replace("_text", "_inferred")) is True
-            source = "ai_inferred" if inferred else ("ai" if from_ai else "rule")
+            # 句子沒寫、AI 推定的位置（MOST 以原句判斷）：不採用、不建候選，只記在快照供稽核（ADR-043 D4）
+            if from_label and label.get(label_key.replace("_text", "_inferred")) is True:
+                dropped[_role_key(field)] = text[:200]
+                continue
+            source = "ai" if from_ai else "rule"
             item = await cand.resolve(session, sku_id=sku_id, kind=kind, text=text, source=source)
             if item is None:
                 continue
             update[field] = item.id
-            seen[field] = {"text": text[:200], "vocab_id": str(item.id), "candidate": item.status == "candidate",
-                           "inferred": inferred}
+            seen[field] = {"text": text[:200], "vocab_id": str(item.id), "candidate": item.status == "candidate"}
+        snapshot = {**p.snapshot, "dropped_inferred": dropped} if dropped else p.snapshot
         if not update:
-            out.append(p)
+            out.append(p if not dropped else ParsedDraft(item=p.item, candidates=p.candidates, snapshot=snapshot))
             continue
         # 解析時的敘述是在還沒有詞彙前組的（物件位置是「目標物」佔位字）：連上詞彙後清掉，
         # 讓畫面用詞彙名重組預覽句；寫入工時表時後端一律依 cycle 與詞彙重建（BL-ENG-27 驗收）
         content = p.item.content.model_copy(update={**update, "narrative": None})
         out.append(ParsedDraft(item=p.item.model_copy(update={"content": content}), candidates=p.candidates,
-                               snapshot={**p.snapshot, "objects": seen}))
+                               snapshot={**snapshot, "objects": seen}))
     return out

@@ -66,7 +66,8 @@ async def _open_drafts(session: AsyncSession, worksheet_id: uuid.UUID, *, lock: 
 
 def _row_view(r: dict[str, Any]) -> rc.RowView:
     return rc.RowView(id=uuid.UUID(r["wi_row_id"]), kind="row", status="written",
-                      content={k: r.get(k) for k in (*rc.LOCATION_FIELDS, "distance_status")})
+                      content={k: r.get(k) for k in (*rc.LOCATION_FIELDS, "distance_status")},
+                      seq_kind=(r.get("cycle") or {}).get("seq_kind"))
 
 
 def _stages_json(stages: dict[str, Any]) -> dict[str, Any]:

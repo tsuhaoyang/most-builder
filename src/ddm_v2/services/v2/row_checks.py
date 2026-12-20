@@ -8,13 +8,12 @@
 | `object_not_zoned` | block | 列上的目標物／從哪裡／到哪裡在釘住的設置版本沒有歸區，且距離狀態不是「此動作無距離」 |
 | `parse_incomplete` | block | 草稿解析不完整，且格位沒被人補過（取代 DRAFT_INCOMPLETE 成為使用者看到的擋下） |
 | `ai_unknown_code` | block | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有人處理過：改過距離狀態以外的內容，或按過「已核對」（nlp-compiler：無人確認的採用要排除這類列） |
-| `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」） |
+| `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」）。GM 沒有「到哪裡」時 `field=to_vocab_id`（畫面顯示「待補：到哪裡」，ADR-043 D4） |
 | `compute_stale` | auto | 待確認草稿有位置但沒算過，或上次計算的輸入指紋 ≠ 現在（確認時系統自動重算） |
-| `ai_inferred` | hint | 位置是 AI 推定（不擋） |
 
 已寫入的工時表列：`object_not_zoned`、`distance_missing` 只在 `distance_check_required`（經新工作區寫入過）時檢查，
-與核准檢查同一條件；`parse_incomplete`、`ai_unknown_code`、`compute_stale`、`ai_inferred` 只看草稿
-（工時表列沒有解析快照與計算紀錄）。
+與核准檢查同一條件；`parse_incomplete`、`ai_unknown_code`、`compute_stale` 只看草稿
+（工時表列沒有解析快照與計算紀錄）。`ai_inferred`（AI 推定的位置）已移除：推定的位置不再進草稿（ADR-043 D4）。
 """
 from __future__ import annotations
 
@@ -76,6 +75,8 @@ class RowView:
     # 人改過距離狀態以外的內容（row_events 的 human_edit 有別的欄位；`substantive_edits`）。只改距離狀態
     # （例：批量標「此動作無距離」）不算「人處理過」，否則 ai_unknown_code 可以不看格位就放行
     human_edited: bool = False
+    # 工時表列的 GM／CM（草稿從 `content.cycle.seq` 取）
+    seq_kind: str | None = None
 
     def vocab(self, f: str) -> uuid.UUID | None:
         return _uuid(self.content.get(f))
@@ -87,15 +88,9 @@ class RowView:
     def has_location(self) -> bool:
         return any(self.vocab(f) is not None for f in LOCATION_FIELDS)
 
-    def inferred_fields(self) -> list[str]:
-        objs = (self.parse_snapshot or {}).get("objects") or {}
-        out = []
-        for f in LOCATION_FIELDS:
-            o = objs.get(f) or {}
-            vid = self.vocab(f)
-            if vid and o.get("inferred") and o.get("vocab_id") == str(vid):
-                out.append(f)
-        return out
+    @property
+    def seq(self) -> str:
+        return self.seq_kind or (self.content.get("cycle") or {}).get("seq") or "GM"
 
 
 @dataclass
@@ -168,6 +163,9 @@ class DistanceMissing:
             return None  # 先歸區；歸區後重算會補上距離狀態
         if ComputeStale().check(row, ctx) is not None:
             return None  # 確認時會自動重算，重算後再判斷
+        if row.seq == "GM" and row.has_location() and row.vocab("to_vocab_id") is None:
+            # 句子沒寫「到哪裡」（AI 推定的位置不採用，ADR-043 D4）：打開「到哪裡」讓人補
+            return Issue(self.code, self.severity, "to_vocab_id", {"reason": "to_missing"})
         return Issue(self.code, self.severity, "distance_status")
 
 
@@ -186,17 +184,9 @@ class ComputeStale:
         return Issue(self.code, self.severity, None)
 
 
-class AiInferred:
-    code, severity = "ai_inferred", "hint"
-
-    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
-        fields = row.inferred_fields() if row.kind == "draft" else []
-        return Issue(self.code, self.severity, fields[0], {"fields": fields}) if fields else None
-
-
 # 順序＝畫面上的顯示順序（先擋下，再自動，最後提示）
 SPECIFICATIONS: tuple[Specification, ...] = (ParseIncomplete(), AiUnknownCode(), ObjectNotZoned(), DistanceMissing(),
-                                            ComputeStale(), AiInferred())
+                                            ComputeStale())
 
 
 def checks(row: RowView, ctx: CheckContext, specs: Sequence[Specification] = SPECIFICATIONS) -> list[Issue]:

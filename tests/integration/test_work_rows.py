@@ -2,7 +2,7 @@
 
 鎖住的事：
 - GET work-rows：已寫入的工時表列在前（依 seq）、未寫入的草稿接在表尾；每列帶處理紀錄與檢查。
-- 檢查：未歸區（擋）、距離缺（擋）、解析不完整（擋）、計算過期（自動）、AI 推定（提示）；「此動作無距離」不擋。
+- 檢查：未歸區（擋）、距離缺（擋；GM 沒有「到哪裡」時指向到哪裡）、解析不完整（擋）、計算過期（自動）；「此動作無距離」不擋。
 - POST work-rows/confirm：有擋下 → 409 ROWS_BLOCKED（列出列與代碼、整筆不做、revision 不變）；
   沒有 → 確認＋寫入一次做完（草稿 id 沿用為工時表列 id）；計算過期的先自動重算。
 - 處理紀錄端點；viewer 403。
@@ -93,7 +93,7 @@ async def test_zoning_later_clears_the_block_and_stale_compute_is_redone_on_conf
     assert row.distance_status in ("confirmed", "manual")  # 重算後補上（人填過的 99 保留＝手動）
 
 
-async def test_parse_incomplete_blocks_and_ai_inferred_is_only_a_hint(client, db_session):
+async def test_parse_incomplete_blocks_and_old_inferred_marks_raise_nothing(client, db_session):
     w = await World().build(db_session)
     a, b = await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=w.v_mid), w.gm(frm=w.v_low, to=w.v_mid)])
     await _as_parsed(db_session, [a, b])
@@ -108,7 +108,7 @@ async def test_parse_incomplete_blocks_and_ai_inferred_is_only_a_hint(client, db
     await _compute(client, w.ws_id)
     by_id = {i["id"]: i for i in (await _rows(client, w.ws_id))["items"]}
     assert "parse_incomplete" in _codes(by_id[a["id"]])
-    assert _codes(by_id[b["id"]]) == ["ai_inferred"]
+    assert _codes(by_id[b["id"]]) == [], "ai_inferred 已移除（ADR-043 D4）"
     r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm",
                           json={"base_revision": await _rev(client, w.ws_id)})
     assert r.status_code == 409 and [x["row_id"] for x in r.json()["error"]["detail"]["rows"]] == [a["id"]]
@@ -353,3 +353,58 @@ async def test_review_is_refused_on_a_frozen_version(client, db_session):
     pv.status = "approved"
     await db_session.commit()
     assert (await client.post(_review_url(w, d["id"]))).status_code == 409
+
+
+# ═════════ ADR-043 D4：一次性清理推定的位置（scripts/drop_inferred_locations.py）═════════
+
+def _drop_script():
+    import importlib.util
+    import pathlib
+
+    p = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "drop_inferred_locations.py"
+    spec = importlib.util.spec_from_file_location("_drop_inferred_locations", p)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+async def test_cleanup_clears_inferred_locations_unless_a_person_changed_them(client, db_session):
+    from ddm_v2.models.v2.row_record import RowEvent
+
+    w = await World().build(db_session)
+    a, b = await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj), w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj)])
+    await _as_parsed(db_session, [a, b])
+    for d in (a, b):
+        row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]))
+        row.parse_snapshot = {**row.parse_snapshot, "objects": {
+            "from_vocab_id": {"text": "料盒", "vocab_id": str(w.v_low.id), "candidate": False},
+            "to_vocab_id": {"text": "手", "vocab_id": str(w.v_mid.id), "candidate": False, "inferred": True}}}
+    await db_session.commit()
+    # b 的「到哪裡」人改過（換成別的再換回來也算）：保留
+    for to in (w.v_loose, w.v_mid):
+        p = await client.patch(f"/api/v2/worksheet-drafts/{b['id']}", json={"content": w.gm(frm=w.v_low, to=to, obj=w.v_obj)})
+        assert p.status_code == 200, p.text
+
+    mod = _drop_script()
+    touched = await mod._clean_drafts(db_session)
+    await db_session.flush()
+    await mod._recompute(db_session, touched)
+    await db_session.commit()
+    assert touched == {w.ws_id}
+
+    ra = await db_session.get(WiDraftRow, uuid.UUID(a["id"]))
+    rb = await db_session.get(WiDraftRow, uuid.UUID(b["id"]))
+    await db_session.refresh(ra)
+    await db_session.refresh(rb)
+    assert ra.content["to_vocab_id"] is None and ra.content["from_vocab_id"] == str(w.v_low.id), "明寫的位置不動"
+    assert ra.parse_snapshot["dropped_inferred"] == {"to": "手"}
+    assert "to_vocab_id" not in ra.parse_snapshot["objects"]
+    assert rb.content["to_vocab_id"] == str(w.v_mid.id), "人改過的格不清"
+    ev = (await db_session.execute(select(RowEvent).where(RowEvent.row_id == ra.id, RowEvent.stage == "link"))).scalars().all()
+    assert [(e.actor, e.detail.get("reason")) for e in ev] == [("system", "adr043_drop_inferred")]
+    # 重算後 a 的 A3／A6 算不出來 → 待補：到哪裡
+    item = next(i for i in (await _rows(client, w.ws_id))["items"] if i["id"] == a["id"])
+    assert [(i["code"], i["field"]) for i in item["issues"]] == [("distance_missing", "to_vocab_id")]
+    # 冪等：再跑一次什麼都不改
+    assert await mod._clean_drafts(db_session) == set()

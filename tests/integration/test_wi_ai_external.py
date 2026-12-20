@@ -86,7 +86,7 @@ class _Port:
                                   provenance={"upstream_code": "QUOTA_X"})]
         if self.empty:
             return [WiParseResult(item_id=req.item_id, status="ok", provenance=self.provenance)]
-        motions, issues = map_content(self.content, allow_lists)
+        motions, issues = map_content(self.content, allow_lists, source_text=req.wi_statement)
         return [WiParseResult(item_id=req.item_id, status="ok", motions=tuple(motions), issues=tuple(issues),
                               provenance=self.provenance)]
 

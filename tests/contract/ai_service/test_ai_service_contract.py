@@ -186,7 +186,6 @@ def test_poc007_drops_the_inferred_flags_and_requires_gm_to():
     ai_service main 6ee900d 的 sha256 釘值。"""
     p6, p7 = "most-wi-motion-parse-poc006", "most-wi-motion-parse-poc007"
     assert SCHEMAS[p7].sha256 == "e6b328bb78eace6da376250b725e66352209af93f26e042cf630e61921faa862"
-    assert SCHEMAS[p7].derive_inferred is True and SCHEMAS[p6].derive_inferred is False
     d6, d7 = wi_motion_parse_schema(p6)["$defs"], wi_motion_parse_schema(p7)["$defs"]
     gone = {"from_inferred", "to_inferred"}
     for kind in ("motion_gm", "motion_cm"):
@@ -196,12 +195,3 @@ def test_poc007_drops_the_inferred_flags_and_requires_gm_to():
     assert d7["motion_gm"]["properties"]["to"]["type"] == "string", "GM 的 to 非 null"
     for key in ("slots_gm", "slots_cm", "b_code", "g_code", "m_code", "x_code", "i_code", "p_slot"):
         assert d7[key] == d6[key], key
-
-
-def test_every_schema_without_inferred_flags_derives_them_from_the_sentence():
-    """schema 沒有 from_inferred／to_inferred 卻沒設 derive_inferred，旗標會悄悄變成永遠 False。"""
-    for bundle, v in SCHEMAS.items():
-        if v.kind != "wi-motion-parse" or "from" not in wi_motion_parse_schema(bundle)["$defs"].get("motion_gm", {}).get("properties", {}):
-            continue
-        has_flags = "from_inferred" in wi_motion_parse_schema(bundle)["$defs"]["motion_gm"]["properties"]
-        assert v.derive_inferred is (not has_flags), bundle

@@ -75,23 +75,33 @@ def test_compute_stale_is_auto_and_only_for_pending_drafts():
     assert codes(confirmed, _ctx(fp="new")) == []
 
 
-def test_ai_inferred_is_a_hint():
-    row = _draft(content={"from_vocab_id": str(A), "distance_status": "confirmed"}, compute_fingerprint="f",
+def test_old_inferred_marks_in_the_snapshot_no_longer_raise_anything():
+    """ADR-043 D4：`ai_inferred` 提示已移除（推定的位置不再進草稿；舊快照的標記不再有作用）。"""
+    row = _draft(content={"from_vocab_id": str(A), "to_vocab_id": str(B), "distance_status": "confirmed"},
+                 compute_fingerprint="f",
                  parse_snapshot={"objects": {"from_vocab_id": {"vocab_id": str(A), "inferred": True}}})
-    issues = rc.checks(row, _ctx(zoned=[A], fp="f"))
-    assert [(i.code, i.severity, i.field) for i in issues] == [("ai_inferred", "hint", "from_vocab_id")]
-    assert rc.blocking(issues) == []
-    # 推定的是別的詞彙（人改過位置）就不算
-    other = _draft(content={"from_vocab_id": str(B), "distance_status": "confirmed"}, compute_fingerprint="f",
-                   parse_snapshot={"objects": {"from_vocab_id": {"vocab_id": str(A), "inferred": True}}})
-    assert codes(other, _ctx(zoned=[B], fp="f")) == []
+    assert codes(row, _ctx(zoned=[A, B], fp="f")) == []
 
 
-def test_order_is_block_then_auto_then_hint():
-    row = _draft(unfilled_incomplete=True, content={"from_vocab_id": str(A)}, compute_fingerprint="old",
-                 parse_snapshot={"objects": {"from_vocab_id": {"vocab_id": str(A), "inferred": True}}})
-    assert [c for c, _s in codes(row, _ctx(fp="new"))] == ["parse_incomplete", "object_not_zoned", "compute_stale",
-                                                            "ai_inferred"]
+def test_order_is_block_then_auto():
+    row = _draft(unfilled_incomplete=True, content={"from_vocab_id": str(A)}, compute_fingerprint="old")
+    assert [c for c, _s in codes(row, _ctx(fp="new"))] == ["parse_incomplete", "object_not_zoned", "compute_stale"]
+
+
+def test_a_gm_without_a_destination_opens_the_to_field():
+    """ADR-043 D4：句子沒寫「到哪裡」就留空，distance_missing 指向「到哪裡」讓人補。"""
+    gm = _draft(content={"object_vocab_id": str(A), "cycle": {"seq": "GM"}}, compute_fingerprint="f")
+    (issue,) = rc.checks(gm, _ctx(zoned=[A], fp="f"))
+    assert (issue.code, issue.field, issue.detail) == ("distance_missing", "to_vocab_id", {"reason": "to_missing"})
+    # CM 沒有「到哪裡」不算缺；沒有任何物件的列（例：目視確認）照舊指向距離狀態
+    cm = _draft(content={"object_vocab_id": str(A), "cycle": {"seq": "CM"}}, compute_fingerprint="f")
+    assert [(i.code, i.field) for i in rc.checks(cm, _ctx(zoned=[A], fp="f"))] == [("distance_missing", "distance_status")]
+    bare = _draft(content={"cycle": {"seq": "GM"}})
+    assert [(i.code, i.field) for i in rc.checks(bare, _ctx())] == [("distance_missing", "distance_status")]
+    # 工時表列從 seq_kind 判斷
+    row = rc.RowView(id=A, kind="row", status="written", content={"object_vocab_id": str(A)}, seq_kind="GM")
+    assert [(i.code, i.field) for i in rc.checks(row, _ctx(zoned=[A], required=True))] == \
+        [("distance_missing", "to_vocab_id")]
 
 
 def test_ai_unknown_code_blocks_until_a_human_edits_the_row():

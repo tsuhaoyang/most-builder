@@ -141,7 +141,7 @@ def _p_slot(value: Any, allow_lists: AllowLists, issues: list[str], where: str) 
     return PSlotSuggestion(base=base, addon=tuple(addon))
 
 
-def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str | None) -> MotionSuggestion:
+def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str) -> MotionSuggestion:
     issues: list[str] = []
     m = raw if isinstance(raw, dict) else {}
     if not isinstance(raw, dict):
@@ -180,10 +180,7 @@ def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str | No
     # seq_kind 無效時中段無法解讀：三格一律留空（issue 已記 seq_kind_invalid）
     from_text = _optional_text(m, "from", issues)
     to_text = _optional_text(m, "to", issues)
-    if source_text is None:  # 模型自報旗標的 bundle（poc006）：檢查型別
-        for flag in ("from_inferred", "to_inferred"):
-            if flag in m and not isinstance(m[flag], bool):
-                issues.append(f"flag_invalid:{flag}")
+    # poc006 的 `*_inferred` 是模型自報、不可靠：不讀（ADR-043 D4），一律拿原句判斷
 
     return MotionSuggestion(
         index=index,
@@ -194,11 +191,9 @@ def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str | No
         from_text=from_text,
         to_text=to_text,
         component_text=_optional_text(m, "component", issues),
-        # 推定旗標只在有值時才有意義（null 的位置沒有「推定」可言）
-        from_inferred=(is_inferred(from_text, source_text) if source_text is not None
-                       else from_text is not None and m.get("from_inferred") is True),
-        to_inferred=(is_inferred(to_text, source_text) if source_text is not None
-                     else to_text is not None and m.get("to_inferred") is True),
+        # 推定只在有值時才有意義（null 的位置沒有「推定」可言）；推定的位置由草稿端丟棄（ADR-043 D4）
+        from_inferred=is_inferred(from_text, source_text),
+        to_inferred=is_inferred(to_text, source_text),
         issues=tuple(issues),
         **fields,
     )
@@ -219,12 +214,39 @@ def _normalize(text: str) -> str:
     ).casefold()
 
 
+# 「手」類詞（ADR-043 D4）：句子裡常本來就有「右手抓握…」，子字串比對會把模型編的「到手」誤認成明寫。
+# 這類值只有原句寫了「到／交到／放到／交給＋該詞」或英文 `to … hand` 才算明寫。
+_HAND_WORDS_ZH = ("雙手", "左手", "右手", "手")
+_HAND_WORDS_EN = ("both hands", "left hand", "right hand", "hand", "hands")
+_HAND_TO_ZH = ("到", "交到", "放到", "交給", "給", "至", "於")
+_EN_TO_HAND = re.compile(r"\b(?:to|into|in)\s+(?:the\s+|his\s+|her\s+|their\s+|other\s+|the\s+other\s+)?"
+                         r"(?:(?:left|right|both)\s+)?hands?\b")
+
+
+def _is_hand_word(norm: str) -> bool:
+    return norm in {_normalize(w) for w in (*_HAND_WORDS_ZH, *_HAND_WORDS_EN)}
+
+
+def _hand_written(needle: str, source: str, raw_source: str) -> bool:
+    if any(_normalize(p) + needle in source for p in _HAND_TO_ZH):
+        return True
+    return bool(_EN_TO_HAND.search(raw_source.casefold()))
+
+
 def is_inferred(value: str | None, source_text: str) -> bool:
-    """`from`／`to` 的值是原句的子字串＝句子有寫（明文）；否則是模型推定。沒有值就沒有「推定」可言。"""
+    """`from`／`to` 的值是原句的子字串＝句子有寫（明文）；否則是模型推定。沒有值就沒有「推定」可言。
+
+    寧可多判推定（使用者補一格），也不要留下編出來的位置（ADR-043 D4）：模型改寫原句用字（例原句「起子」、
+    輸出「電動起子」）會被判推定。「手」類詞另有規則（`_hand_written`）。"""
     if value is None:
         return False
     needle = _normalize(value)
-    return not needle or needle not in _normalize(source_text)  # 正規化後什麼都不剩＝沒有可比對的字，當推定
+    if not needle:
+        return True  # 正規化後什麼都不剩＝沒有可比對的字，當推定
+    source = _normalize(source_text)
+    if _is_hand_word(needle):
+        return not _hand_written(needle, source, source_text)
+    return needle not in source
 
 
 def _optional_text(m: dict[str, Any], key: str, issues: list[str]) -> str | None:
@@ -236,12 +258,11 @@ def _optional_text(m: dict[str, Any], key: str, issues: list[str]) -> str | None
     return text or None
 
 
-def map_content(content: Any, allow_lists: AllowLists, *, source_text: str | None = None,
+def map_content(content: Any, allow_lists: AllowLists, *, source_text: str,
                 ) -> tuple[list[MotionSuggestion], list[str]]:
     """回傳 (motions, result 層 issues)。形狀不可解讀或超過上限時丟 `AiServiceError(CONTRACT_MISMATCH)`。
 
-    `source_text` 有值（poc007 起的 bundle）：輸出沒有 `*_inferred`，`from`／`to` 是不是推定由原句比對決定；
-    沒給（poc003–poc006）：沿用模型自報的旗標。"""
+    `source_text`＝原句：`from`／`to` 是不是推定一律由原句比對決定，不讀模型自報的旗標（ADR-043 D4）。"""
     if not isinstance(content, dict) or not isinstance(content.get("motions"), list):
         raise AiServiceError(AiServiceErrorKind.CONTRACT_MISMATCH, upstream_code="motions_missing")
     result_issues: list[str] = []
