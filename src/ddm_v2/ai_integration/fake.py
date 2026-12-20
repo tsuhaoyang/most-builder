@@ -36,7 +36,7 @@ class FakeWiParser:
                 out.append(WiParseResult(item_id=req.item_id, status="failed", error_kind=produced))
                 continue
             try:
-                motions, issues = map_content(produced, allow_lists)
+                motions, issues = map_content(produced, allow_lists, source_text=req.wi_statement)
             except AiServiceError as err:
                 out.append(WiParseResult(item_id=req.item_id, status="failed", error_kind=err.kind))
                 continue

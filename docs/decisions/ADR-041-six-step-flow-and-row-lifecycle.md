@@ -39,7 +39,7 @@
 ### ADR-037 D4 的修訂（✔ Howard 2026-12-12）
 
 原文「採用一律逐項，不提供批次接受」（Howard 2026-11-14）改為：**AI 與匯入的內容逐列顯示、可逐列修改，最後一次確認全部**；
-有擋下檢查的列一定要人處理過才能確認。審核畫面仍標「AI 建議」與「AI 推定」；`wi_ai_auto_enabled` 仍硬關（不經人看過不寫入）。
+有擋下檢查的列一定要人處理過才能確認。審核畫面仍標「AI 建議」與「AI 推定」；（「AI 推定」已由 ADR-043 D4 移除，2026-12-20，依審查建議，Howard 授權）`wi_ai_auto_enabled` 仍硬關（不經人看過不寫入）。
 
 ## 2. 畫面（✔ Howard 2026-12-12）
 
@@ -205,6 +205,8 @@ CREATE INDEX ix_row_events_ws  ON row_events (worksheet_id, occurred_at);
 | `compute_stale` | 系統自動重算 | `row_stages.compute.fingerprint` ≠ 現在的輸入指紋 |
 | `ai_inferred` | 提示 | 位置是 AI 推定（不擋） |
 
+> `ai_inferred` 已由 ADR-043 D4 移除（2026-12-20，依審查建議，Howard 授權）；檢查改為五條。步驟 3 的「AI 推定」篩選與標示、本節畫面草圖與篩選列中的「AI 推定」同步移除，原文保留。
+
 最後確認：跑全部規則，有「擋下」就不准確認，回 409 並列出列與代碼。
 
 > **追記（2026-12-15，F2，依審查建議，Howard 授權）**：上表以程式（`row_checks.py`）為準，與原文的差異如下。原表條件保留不刪。
@@ -217,6 +219,8 @@ CREATE INDEX ix_row_events_ws  ON row_events (worksheet_id, occurred_at);
 > | `distance_missing` | 擋下 | 沒有未歸區的物件、計算也不待重算，但距離狀態為空。實際會擋下的是「沒有位置的動作」與「算了但有格位算不出」，要人標「手動」或「此動作無距離」。比原文「A 有格位算不出」寬 |
 > | `compute_stale` | 自動重算 | 待確認草稿有位置但從沒算過，或輸入指紋不同；標「此動作無距離」的不算 |
 > | `ai_inferred` | 提示 | 同上表 |
+>
+> `ai_inferred` 已由 ADR-043 D4 移除（2026-12-20，依審查建議，Howard 授權）。另：`distance_missing` 在 GM 有位置但沒有到哪裡時帶 `field=to_vocab_id`、`detail.reason=to_missing`，畫面顯示「待補：到哪裡」。
 >
 > 已寫入的工時表列：`object_not_zoned`、`distance_missing` 只在 `distance_check_required` 時檢查；其餘只看草稿。
 

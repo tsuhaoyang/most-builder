@@ -1,7 +1,7 @@
 """步驟 1 的「物件歸區」與「計算」子步驟（ADR-040 D1，V3）：在寫入工時表之前，對編輯區草稿做歸區清單與 A、B 計算。
 
 - 物件清單（`draft_objects`）：未寫入草稿用到的物件（目標物、從哪裡、到哪裡、工具）去重列出，附出現的草稿數、
-  目前的歸區、是不是候選、有沒有 AI 推定。也數出完全沒有物件的草稿（例：目視確認）——它們沒有距離可算。
+  目前的歸區、是不是候選。也數出完全沒有物件的草稿（例：目視確認）——它們沒有距離可算。
 - 計算（`compute_draft_distances`）：只由 MOST 算，不呼叫 AI。
   - A：與步驟 2 相同的端點與規則（`distance_service.suggest_row`）：a0＝人→從哪裡（沒有時用目標物）、
     a3／m3＝從哪裡→到哪裡、a6＝到哪裡→人；≤ 門檻填 reach、> 門檻填 foot（a6 超過門檻、m3 超過 75 cm 標需 IE 裁決）。
@@ -15,7 +15,7 @@
     （人在審核子步驟確認草稿＝確認距離）；有人填的格位、其餘由計算填入 → 手動；有算不出來的格位 → 不標。
   - 解析不完整、而且還沒人補過的草稿：計算只填距離與 B，不算「人補過」（同步更新 parse_snapshot 的 cycle_hash），
     DRAFT_INCOMPLETE 的把關不受影響。
-  - 每列 `parse_snapshot["distance"]` 記下計算時間、門檻、每格的建議與端點來源（含 AI 推定），審核畫面顯示依據。
+  - 每列 `parse_snapshot["distance"]` 記下計算時間、門檻、每格的建議與端點來源，審核畫面顯示依據。
 TMU 一律由引擎在寫入時算（ADR-031 I1）；這裡只寫公分與 B 代碼。
 """
 from __future__ import annotations
@@ -82,11 +82,9 @@ async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[
     drafts = await _open_drafts(session, worksheet_id)
     roles: dict[uuid.UUID, set[str]] = {}
     counts: dict[uuid.UUID, int] = {}
-    inferred: set[uuid.UUID] = set()
     no_object = 0
     for d in drafts:
         c = d.content or {}
-        objs = ((d.parse_snapshot or {}).get("objects") or {})
         seen: set[uuid.UUID] = set()
         for role, field in _ROLE_FIELDS:
             vid = _uuid(c.get(field))
@@ -94,9 +92,6 @@ async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[
                 continue
             roles.setdefault(vid, set()).add(role)
             seen.add(vid)
-            o = objs.get(field) or {}
-            if o.get("inferred") and o.get("vocab_id") == str(vid):
-                inferred.add(vid)
         for vid in seen:
             counts[vid] = counts.get(vid, 0) + 1
         if not seen:
@@ -117,7 +112,7 @@ async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[
         out.append({
             "vocab_item_id": vid, "kind": v.kind, "name_zh": v.name_zh, "name_en": v.name_en,
             "roles": sorted(rs, key=_ROLE_ORDER.__getitem__), "draft_count": counts.get(vid, 0),
-            "zone_id": assigned.get(vid), "candidate": v.status == "candidate", "inferred": vid in inferred,
+            "zone_id": assigned.get(vid), "candidate": v.status == "candidate",
         })
     # 還沒歸區的排前面（要人處理的）
     out.sort(key=lambda o: (o["zone_id"] is not None, o["name_zh"]))
@@ -162,10 +157,6 @@ def _is_empty(slot: str, v: Any) -> bool:
     return all(not x for x in (v or []))
 
 
-def _endpoint_json(e: dist.Endpoint, inferred: bool) -> dict[str, Any]:
-    return {**e.as_json(), "inferred": inferred}
-
-
 async def compute_draft_distances(
     session: AsyncSession, worksheet_id: uuid.UUID, *, actor: str, draft_ids: Sequence[uuid.UUID] | None = None,
 ) -> list[dict[str, Any]]:
@@ -193,17 +184,9 @@ async def compute_draft_distances(
         content = dict(d.content or {})
         cycle = dict(content.get("cycle") or {})
         seq = cycle.get("seq") or "GM"
-        objs = (d.parse_snapshot or {}).get("objects") or {}
-
-        def inferred_of(field: str, vid: uuid.UUID | None) -> bool:
-            o = objs.get(field) or {}
-            return bool(vid and o.get("inferred") and o.get("vocab_id") == str(vid))
-
         from_id, obj_id, to_id = (_uuid(content.get(k)) for k in ("from_vocab_id", "object_vocab_id", "to_vocab_id"))
         origin = loc.endpoint("from", from_id) if from_id else loc.endpoint("object", obj_id)
-        origin_inferred = inferred_of("from_vocab_id", from_id) if from_id else False
         destination = loc.endpoint("to", to_id)
-        dest_inferred = inferred_of("to_vocab_id", to_id)
         n_ladder = sum(1 for c in ((cycle.get("m3") or {}).get("m_components") or []) if c.get("verb_code") in ladder)
         a_sugs = dist.suggest_row(seq, person=person, origin=origin, destination=destination,
                                   threshold_cm=threshold, ladder_components=n_ladder)
@@ -250,10 +233,7 @@ async def compute_draft_distances(
             slots_json.append({
                 "slot": s.slot, "status": "kept_manual" if kept else s.status, "field": s.field,
                 "distance_cm": s.distance_cm, "reason": s.reason,
-                "start": _endpoint_json(s.start, origin_inferred if s.start.role in ("from", "object") else
-                                        dest_inferred if s.start.role == "to" else False),
-                "end": _endpoint_json(s.end, dest_inferred if s.end.role == "to" else
-                                      origin_inferred if s.end.role in ("from", "object") else False),
+                "start": s.start.as_json(), "end": s.end.as_json(),
             })
         was_unfilled = is_unfilled_incomplete(d)
         content["cycle"] = new_cycle

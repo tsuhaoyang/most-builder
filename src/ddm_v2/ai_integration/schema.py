@@ -13,7 +13,8 @@ ai_service 的 `structured-completion` 要求呼叫端送 `json_schema`（服務
   motion 多 `from`／`to`／`component`（string|null）與 `from_inferred`／`to_inferred`（boolean），其他不變。
 - poc007：`wi-motion-parse-v3.constrained.schema.json`，ai_service main `6ee900d`（檔案最後修改於 `0af29e0`，2026-12-17 複製；
   S-106）。motion 拿掉 `from_inferred`／`to_inferred`，GM 的 `to` 必填非 null，CM 有移動起點時可填 `from`。
-  「推定」改由 MOST 以原句判斷（`mapper.is_inferred`，依 ai_service 契約 §3.5.6 的比對規則），所以這個 bundle 的 `derive_inferred=True`。
+  「推定」改由 MOST 以原句判斷（`mapper.is_inferred`，依 ai_service 契約 §3.5.6 的比對規則）。
+- ADR-043 D4（2026-12-20）起所有 bundle 一律由 MOST 以原句判斷推定，不再讀模型自報的 `*_inferred`；推定的位置丟棄、不進草稿。
 
 複本是漂移風險：ai_service 改 schema＝發新 bundle code（ai_service ADR-011 D5）。換 bundle 時
 必須在 `SCHEMAS` 加上該 bundle 的複本、sha256 與來源 commit；`tests/contract/ai_service/` 會在 hash 不符時變紅。
@@ -39,9 +40,6 @@ class VendoredSchema:
     source_commit: str
     # bundle 的用途：`validate_config` 依此擋「把翻譯 bundle 設成解析 bundle」這類設定錯誤
     kind: str = WI_MOTION_PARSE
-    # True＝輸出沒有 `*_inferred`，「句子沒寫、模型推定」由 MOST 拿原句比對判斷（poc007 起；ai_service 契約 §3.5.6）。
-    # False＝沿用模型自報的旗標（poc006，不可靠，只用來標示）。
-    derive_inferred: bool = False
 
 
 _DIR = Path(__file__).parent / "schemas"
@@ -70,7 +68,7 @@ SCHEMAS: dict[str, VendoredSchema] = {
         "7560d0d",
     ),
     # S-097（ADR-040 V6）：qwen2.5:7b；每個 motion 加 from／to／component 與 from_inferred／to_inferred。
-    # 只走路徑 A（單句）；*_inferred 由模型自報、不可靠，MOST 只拿來標「AI 推定」，不影響 TMU。
+    # 只走路徑 A（單句）；*_inferred 由模型自報、不可靠，MOST 不讀（ADR-043 D4：一律以原句判斷）。
     "most-wi-motion-parse-poc006": VendoredSchema(
         _DIR / "wi-motion-parse-v2.constrained.schema.json",
         "738bfc9e827906455dd5651bb864bc1f67ae1c9d16aad62e4556c3ae0f9506fc",
@@ -82,7 +80,6 @@ SCHEMAS: dict[str, VendoredSchema] = {
         _DIR / "wi-motion-parse-v3.constrained.schema.json",
         "e6b328bb78eace6da376250b725e66352209af93f26e042cf630e61921faa862",
         "6ee900d",
-        derive_inferred=True,
     ),
     # V5（ADR-040 D4）：中↔英短文字翻譯。ai_service main 064e88c（檔案最後修改於 15293b7），2026-12-12 複製。
     # 輸出只有 {"translation": string}（1–8000 字元）。只供流程驗證（qwen2.5:7b），譯文標「機器翻譯、待覆核」。
@@ -139,8 +136,3 @@ def bundle_schema(bundle_code: str) -> dict[str, Any]:
 
 def bundle_kind(bundle_code: str) -> str:
     return _entry(bundle_code).kind
-
-
-def derives_inferred(bundle_code: str) -> bool:
-    """這個 bundle 的輸出沒有 `*_inferred`，推定要由 MOST 拿原句判斷（poc007 起）。"""
-    return _entry(bundle_code).derive_inferred

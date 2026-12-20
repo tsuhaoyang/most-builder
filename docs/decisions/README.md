@@ -44,7 +44,7 @@
 | [ADR-040-zone-first-parse-candidate-objects-bilingual.md](ADR-040-zone-first-parse-candidate-objects-bilingual.md) | **先歸區再審核的解析流程、候選物件與雙語資料**：步驟 1 分五個子步驟（輸入、AI 解析、物件歸區、MOST 算距離與 B、審核）；候選物件核准時才升格主數據；人端量測高度改身體中心 95 cm；使用者可見資料欄位全面中英；修訂 ADR-038 D5／D7 與 ADR-039 步驟 1、2 | 🟢 accepted（2026-12-10，Howard 核可） |
 | [ADR-041-six-step-flow-and-row-lifecycle.md](ADR-041-six-step-flow-and-row-lifecycle.md) | **六步流程、右側抽屜與每列的處理紀錄**：工作站→輸入→物件歸區→草稿與工時表（只確認一次）→工序關係→審核發布；編輯一律用右側抽屜；每列以終身 id 記處理紀錄（`row_stages`、`row_events`），檢查讀取時算；取代 ADR-039 步驟結構與 ADR-040 子步驟畫面，修訂 ADR-037 D4 | 🟢 accepted（2026-12-12，Howard） |
 | [ADR-042-multilingual-data-layer.md](ADR-042-multilingual-data-layer.md) | **資料面多語系**：原文留原表、譯文集中兩張表（有身分的欄位／自由文字）、覆核狀態併入；後端依使用者語系解析，退回 要求→英文→原文；繁簡用 OpenCC 轉換不存譯文；上線後不再新增語言欄位；上線後分批搬移 | 🟡 proposed（2026-12-18，待 Howard） |
-| [ADR-043-object-categories-and-roles.md](ADR-043-object-categories-and-roles.md) | **物件分三類、角色與物件分開**：零件／工具／地點，一個物件只歸一次區；零件當從哪裡或到哪裡用治具區座標；區域改四種（拿掉組裝區）；AI 推定的位置不採用、留空；同 SKU 新版本只處理新物件 | 🟡 proposed（2026-12-18，待 Howard） |
+| [ADR-043-object-categories-and-roles.md](ADR-043-object-categories-and-roles.md) | **物件分三類、角色與物件分開**：零件／工具／地點，一個物件只歸一次區；零件當從哪裡或到哪裡用治具區座標；區域改四種（拿掉組裝區）；AI 推定的位置不採用、留空；同 SKU 新版本只處理新物件 | 🟢 accepted（2026-12-20） |
 
 ## 狀態說明
 

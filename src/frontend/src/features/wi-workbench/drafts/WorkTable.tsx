@@ -16,12 +16,12 @@ import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, usePatchDraft, type WiDraft } from './api'
 import {
-  contentOf, draftAsRow, inferredFields, parseIssues, parsedIncomplete, quantityNote, wiGroupTruncated,
+  contentOf, draftAsRow, parseIssues, parsedIncomplete, quantityNote, wiGroupTruncated,
 } from './logic'
 import { useConfirmAll, useWorkRows, workRowsKey, type WorkRow } from './workRowsApi'
 
-type Filter = 'all' | 'todo' | 'unconfirmed' | 'inferred' | 'edited' | 'stale' | 'blocked'
-const FILTERS: Filter[] = ['all', 'todo', 'unconfirmed', 'inferred', 'edited', 'stale']
+type Filter = 'all' | 'todo' | 'unconfirmed' | 'edited' | 'stale' | 'blocked'
+const FILTERS: Filter[] = ['all', 'todo', 'unconfirmed', 'edited', 'stale']
 const DOT_STAGES = ['parse', 'link', 'compute', 'human_edit', 'confirm'] as const
 const SEVERITY_CLS: Record<string, string> = {
   block: 'bg-red-50 text-red-700 border-red-200',
@@ -51,7 +51,6 @@ function matches(f: Filter, r: WorkRow, blocked: Set<string>): boolean {
   switch (f) {
     case 'todo': return r.issues.some(i => i.severity !== 'hint') || !!r.stale_reason
     case 'unconfirmed': return r.kind === 'draft'
-    case 'inferred': return codes.includes('ai_inferred')
     case 'edited': return 'human_edit' in r.stages
     case 'stale': return codes.includes('compute_stale')
     case 'blocked': return blocked.has(r.id)
@@ -242,7 +241,6 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
           const issues = d ? parseIssues(d) : []
           const otherIssues = issues.filter(i => i !== 'ai_unknown_code')
           const qty = d ? quantityNote(d) : null
-          const inferred = d ? inferredFields(d) : []
           return (
             <li key={r.id} data-testid={r.kind === 'draft' ? 'draft-row' : 'work-row'} data-kind={r.kind}
               data-status={r.kind === 'draft' ? r.status : 'written'} data-source={d?.source}
@@ -269,7 +267,11 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                 <span className="text-xs text-slate-500 w-16 text-right" data-testid="work-tmu">{tmu != null ? `${tmu} TMU` : '—'}</span>
                 {r.issues.map(i => (
                   <span key={i.code} className={`text-[11px] px-1.5 rounded border ${SEVERITY_CLS[i.severity] ?? ''}`}
-                    data-testid={`work-issue-${i.code}`}>{t(dynKey(i18n, 'workbench.workRows.issue', i.code))}</span>
+                    data-testid={`work-issue-${i.code}`} data-field={i.field ?? undefined}>
+                    {/* ADR-043 D4：GM 沒有「到哪裡」（句子沒寫、AI 推定的不採用）→ 待補：到哪裡 */}
+                    {i.code === 'distance_missing' && i.field === 'to_vocab_id'
+                      ? t('workbench.workRows.issue.distance_missing_to')
+                      : t(dynKey(i18n, 'workbench.workRows.issue', i.code))}</span>
                 ))}
                 {d && (
                   <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={busy}
@@ -280,13 +282,8 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                     data-testid="work-edit" onClick={() => onEditRow(wi.id, rowOrder)}>{t('workbench.drafts.edit')}</button>
                 )}
               </div>
-              {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty || inferred.length > 0) && (
+              {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty) && (
                 <div className="mt-1 space-y-0.5 text-xs pl-12">
-                  {inferred.length > 0 && (
-                    <div className="text-violet-700" data-testid="draft-inferred">
-                      {t('workbench.drafts.inferred', { list: inferred.map((k) => t(`workbench.slot.context.${k}`)).join(' / ') })}
-                    </div>
-                  )}
                   {d.stale_reason && <div className="text-amber-700" data-testid="draft-stale">{t(`workbench.drafts.stale.${d.stale_reason}`)}</div>}
                   {parsedIncomplete(d) && <div className="text-red-600" data-testid="draft-incomplete">{t('workbench.drafts.incomplete')}</div>}
                   {r.issues.some(i => i.code === 'ai_unknown_code') && (  // 後端讀取時算的檢查：人核對或改過就不再顯示

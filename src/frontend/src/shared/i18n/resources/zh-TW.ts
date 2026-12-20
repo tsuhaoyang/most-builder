@@ -196,11 +196,10 @@ const zhTW = {
     },
     substep: {
       parseTitle: '解析結果',
-      parseHint: '每個動作抽出的目標物、元件、從哪裡、到哪裡。標「AI 推定」的是句子沒寫、AI 推出來的，請確認。',
+      parseHint: '每個動作抽出的目標物、元件、從哪裡、到哪裡。句子沒寫的位置留空，請在編輯時補上。',
       noDrafts: '編輯區還沒有草稿，先在「輸入」新增。',
       colMotion: '動作',
       colStatus: '距離狀態',
-      inferred: 'AI 推定',
       zoningTitle: '這份輸入用到的物件',
       zoningCounts: '共 {{total}} 個，{{unassigned}} 個還沒歸區',
       zoningHint: '勾選物件後選區域，一次歸區。歸區按 SKU 記住，下次輸入同一個物件會自動帶入。',
@@ -209,7 +208,7 @@ const zhTW = {
       assign: '歸到這個區域',
       unassign: '取消歸區',
       assigned: '已設定 {{count}} 個物件的區域',
-      zoningFilter: { all: '全部', unassigned: '未歸區', inferred: 'AI 推定' },
+      zoningFilter: { all: '全部', unassigned: '未歸區' },
       assignedComputed: '已設定 {{count}} 個物件的區域，並重算待確認的列',
       assignedNotComputed: '已設定 {{count}} 個物件的區域，但重算失敗：{{message}}。可按下方「計算」再試',
       usage: '{{roles}}・{{count}} 列',
@@ -286,10 +285,10 @@ const zhTW = {
       dotNone: '{{stage}}：沒有紀錄',
       dotTitle: '{{stage}}：{{outcome}} · {{when}} · {{actor}}',
       status: { pending: '未確認', confirmed: '已確認', written: '已寫入' },
-      filter: { all: '全部', todo: '待處理', unconfirmed: '未確認', inferred: 'AI 推定', edited: '人改過', stale: '計算過期', blocked: '被擋下' },
+      filter: { all: '全部', todo: '待處理', unconfirmed: '未確認', edited: '人改過', stale: '計算過期', blocked: '被擋下' },
       issue: {
-        object_not_zoned: '未歸區', parse_incomplete: '解析不完整', ai_unknown_code: '有不認得的代碼', distance_missing: '距離缺',
-        compute_stale: '確認時自動重算', ai_inferred: 'AI 推定', other: '其他問題',
+        object_not_zoned: '未歸區', parse_incomplete: '解析不完整', ai_unknown_code: '有不認得的代碼', distance_missing: '距離缺', distance_missing_to: '待補：到哪裡',
+        compute_stale: '確認時自動重算', other: '其他問題',
       },
     },
     drafts: {
@@ -303,7 +302,6 @@ const zhTW = {
       edit: '編輯',
       noNarr: '（無敘述）',
       incomplete: '解析不完整：請按「編輯」補齊格位後再確認。',
-      inferred: 'AI 推定（句子沒寫）：{{list}}，請確認',
       wiGroupTruncated: '作業名稱超過 200 字，已截斷。',
       quantity: {
         applied: 'Excel 數量 {{n}}：已預填（規則 {{rule}}），請確認。',

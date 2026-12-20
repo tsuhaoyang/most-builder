@@ -79,7 +79,7 @@ class _Port:
         if self.fail is not None:
             return [WiParseResult(item_id=req.item_id, status="failed", error_kind=self.fail,
                                   provenance={"request_id": "req-fail", "upstream_code": "UPSTREAM_500"})]
-        motions, issues = map_content({"motions": [copy.deepcopy(AI_MOTION)]}, allow_lists)
+        motions, issues = map_content({"motions": [copy.deepcopy(AI_MOTION)]}, allow_lists, source_text=req.wi_statement)
         return [WiParseResult(item_id=req.item_id, status="ok", motions=tuple(motions), issues=tuple(issues),
                               provenance={"request_id": "req-ok", "run_id": "run-up", "bundle_code": BUNDLE,
                                           "model_served": "model-x", "prompt_version": "pv-3"})]
@@ -573,7 +573,7 @@ class _VersionedPort(_Port):
         self.requests.append(req)
         raw = {"motions": []} if self.empty else {"motions": [copy.deepcopy(AI_MOTION)]}
         try:
-            motions, issues = map_content(raw, allow_lists)
+            motions, issues = map_content(raw, allow_lists, source_text=req.wi_statement)
         except Exception as exc:  # noqa: BLE001  同 adapter：mapper 的 AiServiceError 轉成 failed
             from ddm_v2.ai_integration.errors import AiServiceError
 

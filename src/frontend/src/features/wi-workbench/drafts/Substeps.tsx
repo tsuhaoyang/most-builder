@@ -29,10 +29,10 @@ export function StationStep({ worksheetId, editable }: { worksheetId: string; ed
 
 const open = (d: WiDraft) => d.status === 'pending' || d.status === 'confirmed'
 
-type ObjSnap = Record<string, { text?: string; candidate?: boolean; inferred?: boolean; vocab_id?: string }>
+type ObjSnap = Record<string, { text?: string; candidate?: boolean; vocab_id?: string }>
 const FIELDS = [['object_vocab_id', 'target'], ['component_vocab_id', 'component'], ['from_vocab_id', 'from'], ['to_vocab_id', 'to']] as const
 
-/** 子步驟 2：解析結果——每列抽出的目標物／元件／從哪裡／到哪裡（文字、是否候選、AI 推定）。 */
+/** 子步驟 2：解析結果——每列抽出的目標物／元件／從哪裡／到哪裡（文字、是否候選）。句子沒寫的位置留空（ADR-043 D4）。 */
 export function ParsedStep({ worksheetId }: { worksheetId: string }) {
   const { t } = useTranslation()
   const drafts = useDrafts(worksheetId)
@@ -65,7 +65,6 @@ export function ParsedStep({ worksheetId }: { worksheetId: string }) {
                       <td key={k} className="pr-2" data-testid={`parse-${k}`}>
                         {o?.text ?? <span className="text-slate-300">—</span>}
                         {o?.candidate && <span className="ml-1 text-xs text-slate-500">{t('workbench.slot.candidateTag')}</span>}
-                        {o?.inferred && <span className="ml-1 text-xs text-violet-700" data-testid="parse-inferred">{t('workbench.substep.inferred')}</span>}
                       </td>
                     )
                   })}
@@ -94,10 +93,9 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
   const [msg, setMsg] = useState<Msg>(null)
   const all = objects.data?.objects ?? []
   const unassigned = all.filter(o => !o.zone_id).length
-  const inferredCount = all.filter(o => o.inferred).length
-  // 篩選（ADR-041 §2.5）：全部、未歸區、AI 推定
-  const [filter, setFilter] = useState<'all' | 'unassigned' | 'inferred'>('all')
-  const list = all.filter(o => filter === 'all' || (filter === 'unassigned' ? !o.zone_id : o.inferred))
+  // 篩選（ADR-041 §2.5）：全部、未歸區（「AI 推定」已移除：推定的位置不再進草稿，ADR-043 D4）
+  const [filter, setFilter] = useState<'all' | 'unassigned'>('all')
+  const list = all.filter(o => filter === 'all' || !o.zone_id)
   // 只對看得到的物件動作（切了篩選，看不到的勾選不算）
   const shown = new Set(list.map(o => o.vocab_item_id))
   const pickedShown = [...picked].filter(id => shown.has(id))
@@ -133,7 +131,7 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
             {t('workbench.substep.zoningCounts', { total: all.length, unassigned })}
           </span>
           <span className="flex gap-1 text-xs" role="tablist" data-testid="zoning-filters">
-            {([['all', all.length], ['unassigned', unassigned], ['inferred', inferredCount]] as const).map(([f, n]) => (
+            {([['all', all.length], ['unassigned', unassigned]] as const).map(([f, n]) => (
               <button key={f} type="button" role="tab" aria-selected={filter === f} data-testid={`zoning-filter-${f}`}
                 onClick={() => setFilter(f)}
                 className={`px-2 py-0.5 rounded-full border ${filter === f ? 'bg-slate-800 text-white' : 'bg-white'}`}>
@@ -175,7 +173,6 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
               <span className="flex-1">
                 {i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh}
                 {o.candidate && <span className="ml-1 text-xs text-slate-500">{t('workbench.slot.candidateTag')}</span>}
-                {o.inferred && <span className="ml-1 text-xs text-violet-700" data-testid="zoning-inferred">{t('workbench.substep.inferred')}</span>}
               </span>
               <span className="text-xs text-slate-400">
                 {t('workbench.substep.usage', { roles: o.roles.map(r => t(`workbench.substep.role.${r}`)).join('/'), count: o.draft_count })}
@@ -271,7 +268,6 @@ export function ComputeStep({ worksheetId, editable, onDone }: { worksheetId: st
                     {r.slots.map(s => (
                       <div key={s.slot} data-testid={`compute-${s.slot}`}>
                         <span className="font-mono">{s.slot}</span> {slotText(s)}
-                        {(s.start?.inferred || s.end?.inferred) && <span className="ml-1 text-violet-700">{t('workbench.substep.inferred')}</span>}
                       </div>
                     ))}
                     {r.status === 'skipped_confirmed' && <span className="text-slate-400">{t('workbench.substep.skippedConfirmed')}</span>}

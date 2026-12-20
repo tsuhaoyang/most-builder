@@ -34,6 +34,8 @@
 
 ### D1 追記：推定的 from／to（2026-12-11，ADR-040，Howard 2026-12-10 決定）
 
+> **已被 ADR-043 D4 取代（2026-12-20，依審查建議，Howard 授權）**：AI 推定的從哪裡／到哪裡不再採用，改為留空由使用者補。以下原文保留。
+
 ai_service 新 bundle（poc006）在句子沒寫 from／to 時可以推定（例：工具從工具架、料件從料盒），推定的欄位帶 `from_inferred`／`to_inferred` = true；component 沒寫就是 null。MOST 端的對應：
 
 - 推定的 from／to 在編輯區與子步驟 3 的物件歸區清單都標「AI 推定」，與句子明寫的區分；仍是候選，要人確認。

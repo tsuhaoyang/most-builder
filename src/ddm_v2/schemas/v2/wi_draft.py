@@ -201,7 +201,6 @@ class DraftObjectOut(BaseModel):
     draft_count: int
     zone_id: uuid.UUID | None
     candidate: bool
-    inferred: bool  # 有草稿是 AI 推定出這個位置（句子沒寫）
 
 
 class DraftObjectsOut(BaseModel):
@@ -227,7 +226,6 @@ class DraftEndpointOut(BaseModel):
     point_source: str | None = None  # dsx_zone（區域中心來自 DSX 區域同步）
     layout_version_id: uuid.UUID | None = None
     reason: str | None = None
-    inferred: bool = False  # 這個位置是 AI 推定的（句子沒寫）
 
 
 class DraftSlotOut(BaseModel):
@@ -265,8 +263,7 @@ class DraftComputeOut(BaseModel):
 # ════════ 步驟 4 統一列表（ADR-041 §2.6、§3.4，F2）════════
 
 IssueSeverity = Literal["block", "auto", "hint"]
-IssueCode = Literal["object_not_zoned", "parse_incomplete", "ai_unknown_code", "distance_missing", "compute_stale",
-                    "ai_inferred"]
+IssueCode = Literal["object_not_zoned", "parse_incomplete", "ai_unknown_code", "distance_missing", "compute_stale"]
 WorkRowKind = Literal["draft", "row"]
 WorkRowStatus = Literal["pending", "confirmed", "written"]
 

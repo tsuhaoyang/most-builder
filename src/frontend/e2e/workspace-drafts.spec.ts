@@ -488,13 +488,12 @@ test('整份上傳：上傳（綁工時表）→ 欄位對應 → 開始解析 �
   await expect(page.getByTestId('draft-msg')).toContainText('已寫入 1 列')
 })
 
-test('篩選與批量：待處理／AI 推定／人改過；勾選後標「此動作無距離」（ADR-041 §2.6）', async ({ page }) => {
+test('篩選與批量：待處理／人改過；勾選後標「此動作無距離」（ADR-041 §2.6）', async ({ page }) => {
   const fake = new FakeDrafts()
   const a = fake.add({ cycle: GM, narrative: '甲' })
   const b = fake.add({ cycle: GM, narrative: '乙' })
   fake.add({ cycle: GM, narrative: '丙' })
   fake.extraIssues[a.id] = [{ code: 'distance_missing', severity: 'block', field: 'distance_status', detail: {} }]
-  fake.extraIssues[b.id] = [{ code: 'ai_inferred', severity: 'hint', field: 'from_vocab_id', detail: { fields: ['from_vocab_id'] } }]
   fake.stages[b.id] = { human_edit: { outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-16T02:00:00Z' } }
   await install(page, fake)
   await enterWorkspace(page)
@@ -502,8 +501,7 @@ test('篩選與批量：待處理／AI 推定／人改過；勾選後標「此�
   await page.getByTestId('work-filter-todo').click()
   await expect(page.getByTestId('draft-row')).toHaveCount(1)
   await expect(page.getByTestId('draft-row').first()).toContainText('距離缺')
-  await page.getByTestId('work-filter-inferred').click()
-  await expect(page.getByTestId('draft-row')).toHaveCount(1)
+  await expect(page.getByTestId('work-filter-inferred')).toHaveCount(0)  // ADR-043 D4：推定的位置不再進草稿
   await page.getByTestId('work-filter-edited').click()
   await expect(page.getByTestId('draft-row').first().locator('[data-stage=human_edit]')).toHaveAttribute('data-outcome', 'done')
   await page.getByTestId('work-filter-all').click()
@@ -605,20 +603,17 @@ test('有未存檔修改時返回清單：確認離開後再打開同一份，�
 })
 
 
-test('AI 推定的從哪裡／到哪裡在草稿列標「AI 推定」；人改過就不再標（ADR-040 V6）', async ({ page }) => {
+test('GM 沒有「到哪裡」：列上顯示「待補：到哪裡」；舊快照的推定標記不再顯示（ADR-043 D4）', async ({ page }) => {
   const fake = new FakeDrafts()
-  fake.add({ cycle: GM, narrative: '拿螺絲', from_vocab_id: 'v-bin', to_vocab_id: 'v-board' }, { source: 'ai_service',
-    parse_snapshot: { complete: true, objects: {
-      from_vocab_id: { text: '料盒', vocab_id: 'v-bin', candidate: true, inferred: true },
-      to_vocab_id: { text: '主板', vocab_id: 'v-board', candidate: true, inferred: false } } } } as never)
-  fake.add({ cycle: GM, narrative: '放螺絲', from_vocab_id: 'v-other' }, { source: 'ai_service',
-    parse_snapshot: { complete: true, objects: {
+  const a = fake.add({ cycle: GM, narrative: '拿螺絲', from_vocab_id: 'v-bin' }, { source: 'ai_service',
+    parse_snapshot: { complete: true, dropped_inferred: { to: '手' }, objects: {
       from_vocab_id: { text: '料盒', vocab_id: 'v-bin', candidate: true, inferred: true } } } } as never)
+  fake.extraIssues[a.id] = [{ code: 'distance_missing', severity: 'block', field: 'to_vocab_id', detail: { reason: 'to_missing' } }]
   await install(page, fake)
   await enterWorkspace(page)
-  const rows = page.getByTestId('draft-row')
-  await expect(rows.nth(0).getByTestId('draft-inferred')).toHaveText('AI 推定（句子沒寫）：從哪裡，請確認')
-  await expect(rows.nth(1).getByTestId('draft-inferred')).toHaveCount(0)
+  const row = page.getByTestId('draft-row').first()
+  await expect(row.getByTestId('work-issue-distance_missing')).toHaveText('待補：到哪裡')
+  await expect(row.getByTestId('draft-inferred')).toHaveCount(0)
 })
 
 

@@ -562,10 +562,10 @@ test('名稱本身是英文的候選：中文名標「機器翻譯、待覆核�
   await expect(panel.getByTestId('vocab-zh-machine-c-2')).toHaveCount(0)
 })
 
-test('步驟 2 解析標 AI 推定 → 步驟 3 物件複選歸區、自動算 A、B → 前往步驟 4（ADR-040 V3、ADR-041）', async ({ page }) => {
+test('步驟 2 解析結果 → 步驟 3 物件複選歸區、自動算 A、B → 前往步驟 4（ADR-040 V3、ADR-041）', async ({ page }) => {
   const fake = new FakeDistance()
   fake.addVersion([{ code: 'Z-PICK-1', name: '料盒區', center: { x: 0, y: 40, z: 30 } }])
-  const draft = (id: string, text: string, inferred: boolean) => ({
+  const draft = (id: string, text: string) => ({
     id, worksheet_id: WS, group_key: 'g1', order_in_group: 0, sort_order: 1, source: 'ai_service', status: 'pending',
     content: { hand: 'RH', frequency: 1, narrative: text, from_vocab_id: 'v-bin', to_vocab_id: null, object_vocab_id: VOCAB,
       cycle: { seq: 'GM', a0: { reach_cm: 0 }, g2: { g_code: 'g_simple' } } },
@@ -573,23 +573,23 @@ test('步驟 2 解析標 AI 推定 → 步驟 3 物件複選歸區、自動算 A
     created_by: 'IEC141289', created_at: NOW, updated_by: null, updated_at: NOW, confirmed_by: null, confirmed_at: null,
     committed_by: null, committed_at: null, committed_row_id: null, stale_reason: null,
     parse_snapshot: { complete: true, objects: {
-      object_vocab_id: { text: '螺絲', vocab_id: VOCAB, candidate: false, inferred: false },
-      from_vocab_id: { text: '料盒', vocab_id: 'v-bin', candidate: true, inferred } } },
+      object_vocab_id: { text: '螺絲', vocab_id: VOCAB, candidate: false },
+      from_vocab_id: { text: '料盒', vocab_id: 'v-bin', candidate: true } } },
   })
-  const drafts = [draft('d1', '拿螺絲', true), draft('d2', '再拿螺絲', false)]
+  const drafts = [draft('d1', '拿螺絲'), draft('d2', '再拿螺絲')]
   const computes: unknown[] = []
   await install(page, fake)
   await page.route(`**/api/v2/worksheets/${WS}/drafts`, (route) => route.fulfill({ json: { worksheet_id: WS, items: drafts } }))
   await page.route(`**/api/v2/worksheets/${WS}/drafts/objects`, (route) => route.fulfill({ json: {
     worksheet_id: WS, sku_id: SKU, drafts_without_object: 1, objects: [
       { vocab_item_id: 'v-bin', kind: 'from', name_zh: '料盒', name_en: null, roles: ['from'], draft_count: 2,
-        zone_id: fake.assignments['v-bin'] ?? null, candidate: true, inferred: true },
+        zone_id: fake.assignments['v-bin'] ?? null, candidate: true },
       { vocab_item_id: VOCAB, kind: 'object', name_zh: '螺絲', name_en: null, roles: ['object'], draft_count: 2,
-        zone_id: fake.assignments[VOCAB] ?? null, candidate: false, inferred: false }] } }))
+        zone_id: fake.assignments[VOCAB] ?? null, candidate: false }] } }))
   await page.route(`**/api/v2/worksheets/${WS}/drafts/compute-distances`, (route) => {
     computes.push(JSON.parse(route.request().postData() ?? '{}'))
     const slot = (s: string, d: number, field: string) => ({ slot: s, status: 'suggested', field, distance_cm: d, reason: null,
-      start: { source: 'person_offset', inferred: false }, end: { source: 'zone_center', inferred: s === 'a0' } })
+      start: { source: 'person_offset' }, end: { source: 'zone_center' } })
     return route.fulfill({ json: { worksheet_id: WS, rows: [
       { draft_id: 'd1', status: 'computed', distance_status: 'confirmed',
         slots: [slot('a0', 117, 'foot_cm'), slot('a3', 42, 'reach_cm'), slot('a6', 30, 'reach_cm')],
@@ -608,17 +608,12 @@ test('步驟 2 解析標 AI 推定 → 步驟 3 物件複選歸區、自動算 A
   const parsed = page.getByTestId('parse-row')
   await expect(parsed).toHaveCount(2)
   await expect(parsed.nth(0).getByTestId('parse-from')).toContainText('料盒')
-  await expect(parsed.nth(0).getByTestId('parse-inferred')).toBeVisible()
-  await expect(parsed.nth(1).getByTestId('parse-inferred')).toHaveCount(0)
 
   // 步驟名後的數字＝還有幾件事要處理（ADR-041 §2.1）：2 個物件未歸區
   await expect(page.getByTestId('ws-step-3-todo')).toHaveText('2')
   await page.getByTestId('ws-step-3').click()
   await expect(page.getByTestId('zoning-no-object')).toContainText('1 列沒有物件')
-  await expect(page.getByTestId('zoning-object').nth(0).getByTestId('zoning-inferred')).toBeVisible()
-  // 篩選：AI 推定只剩推定的物件（ADR-041 §2.5）
-  await page.getByTestId('zoning-filter-inferred').click()
-  await expect(page.getByTestId('zoning-object')).toHaveCount(1)
+  await expect(page.getByTestId('zoning-filter-inferred')).toHaveCount(0)  // ADR-043 D4：沒有「AI 推定」篩選
   await page.getByTestId('zoning-filter-unassigned').click()
   await expect(page.getByTestId('zoning-object')).toHaveCount(2)
   await page.getByTestId('zoning-filter-all').click()
@@ -634,7 +629,6 @@ test('步驟 2 解析標 AI 推定 → 步驟 3 物件複選歸區、自動算 A
   await expect(page.getByTestId('compute-msg')).toContainText('已計算 2 列，其中 1 列距離全部算出')
   const rows = page.getByTestId('compute-row')
   await expect(rows.nth(0).getByTestId('compute-a0')).toContainText('117 cm（走動）')
-  await expect(rows.nth(0).getByTestId('compute-a0')).toContainText('AI 推定')
   await expect(rows.nth(0).getByTestId('compute-b1')).toContainText('彎腰（b_bend）')
   await expect(rows.nth(0).getByTestId('compute-b4')).toContainText('需 IE 裁決')
   await expect(rows.nth(1).getByTestId('compute-a0')).toContainText('物件還沒歸區')

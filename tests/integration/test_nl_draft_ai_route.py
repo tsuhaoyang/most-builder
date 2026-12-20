@@ -53,7 +53,7 @@ class _Port:
         if self.fail is not None:
             return [WiParseResult(item_id=req.item_id, status="failed", error_kind=self.fail,
                                   provenance={"request_id": self.request_id, "upstream_code": "UPSTREAM_500"})]
-        motions, issues = map_content({"motions": [copy.deepcopy(GM)]}, allow_lists)
+        motions, issues = map_content({"motions": [copy.deepcopy(GM)]}, allow_lists, source_text=req.wi_statement)
         return [WiParseResult(item_id=req.item_id, status="ok", motions=tuple(motions), issues=tuple(issues),
                               provenance={"request_id": "req-ok-1", "run_id": "run-up-1", "bundle_code": BUNDLE,
                                           "model_served": "model-x", "prompt_version": "pv-3"})]
@@ -267,7 +267,7 @@ async def test_failures_after_the_call_also_keep_the_request_id(client, db_sessi
             prov = {"request_id": "req-after-1", "run_id": "run-x", "bundle_code": "other" if kind == "bundle" else BUNDLE}
             if kind == "empty":
                 return [WiParseResult(item_id=req.item_id, status="ok", provenance=prov)]
-            motions, issues = map_content({"motions": [copy.deepcopy(GM)]}, allow_lists)
+            motions, issues = map_content({"motions": [copy.deepcopy(GM)]}, allow_lists, source_text=req.wi_statement)
             return [WiParseResult(item_id=req.item_id, status="ok", motions=tuple(motions), provenance=prov)]
 
     if kind == "plan":

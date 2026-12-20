@@ -2,8 +2,8 @@
 
 ## 狀態
 
-🟡 **proposed**（2026-12-18 起草；方向由 Howard 2026-12-18 驗收時逐項決定，見 §7；已經 spatial-distance、nlp-compiler 領域審查一輪並修訂；
-待核可全文與 §8 待確認項）。上線前實作，分三段上線：D4 → D1–D3（含搬移）→ D5。
+🟢 **accepted**（2026-12-20，Howard 核可全文與 §8 五項建議）。2026-12-18 起草；方向由 Howard 2026-12-18 驗收時逐項決定（§7）；
+經 spatial-distance、nlp-compiler 領域審查一輪並修訂。上線前實作，分三段上線：D4 → D1–D3（含搬移）→ D5。
 
 - **關聯與修訂範圍**（對既有不變量的逐條影響見 §6）：
   - [ADR-040](ADR-040-zone-first-parse-candidate-objects-bilingual.md)：**取代 D1 追記〈推定的 from／to〉**（D4）；
@@ -111,6 +111,20 @@
   - 只被推定產生的候選物件：**全域沒有任何引用**（任何草稿、任何版本的 `wi_rows`、歸區、距離建議、DSX 建議、BOM）才軟刪；有引用的保留，`candidate_source` 不改。
   - 已寫入工時表（含已核准版本）的列不動。
 - D4 之後 `draft_distance_service.inferred_of` 與步驟 3 的「AI 推定」標示不再有來源，一併移除。
+
+### D4 追記（2026-12-20，實作 PR 審查，依審查建議，Howard 授權）
+
+- 「手」類詞的明寫條件：到哪裡＝原句有「到／交到／放到／交給＋該詞」，或英文 `to／into／onto [the] <該詞>`；
+  從哪裡＝「從／由／自＋該詞」，或英文 `from [the] <該詞>`。左右手要對得上（`right hand` 對 `to the left hand` 算推定）；
+  英文 `in <hand>` 是持握處，不算；「到手套」「到手臂」等（手字後接套、臂、指、腕…）不算。
+- 每列檢查由六條減為五條（`ai_inferred` 移除）；§6 wi-workbench 一列「不增加檢查」改讀為「少一條 `ai_inferred`，不新增」。
+- 回應欄位 `DraftObjectOut.inferred`、`DraftEndpointOut.inferred` 與檢查代碼 `ai_inferred` 直接移除，不走 ADR-011 的廢止流程：
+  唯一消費者是同版部署的 MOST 前端。`candidate_source='ai_inferred'`、provenance 的 `*_inferred` 鍵保留（舊資料讀得回，ADR-037 D1）。
+- 一次性清理（`scripts/drop_inferred_locations.py`）：推定的判斷＝舊快照標了 `inferred`，**或**拿該列的原句以現行規則判斷為推定；
+  只重算被清的草稿；版本已凍結的工時表整份略過；歸區也算引用（有歸區的候選不刪）；已確認的草稿不清，只列出帶推定位置的列數。
+- 驗收（Howard v3，同一份工時表 99 列、68 句有模型輸出）：128 個位置值保留 28、丟棄 100。保留的都是原句寫到的
+  （例：onto slide rail、into K2X bracket、from chassis、(Tray)）；丟棄的含「hand」25 個、tool rack、rack、floor、wall mount、scanner 等。
+  模型改寫用字而被丟的例：句子「Install Sled to Chassis」、模型給 `chassis slot`。清理會清 72 列草稿。
 
 ### D5 同 SKU 新版本：沿用上一版、只處理新的（擴充 ADR-040 D1）
 

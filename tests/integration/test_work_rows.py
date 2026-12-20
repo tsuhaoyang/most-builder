@@ -2,7 +2,7 @@
 
 鎖住的事：
 - GET work-rows：已寫入的工時表列在前（依 seq）、未寫入的草稿接在表尾；每列帶處理紀錄與檢查。
-- 檢查：未歸區（擋）、距離缺（擋）、解析不完整（擋）、計算過期（自動）、AI 推定（提示）；「此動作無距離」不擋。
+- 檢查：未歸區（擋）、距離缺（擋；GM 沒有「到哪裡」時指向到哪裡）、解析不完整（擋）、計算過期（自動）；「此動作無距離」不擋。
 - POST work-rows/confirm：有擋下 → 409 ROWS_BLOCKED（列出列與代碼、整筆不做、revision 不變）；
   沒有 → 確認＋寫入一次做完（草稿 id 沿用為工時表列 id）；計算過期的先自動重算。
 - 處理紀錄端點；viewer 403。
@@ -93,7 +93,7 @@ async def test_zoning_later_clears_the_block_and_stale_compute_is_redone_on_conf
     assert row.distance_status in ("confirmed", "manual")  # 重算後補上（人填過的 99 保留＝手動）
 
 
-async def test_parse_incomplete_blocks_and_ai_inferred_is_only_a_hint(client, db_session):
+async def test_parse_incomplete_blocks_and_old_inferred_marks_raise_nothing(client, db_session):
     w = await World().build(db_session)
     a, b = await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=w.v_mid), w.gm(frm=w.v_low, to=w.v_mid)])
     await _as_parsed(db_session, [a, b])
@@ -108,7 +108,7 @@ async def test_parse_incomplete_blocks_and_ai_inferred_is_only_a_hint(client, db
     await _compute(client, w.ws_id)
     by_id = {i["id"]: i for i in (await _rows(client, w.ws_id))["items"]}
     assert "parse_incomplete" in _codes(by_id[a["id"]])
-    assert _codes(by_id[b["id"]]) == ["ai_inferred"]
+    assert _codes(by_id[b["id"]]) == [], "ai_inferred 已移除（ADR-043 D4）"
     r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm",
                           json={"base_revision": await _rev(client, w.ws_id)})
     assert r.status_code == 409 and [x["row_id"] for x in r.json()["error"]["detail"]["rows"]] == [a["id"]]
@@ -353,3 +353,124 @@ async def test_review_is_refused_on_a_frozen_version(client, db_session):
     pv.status = "approved"
     await db_session.commit()
     assert (await client.post(_review_url(w, d["id"]))).status_code == 409
+
+
+# ═════════ ADR-043 D4：一次性清理推定的位置（scripts/drop_inferred_locations.py）═════════
+
+def _drop_script():
+    import importlib.util
+    import pathlib
+
+    p = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "drop_inferred_locations.py"
+    spec = importlib.util.spec_from_file_location("_drop_inferred_locations", p)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+async def test_cleanup_clears_inferred_locations_unless_a_person_changed_them(client, db_session):
+    from ddm_v2.models.v2.row_record import RowEvent
+
+    w = await World().build(db_session)
+    a, b = await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj), w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj)])
+    await _as_parsed(db_session, [a, b])
+    for d in (a, b):
+        row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]))
+        row.parse_snapshot = {**row.parse_snapshot, "objects": {
+            "from_vocab_id": {"text": "料盒", "vocab_id": str(w.v_low.id), "candidate": False},
+            "to_vocab_id": {"text": "手", "vocab_id": str(w.v_mid.id), "candidate": False, "inferred": True}}}
+    await db_session.commit()
+    # b 的「到哪裡」人改過（換成別的再換回來也算）：保留
+    for to in (w.v_loose, w.v_mid):
+        p = await client.patch(f"/api/v2/worksheet-drafts/{b['id']}", json={"content": w.gm(frm=w.v_low, to=to, obj=w.v_obj)})
+        assert p.status_code == 200, p.text
+
+    mod = _drop_script()
+    touched, _n, _confirmed = await mod.run(db_session)
+    await db_session.commit()
+    assert touched == {w.ws_id: [uuid.UUID(a["id"])]}, "只清 a；也只重算 a"
+
+    ra = await db_session.get(WiDraftRow, uuid.UUID(a["id"]))
+    rb = await db_session.get(WiDraftRow, uuid.UUID(b["id"]))
+    await db_session.refresh(ra)
+    await db_session.refresh(rb)
+    assert ra.content["to_vocab_id"] is None and ra.content["from_vocab_id"] == str(w.v_low.id), "明寫的位置不動"
+    assert ra.parse_snapshot["dropped_inferred"] == {"to": "手"}
+    assert "to_vocab_id" not in ra.parse_snapshot["objects"]
+    assert rb.content["to_vocab_id"] == str(w.v_mid.id), "人改過的格不清"
+    ev = (await db_session.execute(select(RowEvent).where(RowEvent.row_id == ra.id, RowEvent.stage == "link"))).scalars().all()
+    assert [(e.actor, e.detail.get("reason")) for e in ev] == [("system", "adr043_drop_inferred")]
+    # 重算後 a 的 A3／A6 算不出來 → 待補：到哪裡
+    item = next(i for i in (await _rows(client, w.ws_id))["items"] if i["id"] == a["id"])
+    assert [(i["code"], i["field"]) for i in item["issues"]] == [("distance_missing", "to_vocab_id")]
+    # 冪等：再跑一次什麼都不改
+    assert await mod._clean_drafts(db_session) == {}
+
+
+async def test_cleanup_also_drops_locations_the_current_rule_finds_inferred(client, db_session):
+    """舊快照沒標推定、但拿原句以現行規則判斷是推定（例：模型編的「到手」）→ 也清；原句有寫的保留。"""
+    from datetime import datetime, timezone
+
+    from ddm_v2.models.v2.ai_ops import AiDeploymentBundle, AiParseRun
+    from ddm_v2.services.v2.rule_set_service import get_active_rule_set
+
+    w = await World().build(db_session)
+    (a,) = await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj)])
+    await _as_parsed(db_session, [a])
+    rs = await get_active_rule_set(db_session)
+    tag = uuid.uuid4().hex[:8]
+    bundle = AiDeploymentBundle(id=uuid.uuid4(), code=f"D4-{tag}", kind="rule_based", status="draft",
+                                created_by="t", created_at=datetime.now(timezone.utc))
+    db_session.add(bundle)
+    await db_session.flush()
+    run = AiParseRun(id=uuid.uuid4(), source_kind="interactive", raw_text="右手從料盒拿取螺絲",
+                     normalized_text="右手從料盒拿取螺絲", input_hash=f"d4-{tag}", context_hash=f"ctx-{tag}",
+                     rule_set_id=rs.id, bundle_id=bundle.id, plan={"actions": []}, slot_candidates=[], drafts=[],
+                     routing_status="review", routing_reasons=[], created_by="t", created_at=datetime.now(timezone.utc))
+    db_session.add(run)
+    await db_session.flush()
+    row = await db_session.get(WiDraftRow, uuid.UUID(a["id"]))
+    row.ai_parse_run_id = run.id
+    row.parse_snapshot = {**row.parse_snapshot, "objects": {
+        "from_vocab_id": {"text": "料盒", "vocab_id": str(w.v_low.id), "candidate": False},
+        "to_vocab_id": {"text": "手", "vocab_id": str(w.v_mid.id), "candidate": False}}}
+    await db_session.commit()
+    touched = await _drop_script()._clean_drafts(db_session)
+    await db_session.commit()
+    await db_session.refresh(row)
+    assert touched == {w.ws_id: [row.id]}
+    assert row.content["to_vocab_id"] is None and row.parse_snapshot["dropped_inferred"] == {"to": "手"}
+    assert row.content["from_vocab_id"] == str(w.v_low.id), "原句有寫「料盒」：保留"
+
+
+async def test_cleanup_soft_deletes_only_unreferenced_inferred_candidates_and_dry_run_rolls_back(client, db_session):
+    from ddm_v2.models.v2.vocab import WorkVocabItem
+
+    w = await World().build(db_session)
+
+    def cand(name):
+        return WorkVocabItem(id=uuid.uuid4(), kind="to", name_zh=f"{name}{uuid.uuid4().hex[:6]}", status="candidate",
+                             candidate_sku_id=w.sku_id, candidate_source="ai_inferred")
+
+    orphan, in_draft, zoned = cand("孤兒"), cand("草稿用"), cand("有歸區")
+    db_session.add_all([orphan, in_draft, zoned])
+    await db_session.flush()
+    assign(db_session, w.layout_id, zoned.id, w.z_mid_id)
+    await db_session.commit()
+    await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=in_draft, obj=w.v_obj)])
+
+    mod = _drop_script()
+    # dry-run：照做後回滾，什麼都不留
+    await mod.main(apply=False)
+    for v in (orphan, in_draft, zoned):
+        await db_session.refresh(v)
+        assert v.deleted_at is None
+    _touched, n, _c = await mod.run(db_session)
+    await db_session.commit()
+    for v in (orphan, in_draft, zoned):
+        await db_session.refresh(v)
+    assert orphan.deleted_at is not None and not orphan.is_active
+    assert in_draft.deleted_at is None, "仍被草稿引用：保留"
+    assert zoned.deleted_at is None, "有歸區：保留（歸區是使用者資料）"
+    assert n >= 1

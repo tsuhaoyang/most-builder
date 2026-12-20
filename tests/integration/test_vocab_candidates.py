@@ -2,7 +2,7 @@
 
 鎖住的事：
 - 解析出的物件文字對到正式主數據（含同義詞、全形／大小寫）就用它；對不到 → 這個 SKU 的候選，同名共用一筆。
-- AI 推定的 from／to 記 `ai_inferred`；同名之後被明寫就升級成明寫來源。
+- AI 推定的 from／to 不採用、不建候選，只記在 `parse_snapshot.dropped_inferred`（ADR-043 D4）。
 - `/vocab` 不帶 sku_id 看不到候選；帶了只看到該 SKU 的。從工時表新增物件（帶 candidate_sku_id）建成候選。
 - 存檔：別的 SKU 的候選 → 422 VOCAB_CANDIDATE_OTHER_SKU；已合併的候選自動改指正式詞彙。
 - 元件欄：存檔、讀回、另存新檔都帶著；敘述寫成「目標物的元件」。
@@ -141,7 +141,7 @@ async def test_parsed_text_uses_active_vocab_or_creates_one_candidate_per_name(d
     assert out[1].content["from_vocab_id"]
     assert out[1].content["narrative"] is None, "連上詞彙後清掉解析時的佔位敘述"
     snap = out[1].parse_snapshot["objects"]["object_vocab_id"]
-    assert snap == {"text": new, "vocab_id": c2, "candidate": True, "inferred": False}
+    assert snap == {"text": new, "vocab_id": c2, "candidate": True}
 
 
 async def test_narrative_is_kept_when_nothing_is_linked(db_session):
@@ -151,17 +151,20 @@ async def test_narrative_is_kept_when_nothing_is_linked(db_session):
     assert out[0].content["narrative"] == "n"
 
 
-async def test_inferred_source_upgrades_when_stated_later(db_session):
-    ws, _rs, _sku = await _seed_ws(db_session)
-    where = _uniq("治具")
+async def test_inferred_locations_are_dropped_and_create_no_candidate(db_session):
+    """ADR-043 D4：句子沒寫的位置留空、不建候選，只記在快照（稽核）；明寫的照常連詞彙。"""
+    ws, _rs, sku = await _seed_ws(db_session)
+    where, stated = _uniq("治具"), _uniq("料盒")
     out = await _parsed(db_session, ws.id, [{"action_id": "a1", "object_text": "x", "to_text": where,
-                                             "to_inferred": True}])
-    vid = uuid.UUID(out[0].content["to_vocab_id"])
-    v = await db_session.get(WorkVocabItem, vid)
-    assert v.candidate_source == "ai_inferred" and out[0].parse_snapshot["objects"]["to_vocab_id"]["inferred"]
-    await _parsed(db_session, ws.id, [{"action_id": "a1", "object_text": "x", "to_text": where}])
-    await db_session.refresh(v)
-    assert v.candidate_source == "ai"
+                                             "to_inferred": True, "from_text": stated}])
+    (d,) = out
+    assert d.content["to_vocab_id"] is None
+    assert d.content["from_vocab_id"], "明寫的位置照常連詞彙"
+    assert d.parse_snapshot["dropped_inferred"] == {"to": where}
+    assert "to_vocab_id" not in d.parse_snapshot["objects"]
+    n = (await db_session.execute(select(WorkVocabItem).where(
+        WorkVocabItem.candidate_sku_id == sku.id, WorkVocabItem.name_zh == where))).scalars().all()
+    assert n == [], "推定的位置不建候選"
 
 
 async def test_rule_based_parse_marks_rule_source(db_session):
@@ -424,7 +427,8 @@ async def test_english_narrative_when_names_missing(client, db_session):
 
 # ═════════ V6：poc006 的位置與元件經正式 AI 路徑進候選 ═════════
 
-async def test_poc006_from_sentence_links_locations_component_and_inferred(client, db_session, monkeypatch):
+async def test_poc006_from_sentence_links_stated_locations_and_drops_inferred_ones(client, db_session, monkeypatch):
+    """poc006 的自報旗標不讀（ADR-043 D4）：原句裡有的位置連詞彙，沒有的丟掉。"""
     import copy as _copy
     import os
 
@@ -436,7 +440,7 @@ async def test_poc006_from_sentence_links_locations_component_and_inferred(clien
     src, dst, comp = _uniq("料盒"), _uniq("主板"), _uniq("DIMM槽")
     motion = {
         "hand": "LH", "seq_kind": "GM", "sub_activity": "左手拿取假DIMM", "object": _uniq("假DIMM"),
-        "from": src, "to": dst, "component": comp, "from_inferred": True, "to_inferred": False,
+        "from": src, "to": dst, "component": comp, "from_inferred": False, "to_inferred": False,
         "slots": {"s0_A": {"kind": "reach", "magnitude_cm": 35}, "s1_B": "b_stand", "s2_G": "g_pick_sel",
                   "s3": {"kind": "reach", "magnitude_cm": 2.5}, "s4": None,
                   "s5": {"base": "p_hold", "addon": ["a_align"]}, "s6_A": {"kind": "reach", "magnitude_cm": 2.5}},
@@ -445,7 +449,7 @@ async def test_poc006_from_sentence_links_locations_component_and_inferred(clien
     class _Port:
         async def parse(self, requests, *, allow_lists, lane):
             (req,) = requests
-            motions, issues = map_content({"motions": [_copy.deepcopy(motion)]}, allow_lists)
+            motions, issues = map_content({"motions": [_copy.deepcopy(motion)]}, allow_lists, source_text=req.wi_statement)
             return [WiParseResult(item_id=req.item_id, status="ok", motions=tuple(motions), issues=tuple(issues),
                                   provenance={"request_id": "req-6", "run_id": "run-6", "bundle_code": bundle,
                                               "model_served": "qwen2.5:7b", "prompt_version": "pv-6"})]
@@ -457,18 +461,19 @@ async def test_poc006_from_sentence_links_locations_component_and_inferred(clien
     try:
         ws, _rs, _sku = await _seed_ws(db_session)
         r = await client.post(f"/api/v2/worksheets/{ws.id}/drafts/from-sentence",
-                              json={"text": f"拿起假DIMM放到主板{uuid.uuid4().hex[:4]}", "hand": "LH"})
+                              json={"text": f"從{src}拿起假DIMM放到{comp}", "hand": "LH"})
         assert r.status_code == 201, r.text
         body = r.json()
         assert body["ai"]["status"] == "ai_service", body["ai"]
         (d,) = body["items"]
         c, objs = d["content"], d["parse_snapshot"]["objects"]
-        assert {k: objs[k]["text"] for k in ("from_vocab_id", "to_vocab_id", "component_vocab_id")} == \
-            {"from_vocab_id": src, "to_vocab_id": dst, "component_vocab_id": comp}
-        assert objs["from_vocab_id"]["inferred"] is True and objs["to_vocab_id"]["inferred"] is False
+        assert {k: objs[k]["text"] for k in ("from_vocab_id", "component_vocab_id")} == \
+            {"from_vocab_id": src, "component_vocab_id": comp}
+        assert c["to_vocab_id"] is None and d["parse_snapshot"]["dropped_inferred"] == {"to": dst}, \
+            "模型自報「明寫」也不信：原句沒有就丟"
         vf = await db_session.get(WorkVocabItem, uuid.UUID(c["from_vocab_id"]))
         vc = await db_session.get(WorkVocabItem, uuid.UUID(c["component_vocab_id"]))
-        assert (vf.kind, vf.candidate_source) == ("from", "ai_inferred")
+        assert (vf.kind, vf.candidate_source) == ("from", "ai")
         assert (vc.kind, vc.candidate_source) == ("component", "ai")
     finally:
         rt.reset_for_tests()

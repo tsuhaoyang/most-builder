@@ -3086,11 +3086,6 @@ export interface components {
             layout_version_id?: string | null;
             /** Reason */
             reason?: string | null;
-            /**
-             * Inferred
-             * @default false
-             */
-            inferred: boolean;
         };
         /** DraftObjectOut */
         DraftObjectOut: {
@@ -3113,8 +3108,6 @@ export interface components {
             zone_id: string | null;
             /** Candidate */
             candidate: boolean;
-            /** Inferred */
-            inferred: boolean;
         };
         /** DraftObjectsOut */
         DraftObjectsOut: {
@@ -4421,7 +4414,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_inferred";
+            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale";
             /**
              * Severity
              * @enum {string}

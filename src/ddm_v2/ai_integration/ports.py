@@ -76,7 +76,8 @@ class MotionSuggestion(BaseModel):
     from_text: str | None = None
     to_text: str | None = None
     component_text: str | None = None
-    from_inferred: bool = False  # 模型自報的「推定」，不可靠：只用來標示
+    # 句子沒寫、模型推定（MOST 以原句判斷，`mapper.is_inferred`）：草稿端丟棄、不進任何格（ADR-043 D4）
+    from_inferred: bool = False
     to_inferred: bool = False
     a0: ASlotSuggestion | None
     b1: str | None

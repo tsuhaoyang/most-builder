@@ -141,7 +141,7 @@ def _p_slot(value: Any, allow_lists: AllowLists, issues: list[str], where: str) 
     return PSlotSuggestion(base=base, addon=tuple(addon))
 
 
-def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str | None) -> MotionSuggestion:
+def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str) -> MotionSuggestion:
     issues: list[str] = []
     m = raw if isinstance(raw, dict) else {}
     if not isinstance(raw, dict):
@@ -180,10 +180,7 @@ def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str | No
     # seq_kind 無效時中段無法解讀：三格一律留空（issue 已記 seq_kind_invalid）
     from_text = _optional_text(m, "from", issues)
     to_text = _optional_text(m, "to", issues)
-    if source_text is None:  # 模型自報旗標的 bundle（poc006）：檢查型別
-        for flag in ("from_inferred", "to_inferred"):
-            if flag in m and not isinstance(m[flag], bool):
-                issues.append(f"flag_invalid:{flag}")
+    # poc006 的 `*_inferred` 是模型自報、不可靠：不讀（ADR-043 D4），一律拿原句判斷
 
     return MotionSuggestion(
         index=index,
@@ -194,11 +191,9 @@ def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str | No
         from_text=from_text,
         to_text=to_text,
         component_text=_optional_text(m, "component", issues),
-        # 推定旗標只在有值時才有意義（null 的位置沒有「推定」可言）
-        from_inferred=(is_inferred(from_text, source_text) if source_text is not None
-                       else from_text is not None and m.get("from_inferred") is True),
-        to_inferred=(is_inferred(to_text, source_text) if source_text is not None
-                     else to_text is not None and m.get("to_inferred") is True),
+        # 推定只在有值時才有意義（null 的位置沒有「推定」可言）；推定的位置由草稿端丟棄（ADR-043 D4）
+        from_inferred=is_inferred(from_text, source_text, role="from"),
+        to_inferred=is_inferred(to_text, source_text, role="to"),
         issues=tuple(issues),
         **fields,
     )
@@ -219,12 +214,48 @@ def _normalize(text: str) -> str:
     ).casefold()
 
 
-def is_inferred(value: str | None, source_text: str) -> bool:
-    """`from`／`to` 的值是原句的子字串＝句子有寫（明文）；否則是模型推定。沒有值就沒有「推定」可言。"""
+# 「手」類詞（ADR-043 D4）：句子裡常本來就有「右手抓握…」，子字串比對會把模型編的「到手」誤認成明寫。
+# 這類值只有原句寫了「到／交到／放到／交給＋該詞」（到哪裡）或「從／由／自＋該詞」（從哪裡），
+# 英文 `to／into [the] <該詞>`（到哪裡）或 `from [the] <該詞>`（從哪裡）才算明寫；左右手要對得上。
+_HAND_WORDS_ZH = ("雙手", "左手", "右手", "手")
+_HAND_WORDS_EN = ("both hands", "left hand", "right hand", "the other hand", "other hand", "hand", "hands")
+_HAND_WORD_KEYS = frozenset("".join(w.split()).casefold() for w in (*_HAND_WORDS_ZH, *_HAND_WORDS_EN))
+_HAND_MARK_ZH = {"to": ("到", "交到", "放到", "交給"), "from": ("從", "由", "自")}
+_HAND_MARK_EN = {"to": r"(?:to|into|onto)", "from": r"from"}
+# 「到手套」「到手臂」不是手：手字之後接這些字就不算
+_NOT_HAND_NEXT = frozenset("套臂指腕掌背把柄冊機提動推錶")
+
+
+def _hand_written(value: str, needle: str, source: str, raw_source: str, role: str) -> bool:
+    for mark in _HAND_MARK_ZH[role]:
+        start = 0
+        key = _normalize(mark) + needle
+        while (i := source.find(key, start)) >= 0:
+            nxt = source[i + len(key): i + len(key) + 1]
+            if nxt not in _NOT_HAND_NEXT:
+                return True
+            start = i + 1
+    words = r"\s+".join(re.escape(w) for w in value.casefold().split())
+    if needle in ("hand", "hands"):  # 沒指定哪隻手：句子寫哪隻都算
+        words = r"(?:(?:other|left|right|both)\s+)?hands?"
+    pattern = rf"\b{_HAND_MARK_EN[role]}\s+(?:the\s+|his\s+|her\s+|their\s+|your\s+)?{words}\b"
+    return bool(re.search(pattern, raw_source.casefold()))
+
+
+def is_inferred(value: str | None, source_text: str, *, role: str = "to") -> bool:
+    """`from`／`to` 的值是原句的子字串＝句子有寫（明文）；否則是模型推定。沒有值就沒有「推定」可言。
+
+    寧可多判推定（使用者補一格），也不要留下編出來的位置（ADR-043 D4）：模型改寫原句用字（例原句「起子」、
+    輸出「電動起子」）會被判推定。「手」類詞另有規則（`_hand_written`）。"""
     if value is None:
         return False
     needle = _normalize(value)
-    return not needle or needle not in _normalize(source_text)  # 正規化後什麼都不剩＝沒有可比對的字，當推定
+    if not needle:
+        return True  # 正規化後什麼都不剩＝沒有可比對的字，當推定
+    source = _normalize(source_text)
+    if needle in _HAND_WORD_KEYS:
+        return not _hand_written(value, needle, source, source_text, role)
+    return needle not in source
 
 
 def _optional_text(m: dict[str, Any], key: str, issues: list[str]) -> str | None:
@@ -236,12 +267,11 @@ def _optional_text(m: dict[str, Any], key: str, issues: list[str]) -> str | None
     return text or None
 
 
-def map_content(content: Any, allow_lists: AllowLists, *, source_text: str | None = None,
+def map_content(content: Any, allow_lists: AllowLists, *, source_text: str,
                 ) -> tuple[list[MotionSuggestion], list[str]]:
     """回傳 (motions, result 層 issues)。形狀不可解讀或超過上限時丟 `AiServiceError(CONTRACT_MISMATCH)`。
 
-    `source_text` 有值（poc007 起的 bundle）：輸出沒有 `*_inferred`，`from`／`to` 是不是推定由原句比對決定；
-    沒給（poc003–poc006）：沿用模型自報的旗標。"""
+    `source_text`＝原句：`from`／`to` 是不是推定一律由原句比對決定，不讀模型自報的旗標（ADR-043 D4）。"""
     if not isinstance(content, dict) or not isinstance(content.get("motions"), list):
         raise AiServiceError(AiServiceErrorKind.CONTRACT_MISMATCH, upstream_code="motions_missing")
     result_issues: list[str] = []
