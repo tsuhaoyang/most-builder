@@ -476,3 +476,19 @@ async def test_cleanup_soft_deletes_only_unreferenced_inferred_candidates_and_dr
     assert in_draft.deleted_at is None, "仍被草稿引用：保留"
     assert zoned.deleted_at is None, "有歸區：保留（歸區是使用者資料）"
     assert n >= 1
+
+
+async def test_a_human_value_on_an_uncomputable_slot_lets_the_row_be_confirmed(client, db_session):
+    """2026-12-21 驗收：算不出來的格位（例：沒寫到哪裡）人自己填了 A3、A6 → 距離狀態手動，確認不再被距離缺擋下。"""
+    w = await World().build(db_session)
+    c = w.gm(frm=w.v_low, obj=w.v_obj)  # 沒有到哪裡
+    (d,) = await _add(client, w.ws_id, [c])
+    await _as_parsed(db_session, [d])
+    content = {**c, "cycle": {**c["cycle"], "a3": {"reach_cm": 10}, "a6": {"reach_cm": 10}}}
+    assert (await client.patch(f"/api/v2/worksheet-drafts/{d['id']}", json={"content": content})).status_code == 200
+    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm",
+                          json={"base_revision": await _rev(client, w.ws_id)})
+    assert r.status_code == 200, r.text
+    row = await db_session.get(WiRow, uuid.UUID(d["id"]))
+    await db_session.refresh(row)
+    assert row.distance_status == "manual"

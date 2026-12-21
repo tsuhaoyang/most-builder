@@ -119,6 +119,13 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
     <div className="space-y-3">
       <div className="text-xs font-medium text-slate-600">{t('workbench.slot.a.reachDistance')}</div>
       <ADistanceSelector value={slot.reach} bands={opts.a_bands.reach} onChange={cm => onSlot({ ...slot, reach: cm })} />
+      {isReturn && (slot.twist > 0 || slot.foot > 0) && (
+        <p className="text-xs text-amber-700 flex items-center gap-2" data-testid="a-return-extra">
+          {t('workbench.slot.a.returnExtra')}
+          <button type="button" className="px-1.5 border rounded" onClick={() => onSlot({ ...slot, twist: 0, foot: 0 })}>
+            {t('workbench.slot.a.returnExtraClear')}</button>
+        </p>
+      )}
       {!isReturn && (['twist', 'foot'] as const).map(comp => (
         <div key={comp} className="flex items-center gap-3">
           <label className="text-xs font-medium text-slate-600 min-w-[64px]">

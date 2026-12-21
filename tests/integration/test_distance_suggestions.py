@@ -456,3 +456,16 @@ def test_default_distance_settings_are_frozen():
     from ddm_v2.services.v2.policy_service import DEFAULT_DISTANCE_SETTINGS
 
     assert DEFAULT_DISTANCE_SETTINGS == {"reach_foot_threshold_cm": 70.0, "person_offset_cm": [0.0, 0.0, 140.0]}
+
+
+async def test_apply_a_cm_row_whose_m_motion_needs_no_distance(client, db_session):
+    """2026-12-21：按壓（固定值）的 CM 列：m3 不需要距離、不存建議；套用不因此被判為「建議已改變」。"""
+    st = await Station().build(db_session)
+    press = st.cm(1, frm=st.v_bin, to=st.v_fixture)
+    press["cycle"]["m3"] = {"m_components": [{"verb_code": "m_press", "distance_cm": 0}]}
+    saved = await _save(client, st.ws.id, [press], 1)
+    got = await _compute(client, st.ws.id)
+    assert {slot for (_rid, slot) in got} == {"a0", "a6"}, "m3 不需要距離：不存建議"
+    r = await _apply(client, st.ws.id, [press["id"]], saved["revision_no"])
+    assert r.status_code == 200, r.text
+    assert r.json()["rows"][0]["distance_status"] == "confirmed"

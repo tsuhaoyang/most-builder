@@ -23,7 +23,9 @@
 - a0／a3：≤ 門檻填 `reach_cm`，> 門檻填 `foot_cm`。
 - a6：≤ 門檻填 `reach_cm`；> 門檻標「需 IE 裁決」（A6 不得填 foot，不自動改填、不歸零）。
 - m3：只填唯一一個 ladder 動詞分量的 `distance_cm`；> 75 cm 標「需 IE 裁決」（引擎視為錯誤，不截斷，ADR-031 I5）；
-  沒有或有多個 ladder 分量也標「需 IE 裁決」。
+  沒有 M 動作、有多個 ladder 分量、或有腳步類分量（距離由 IE 填）也標「需 IE 裁決」。M 動作全部是 TMU 不依距離的類型
+  （固定值、手轉、旋轉）→ 不需要距離（`not_needed`，不存建議、不擋套用；2026-12-21 驗收）。
+  CM 沒寫到哪裡、起點也是目標物（同一點）→ ladder 的 M3 交 IE（`m_destination_missing`），不算 0。
 
 MOST 只算公分；TMU 一律由引擎在套用（整份存檔）時算（ADR-031 I1）。建議存在 `wi_row_distance_suggestions`，
 套用前重新計算一次，和使用者看到的不同就拒絕（409），不會套用使用者沒看過的值。
@@ -129,14 +131,25 @@ def _round(d: float) -> float:
 
 
 def suggest_slot(
-    slot: str, start: Endpoint, end: Endpoint, *, threshold_cm: float, ladder_components: int | None = None,
-    m_components: int | None = None,
+    slot: str,
+    start: Endpoint,
+    end: Endpoint,
+    *,
+    threshold_cm: float,
+    ladder_components: int | None = None,
+    m_distance_free: bool = False,
+    m_foot: bool = False,
 ) -> SlotSuggestion:
-    """一格的建議。純函式。`ladder_components`／`m_components` 只用於 m3（ladder 動詞分量數／全部分量數）。
-
-    m3 有 M 動作、但沒有一個是 ladder（例：按壓、鎖附、旋轉，TMU 固定或看角度）→ 不需要距離（`not_needed`，2026-12-21 驗收）。"""
-    if slot == "m3" and m_components and not ladder_components:
+    """一格的建議。純函式。m3 用：`ladder_components`＝ladder 動詞分量數；`m_distance_free`＝有 M 動作且全部是
+    TMU 不依距離的類型（固定值、手轉、旋轉）；`m_foot`＝有腳步類分量（距離由 IE 填）。"""
+    if slot == "m3" and m_distance_free:
         return SlotSuggestion(slot, NOT_NEEDED, None, None, "m_not_ladder", start, end)
+    if slot == "m3" and m_foot:
+        return SlotSuggestion(slot, "needs_ie", None, None, "m_foot_distance", start, end)
+    if (slot == "m3" and end.role == "to" and end.vocab_item_id is not None
+            and end.vocab_item_id == start.vocab_item_id and start.role == "object"):
+        # CM 沒寫到哪裡（終點補成目標物）、起點也是目標物：同一點，不能算成 0
+        return SlotSuggestion(slot, "needs_ie", None, None, "m_destination_missing", start, end)
     if start.point is None or end.point is None:
         missing = start if start.point is None else end
         return SlotSuggestion(slot, "needs_ie" if missing.needs_ie else "unavailable", None, None, missing.reason,
@@ -170,13 +183,14 @@ def suggest_row(
     destination: Endpoint,
     threshold_cm: float,
     ladder_components: int,
-    m_components: int | None = None,
+    m_distance_free: bool = False,
+    m_foot: bool = False,
 ) -> list[SlotSuggestion]:
     """一列的建議：GM → a0、a3、a6；CM → a0、m3、a6。"""
     out = [suggest_slot("a0", person, origin, threshold_cm=threshold_cm)]
     if seq == "CM":
         out.append(suggest_slot("m3", origin, destination, threshold_cm=threshold_cm,
-                                ladder_components=ladder_components, m_components=m_components))
+                                ladder_components=ladder_components, m_distance_free=m_distance_free, m_foot=m_foot))
     else:
         out.append(suggest_slot("a3", origin, destination, threshold_cm=threshold_cm))
     out.append(suggest_slot("a6", destination, person, threshold_cm=threshold_cm))
@@ -380,16 +394,34 @@ async def load_vocab(session: AsyncSession, loc: Locator, ids: set[uuid.UUID]) -
         loc.merged[k] = t
 
 
-async def ladder_codes(session: AsyncSession, cycles: Sequence[dict[str, Any]], ws: MostWorksheet) -> set[str]:
-    """ladder 類 M 動詞代碼，取自存檔時會用的同一個規則版本（第一列的 rule_set_code；沒有就用工時表預設）。"""
+async def m_verb_kinds(session: AsyncSession, cycles: Sequence[dict[str, Any]], ws: MostWorksheet) -> dict[str, str]:
+    """M 動詞代碼 → 計價類型（ladder／foot／fixed／hand／rotate），取自存檔時會用的同一個規則版本
+    （第一列的 rule_set_code；沒有就用工時表預設）。"""
     code = next((c.get("rule_set_code") for c in cycles if c.get("rule_set_code")), None)
     if code is None and ws.default_rule_set_id:
         rs = await session.get(RuleSet, ws.default_rule_set_id)
         code = rs.code if rs else None
     if code is None:
-        return set()
+        return {}
     data = await load_rule_set_from_db(session, code)
-    return {c for c, (kind, _fixed) in data.m_verbs.items() if kind == "ladder"}
+    return {c: kind for c, (kind, _fixed) in data.m_verbs.items()}
+
+
+async def ladder_codes(session: AsyncSession, cycles: Sequence[dict[str, Any]], ws: MostWorksheet) -> set[str]:
+    """ladder 類 M 動詞代碼（同 `m_verb_kinds`）。"""
+    return {c for c, k in (await m_verb_kinds(session, cycles, ws)).items() if k == "ladder"}
+
+
+# TMU 不依距離的 M 計價類型（固定值、手轉角度、旋轉）；ladder 與 foot 要距離
+DISTANCE_FREE_M_KINDS = frozenset({"fixed", "hand", "rotate"})
+
+
+def m_shape(cycle: dict[str, Any], kinds: dict[str, str]) -> tuple[int, bool, bool]:
+    """(ladder 分量數, 全部是不依距離的類型, 有腳步類分量)。不認得的動詞當成要距離（不放行）。"""
+    comps = (cycle.get("m3") or {}).get("m_components") or []
+    ks = [kinds.get(c.get("verb_code") or "") for c in comps]
+    return (sum(1 for k in ks if k == "ladder"), bool(ks) and all(k in DISTANCE_FREE_M_KINDS for k in ks),
+            any(k == "foot" for k in ks))
 
 
 async def _compute(
@@ -406,7 +438,7 @@ async def _compute(
         select(WiRow, MostCycle).join(MostCycle, MostCycle.wi_row_id == WiRow.id)
         .where(WiRow.worksheet_id == ws.id).order_by(WiRow.seq_no)
     )).all()
-    ladder = await ladder_codes(session, [c.slot_inputs or {} for _w, c in rows], ws)
+    mkinds = await m_verb_kinds(session, [c.slot_inputs or {} for _w, c in rows], ws)
     out: dict[uuid.UUID, list[SlotSuggestion]] = {}
     for wr, cyc in rows:
         cycle = cyc.slot_inputs or {}
@@ -414,10 +446,9 @@ async def _compute(
         origin = (loc.endpoint("from", wr.from_vocab_id, seq) if wr.from_vocab_id
                   else loc.endpoint("object", wr.object_vocab_id, seq))
         destination = cm_destination(loc, seq, wr.to_vocab_id, wr.object_vocab_id)
-        comps = (cycle.get("m3") or {}).get("m_components") or []
-        n_ladder = sum(1 for c in comps if c.get("verb_code") in ladder)
+        n_ladder, free, foot = m_shape(cycle, mkinds)
         out[wr.id] = suggest_row(seq, person=person, origin=origin, destination=destination, threshold_cm=threshold,
-                                 ladder_components=n_ladder, m_components=len(comps))
+                                 ladder_components=n_ladder, m_distance_free=free, m_foot=foot)
     return out, settings, layout_version_id, policy.id if policy else None
 
 
@@ -548,9 +579,11 @@ async def apply_suggestions(
     if seen != {computed_at}:
         raise SuggestionChanged(wanted)
     fresh, _settings, _snap, _policy = await _compute(session, ws, pv)
+    # 不需要距離的格（m3 非 ladder）沒有存：比對時也不算
     changed = [
         rid for rid in wanted
-        if sorted(s.key() for s in fresh.get(rid, [])) != sorted(_stored_key(s) for s in stored[rid])
+        if sorted(s.key() for s in fresh.get(rid, []) if s.status != NOT_NEEDED)
+        != sorted(_stored_key(s) for s in stored[rid])
     ]
     if changed:
         raise SuggestionChanged(changed)

@@ -197,7 +197,8 @@ async def compute_draft_distances(
     person = loc.person(settings)
     drafts = await _open_drafts(session, worksheet_id, lock=True)
     wanted = set(draft_ids) if draft_ids else None
-    ladder = await dist.ladder_codes(session, [(d.content or {}).get("cycle") or {} for d in drafts], ws)
+    mkinds = await dist.m_verb_kinds(session, [(d.content or {}).get("cycle") or {} for d in drafts], ws)
+    ladder = {c for c, k in mkinds.items() if k == "ladder"}
     now = datetime.now(timezone.utc)
     out: list[dict[str, Any]] = []
     for d in drafts:
@@ -212,10 +213,9 @@ async def compute_draft_distances(
         from_id, obj_id, to_id = (_uuid(content.get(k)) for k in ("from_vocab_id", "object_vocab_id", "to_vocab_id"))
         origin = loc.endpoint("from", from_id, seq) if from_id else loc.endpoint("object", obj_id, seq)
         destination = dist.cm_destination(loc, seq, to_id, obj_id)
-        comps = (cycle.get("m3") or {}).get("m_components") or []
-        n_ladder = sum(1 for c in comps if c.get("verb_code") in ladder)
-        a_sugs = dist.suggest_row(seq, person=person, origin=origin, destination=destination,
-                                  threshold_cm=threshold, ladder_components=n_ladder, m_components=len(comps))
+        n_ladder, free, foot = dist.m_shape(cycle, mkinds)
+        a_sugs = dist.suggest_row(seq, person=person, origin=origin, destination=destination, threshold_cm=threshold,
+                                  ladder_components=n_ladder, m_distance_free=free, m_foot=foot)
         b_sugs = [suggest_b("b1", origin, (cycle.get("b1") or {}).get("b_code"), bend_below=bend, overhead_above=overhead)]
         if seq != "CM":
             b_sugs.append(suggest_b("b4", destination, (cycle.get("b4") or {}).get("b_code"),
@@ -255,9 +255,10 @@ async def compute_draft_distances(
         # 人改過但不是上次計算值的格位：保留，標 kept_manual
         slots_json = []
         for s in a_sugs:
-            # 人填的值：建議存在但人改過，或這格算不出來、人自己填了（2026-12-21 驗收：編輯後才能確認）
+            # 人填的值：建議存在但人改過，或這格**沒有座標可算**、人自己填了（2026-12-21 驗收：編輯後才能確認）。
+            # 算得出距離但超過門檻或上限的（a6_over_threshold、m_over_75，distance_cm 有值）不算：要人明確標距離狀態
             kept = ((s.status == "suggested" and s not in writable_a)
-                    or (s.status in ("unavailable", "needs_ie") and not may_write(s.slot)
+                    or (s.status in ("unavailable", "needs_ie") and s.distance_cm is None and not may_write(s.slot)
                         and not _is_empty(s.slot, cur_vals.get(s.slot))))
             slots_json.append({
                 "slot": s.slot, "status": "kept_manual" if kept else s.status, "field": s.field,
