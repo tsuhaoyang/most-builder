@@ -182,6 +182,7 @@ const en: Widen<typeof zhTW> = {
       BH: 'BH',
     },
     aBand: {
+      measured: 'Actual {{value}} (computed)',
       noneReach: 'Reach: none',
       noneTwist: 'Hand turn: none',
       noneFoot: 'Foot steps: none',
@@ -541,6 +542,9 @@ const en: Widen<typeof zhTW> = {
         fixture_ambiguous: 'several fixture zones; set the default fixture in step 3 (needs an IE decision)',
         same_fixture_endpoints: 'both ends are on the product (same fixture); needs an IE decision',
         to_hand: 'placed into a hand; needs an IE decision',
+        m_not_ladder: 'no distance needed (this M motion is a fixed value or depends on the hand angle)',
+        m_foot_distance: 'the IE fills in the distance of a foot-type M motion',
+        m_destination_missing: 'no destination, so the M distance cannot be computed; needs an IE decision',
         from_hand: 'taken from a hand; needs an IE decision',
         no_suggestion: 'this row has not been computed',
         marked_not_applicable: 'marked "No distance in this motion"',
@@ -874,6 +878,8 @@ const en: Widen<typeof zhTW> = {
       },
       a: {
         reachDistance: 'Reach distance',
+        returnExtra: 'A return slot only counts reach; this slot still has twist or foot values, which the engine rejects.',
+        returnExtraClear: 'Clear',
         twist: 'Hand turn angle',
         foot: 'Foot steps',
       },
@@ -919,6 +925,7 @@ const en: Widen<typeof zhTW> = {
       confirm: 'Confirm',
     },
     aDistance: {
+      measured: 'Actual {{cm}} cm (computed from zone coordinates)',
       naturalReach: 'Natural {{cm}}cm',
       maxReach: 'Max {{cm}}cm',
       naturalPosture: 'Natural pose',

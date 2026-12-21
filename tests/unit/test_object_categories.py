@@ -137,3 +137,34 @@ def test_similar_names(a, b, similar):
     from ddm_v2.services.v2.object_carry import similar_names
 
     assert similar_names(a, b) is similar
+
+
+def test_m3_needs_no_distance_for_non_ladder_verbs():
+    p = dist.Endpoint("person", point=(0, 0, 95), source="person_offset")
+    none = dist.Endpoint("to", reason="endpoint_missing")
+    s = dist.suggest_slot("m3", p, none, threshold_cm=70, ladder_components=0, m_distance_free=True)
+    assert (s.status, s.reason) == ("not_needed", "m_not_ladder"), "按壓、鎖附：TMU 不依距離"
+    s = dist.suggest_slot("m3", p, p, threshold_cm=70, ladder_components=0)
+    assert (s.status, s.reason) == ("needs_ie", "m_component_missing"), "沒有 M 動作：仍交 IE"
+    s = dist.suggest_slot("m3", p, p, threshold_cm=70, ladder_components=0, m_foot=True)
+    assert (s.status, s.reason) == ("needs_ie", "m_foot_distance"), "腳步類要距離：交 IE"
+    kinds = {"m_press": "fixed", "m_rotate": "rotate", "m_push": "ladder", "m_foot": "foot"}
+    assert dist.m_shape({"m3": {"m_components": [{"verb_code": "m_press"}, {"verb_code": "m_rotate"}]}}, kinds) == (0, True, False)
+    assert dist.m_shape({"m3": {"m_components": [{"verb_code": "m_foot"}]}}, kinds) == (0, False, True)
+    assert dist.m_shape({"m3": {"m_components": [{"verb_code": "m_unknown"}]}}, kinds) == (0, False, False), "不認得：不放行"
+
+
+def test_cm_without_destination_returns_from_the_object():
+    f1 = _zone("F1", (0, 40, 90))
+    loc, part, *_ = _loc(f1)
+    e = dist.cm_destination(loc, "CM", None, part)
+    assert (e.role, e.source, e.zone_id) == ("to", "fixture_for_part", f1.id), "CM 的零件在產品上：A6 從治具區回來"
+    assert dist.cm_destination(loc, "GM", None, part).reason == "endpoint_missing", "GM 沒寫到哪裡仍要補"
+    # 地點或工具當 CM 目標物、沒寫從哪裡與到哪裡：起點與終點同一點，ladder 的 M3 交 IE（不算 0）
+    box = uuid.uuid4()
+    loc.kinds[box] = "place"
+    loc.assignments[box] = SimpleNamespace(zone_id=f1.id, object_x=None, object_y=None, object_z=None)
+    rows = dist.suggest_row("CM", person=dist.Endpoint("person", point=(0, 0, 95), source="person_offset"),
+                            origin=loc.endpoint("object", box, "CM"), destination=dist.cm_destination(loc, "CM", None, box),
+                            threshold_cm=70, ladder_components=1)
+    assert {s.slot: (s.status, s.reason) for s in rows}["m3"] == ("needs_ie", "m_destination_missing")

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Hint } from '../../../shared/ui/Hint'
 import { useCalculate, useCreateCandidateVocab, type RuleSetOptions, type Vocab } from '../api'
 import { aBandOpts, buildPayload, shortNarr, type ABand, type ASlot, type CycleState } from '../cycle'
+import { ADistanceSelector } from './ADistanceSelector'
 import { DsxA3Suggestion } from '../dsx/DsxA3Suggestion'
 import { FlowRow, type SlotKey } from './FlowRow'
 
@@ -109,15 +110,33 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
   }
 
   // ── slot builder helpers (used in modal) ───────────────────────────────────
-  const aBlock = (slot: ASlot, onSlot: (s: ASlot) => void) => (
-    <span className="inline-flex flex-wrap items-center gap-1 align-middle px-1 bg-blue-50 border border-blue-200 rounded">
-      <Hint tip={t('workbench.wiEditor.aHint')} />
-      {(['reach', 'twist', 'foot'] as const).map(comp => (
-        <Sel key={comp} value={String(slot[comp] || 0)}
-          opts={aBandOpts(opts.a_bands[comp], comp).map(o => ({ v: String(o.v), l: o.l }))}
-          onChange={v => onSlot({ ...slot, [comp]: parseFloat(v) || 0 })} />
+  // A 格（ADR-022 批次 C 的版式，2026-12-21 移回）：上＝工位伸手範圍圖＋對照表／實際距離；下＝手轉角度、腳步。
+  // 系統算出的實際公分（不是檔位值）在下拉裡另列一項，不會被顯示成「無」
+  const withMeasured = (o: { v: string; l: string }[], cur: number) =>
+    cur > 0 && !o.some(x => parseFloat(x.v) === cur) ? [...o, { v: String(cur), l: t('workbench.aBand.measured', { value: cur }) }] : o
+  // isReturn（A6 返回段）只有距離：返回格只計伸手，手轉、腳步非零引擎會報錯
+  const aBlock = (slot: ASlot, onSlot: (s: ASlot) => void, isReturn = false) => (
+    <div className="space-y-3">
+      <div className="text-xs font-medium text-slate-600">{t('workbench.slot.a.reachDistance')}</div>
+      <ADistanceSelector value={slot.reach} bands={opts.a_bands.reach} onChange={cm => onSlot({ ...slot, reach: cm })} />
+      {isReturn && (slot.twist > 0 || slot.foot > 0) && (
+        <p className="text-xs text-amber-700 flex items-center gap-2" data-testid="a-return-extra">
+          {t('workbench.slot.a.returnExtra')}
+          <button type="button" className="px-1.5 border rounded" onClick={() => onSlot({ ...slot, twist: 0, foot: 0 })}>
+            {t('workbench.slot.a.returnExtraClear')}</button>
+        </p>
+      )}
+      {!isReturn && (['twist', 'foot'] as const).map(comp => (
+        <div key={comp} className="flex items-center gap-3">
+          <label className="text-xs font-medium text-slate-600 min-w-[64px]">
+            {comp === 'twist' ? t('workbench.slot.a.twist') : t('workbench.slot.a.foot')}
+          </label>
+          <Sel value={String(slot[comp] || 0)}
+            opts={withMeasured(aBandOpts(opts.a_bands[comp], comp).map(o => ({ v: String(o.v), l: o.l })), slot[comp] || 0)}
+            onChange={v => onSlot({ ...slot, [comp]: parseFloat(v) || 0 })} />
+        </div>
       ))}
-    </span>
+    </div>
   )
   const bBlock = (key: 'b1' | 'b4') => (
     <span className="inline-flex items-center align-middle">
@@ -309,7 +328,7 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
         onClick={() => setActiveSlot(null)}
       >
         <div
-          className="bg-white rounded-xl border shadow-2xl p-5 max-w-lg w-full mx-4 space-y-4"
+          className={`bg-white rounded-xl border shadow-2xl p-5 ${activeSlot.startsWith('a') ? 'max-w-2xl' : 'max-w-lg'} w-full mx-4 space-y-4`}
           onClick={e => e.stopPropagation()}
         >
           <div className="flex items-center justify-between">
@@ -349,7 +368,7 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
             {activeSlot === 'm' && mVerbBlock()}
             {activeSlot === 'x' && xBlock()}
             {activeSlot === 'i' && iBlock()}
-            {activeSlot === 'a6' && aBlock(cur.a6, s => set({ a6: s }))}
+            {activeSlot === 'a6' && aBlock(cur.a6, s => set({ a6: s }), true)}
           </div>
           {/* Live TMU preview in modal */}
           <div className="text-xs text-slate-500 border-t pt-2">
