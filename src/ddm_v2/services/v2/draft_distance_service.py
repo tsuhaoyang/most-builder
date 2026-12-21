@@ -43,6 +43,9 @@ from ddm_v2.services.v2.wi_draft_service import cycle_hash, is_unfilled_incomple
 from ddm_v2.services.v2.worksheet_service import NotEditable, WorksheetNotFound
 
 OPEN_STATUSES = ("pending", "confirmed")
+# 計算規則的版本：規則改了（例：2026-12-21 m3 非 ladder 不需距離、CM 終點用目標物），已算過的草稿指紋跟著變，
+# 判「計算過期」、確認時自動重算；不然舊結果會一直擋著。改計算規則時要遞增
+COMPUTE_RULES_VERSION = "2026-12-21.1"
 _ROLE_FIELDS = (("object", "object_vocab_id"), ("component", "component_vocab_id"), ("from", "from_vocab_id"),
                 ("to", "to_vocab_id"), ("tool", "tool_vocab_id"))
 _ROLE_ORDER = {"object": 0, "component": 1, "from": 2, "to": 3, "tool": 4}
@@ -161,7 +164,8 @@ def suggest_b(slot: str, end: dist.Endpoint, current: str | None, *, bend_below:
 def compute_fingerprint(content: dict[str, Any], loc: dist.Locator, policy_id: uuid.UUID | None) -> str:
     """計算的輸入指紋：釘住的設置版本與作業員、位置詞彙與它們的歸區座標、政策版本、格位（ADR-041 §3.4 compute_stale 用）。"""
     # 釘住的設置版本與作業員都納入：改用另一版（即使座標剛好相同）也要重算（ADR-041 §3.4／§3.5 修訂）
-    parts: dict[str, Any] = {"policy": str(policy_id) if policy_id else None,
+    parts: dict[str, Any] = {"rules": COMPUTE_RULES_VERSION,
+                             "policy": str(policy_id) if policy_id else None,
                              "layout_version": str(loc.layout_version_id) if loc.layout_version_id else None,
                              "operator": list(loc.operator) if loc.operator else None}
     # 每個端點的類別、出處與區域也納入（ADR-043 D2）：改物件類別、改預設治具時座標可能剛好不變，仍要重算

@@ -168,3 +168,12 @@ def test_cm_without_destination_returns_from_the_object():
                             origin=loc.endpoint("object", box, "CM"), destination=dist.cm_destination(loc, "CM", None, box),
                             threshold_cm=70, ladder_components=1)
     assert {s.slot: (s.status, s.reason) for s in rows}["m3"] == ("needs_ie", "m_destination_missing")
+
+
+def test_compute_fingerprint_includes_the_rules_version(monkeypatch):
+    from ddm_v2.services.v2 import draft_distance_service as dds
+
+    loc, *_ = _loc()
+    a = dds.compute_fingerprint({"cycle": {"seq": "GM"}}, loc, None)
+    monkeypatch.setattr(dds, "COMPUTE_RULES_VERSION", "next")
+    assert dds.compute_fingerprint({"cycle": {"seq": "GM"}}, loc, None) != a, "規則改了：已算過的草稿要判計算過期"
