@@ -131,6 +131,9 @@ async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[
         })
     # 要人處理的排前面：要歸區卻沒歸、歸錯區
     out.sort(key=lambda o: (not ((o["needs_zone"] and o["zone_id"] is None) or not o["zone_ok"]), o["name_zh"].lower()))
+    from ddm_v2.services.v2 import object_carry
+
+    await object_carry.annotate(session, worksheet_id, pv.sku_id, out)  # 沿用上一版、相似提示（ADR-043 D5）
     fixtures = sorted((z for z in loc.zones.values() if loc.zone_types.get(z.id) == "fixture"),
                       key=lambda z: z.dsx_zone_code)
     return {"worksheet_id": worksheet_id, "sku_id": pv.sku_id, "objects": out, "drafts_without_object": no_object,

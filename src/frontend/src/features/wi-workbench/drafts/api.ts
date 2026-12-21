@@ -83,3 +83,27 @@ export const useDraftObjects = (wsId: string, enabled = true) =>
 export const useComputeDraftDistances = (wsId: string) =>
   useDraftMutation(wsId, (draftIds?: string[]) =>
     apiPost<DraftComputeOut>(`/api/v2/worksheets/${wsId}/drafts/compute-distances`, draftIds ? { draft_ids: draftIds } : {}))
+
+/** 相似提示「是」：候選併入上一版用過的正式詞彙（ADR-043 D5；後端檢查類別相容）。 */
+export function useMergeCandidate(wsId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (b: { id: string; into: string }) => apiPost<unknown>(`/api/v2/vocab/${b.id}/merge`, { into_vocab_id: b.into }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: draftObjectsKey(wsId) })
+      qc.invalidateQueries({ queryKey: draftsKey(wsId) })
+      qc.invalidateQueries({ queryKey: ['vocab'] })
+      qc.invalidateQueries({ queryKey: ['candidate-vocab', wsId] })
+    },
+  })
+}
+
+/** 相似提示「不是」：這個 SKU 不再提示這一對（ADR-043 D5）。 */
+export function useNotSame(wsId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (b: { vocab_item_id: string; other_vocab_item_id: string }) =>
+      apiPost<typeof b>(`/api/v2/worksheets/${wsId}/drafts/objects/not-same`, b),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: draftObjectsKey(wsId) }) },
+  })
+}

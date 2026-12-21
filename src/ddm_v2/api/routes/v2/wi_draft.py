@@ -23,6 +23,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, require_role
@@ -37,6 +38,7 @@ from ddm_v2.schemas.v2.wi_draft import (
     DraftComputeRowOut,
     DraftObjectOut,
     DraftObjectsOut,
+    NotSameIn,
     RowEventsOut,
     RowReviewOut,
     WiDraftBlankFromImportIn,
@@ -348,6 +350,41 @@ async def draft_objects(
                            objects=[DraftObjectOut(**o) for o in r["objects"]],
                            drafts_without_object=r["drafts_without_object"],
                            fixture_zone_ids=r["fixture_zone_ids"], default_fixture_zone_id=r["default_fixture_zone_id"])
+
+
+@router.post("/worksheets/{worksheet_id}/drafts/objects/not-same", response_model=NotSameIn)
+async def mark_objects_not_same(
+    worksheet_id: uuid.UUID,
+    payload: NotSameIn,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    user: CurrentUser = Depends(require_role("analyst")),
+) -> NotSameIn:
+    """相似提示按「不是同一個」：這個 SKU 不再提示這一對（ADR-043 D5）。
+
+    草稿版本限定（先鎖工時表、再鎖 SKU）；兩個物件都要是未刪除的正式詞彙或這個 SKU 的候選，且不相同。記稽核。"""
+    from ddm_v2.models.v2.vocab import WorkVocabItem
+    from ddm_v2.services.v2 import layout_service as ls
+    from ddm_v2.services.v2 import object_carry
+    from ddm_v2.services.v2.audit_service import log_audit
+
+    try:
+        _ws, pv = await ls.worksheet_context(session, worksheet_id, lock=True)
+    except ls.WorksheetNotFound:
+        raise _not_found_ws(worksheet_id) from None
+    if pv.status != "draft":
+        raise ConflictError(f"版本狀態為 {pv.status}，已凍結不可修改", detail={"code": ErrorCode.CONFLICT})
+    ids = {payload.vocab_item_id, payload.other_vocab_item_id}
+    found = set((await session.execute(select(WorkVocabItem.id).where(
+        WorkVocabItem.id.in_(ids), WorkVocabItem.deleted_at.is_(None),
+        (WorkVocabItem.status == "active") | (WorkVocabItem.candidate_sku_id == pv.sku_id)))).scalars())
+    if len(ids) != 2 or found != ids:
+        raise ValidationError("物件不存在、不屬於這個 SKU，或兩個相同",
+                              detail={"code": ErrorCode.VALIDATION_ERROR, "field": "other_vocab_item_id"})
+    await object_carry.mark_not_same(session, pv.sku_id, payload.vocab_item_id, payload.other_vocab_item_id)
+    await log_audit(session, entity_type="process_version", entity_id=pv.id, action="objects_not_same",
+                    from_status=None, to_status=None, actor=user.employee_no,
+                    payload={"worksheet_id": str(worksheet_id), "vocab_item_ids": sorted(str(i) for i in ids)})
+    return payload
 
 
 @router.post("/worksheets/{worksheet_id}/drafts/compute-distances", response_model=DraftComputeOut)

@@ -682,7 +682,8 @@ test.describe('§I18N-06 覆核操作', () => {
     await page.getByTestId(`i18n-open-editor-${key}`).click()
     await page.getByTestId(`i18n-en-input-${key}`).fill('  grasp  ')
     await page.getByTestId(`i18n-mark-reviewed-${key}`).click()
-    await page.waitForLoadState('networkidle')
+    // 等請求真的送出再看內容（networkidle 可能在點擊送出前就回來，CI 上偶發 undefined）
+    await expect.poll(() => seen.some(w => w.url.includes('mark-reviewed'))).toBe(true)
 
     expect(seen.find(w => w.url.includes('mark-reviewed'))?.body?.target_en).toBeNull()
   })
