@@ -161,9 +161,14 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
     setMsg(null)
     try {
       await merge.mutateAsync({ id: candidateId, into: intoId })
-      await compute.mutateAsync(undefined).catch(() => undefined)
+    } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }); return }
+    setPicked(p => { const n = new Set(p); n.delete(candidateId); return n })  // 被併掉的不再勾選
+    try {
+      await compute.mutateAsync(undefined)
       setMsg({ kind: 'ok', text: t('workbench.substep.similarMerged') })
-    } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }) }
+    } catch (e) {
+      setMsg({ kind: 'warn', text: t('workbench.substep.similarMergedNotComputed', { message: resolveErrorMessage(e, i18n) }) })
+    }
   }
   async function markNotSame(a: string, b: string) {
     setMsg(null)

@@ -494,7 +494,8 @@ async def resolve(
         .order_by(WorkVocabItem.created_at, WorkVocabItem.id)
     )).scalars() if key in names_of(c)]
     ids = await identities(session, pool) if pool else {}
-    same = [c for c in pool if key in ids[c.id] or normalize(c.name_zh) == key]  # 同中文名一定共用（唯一索引）
+    # 同 SKU、同組、同中文名一律共用，即使那個中文是未確認的機器譯名：唯一索引不允許兩筆並存（ADR-043 D5 追記）
+    same = [c for c in pool if key in ids[c.id] or normalize(c.name_zh) == key]
     if same:
         c = next((x for x in same if x.kind in prefer), same[0])
         # AI 推定的候選之後在句子裡被明寫：來源升級成明寫（推定只在完全沒有明寫來源時保留）

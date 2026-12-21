@@ -233,6 +233,7 @@ const zhTW = {
       similarNo: '不是',
       similarMasterData: '（兩個都是正式詞彙：請到主數據頁合併）',
       similarMerged: '已合併到上一版的物件，並重算待確認的列',
+      similarMergedNotComputed: '已合併到上一版的物件，但重算失敗：{{message}}。可按下方「計算」再試',
       noObjects: '草稿裡沒有物件',
       computeTitle: '計算距離與身體動作',
       computeHint: '只由 MOST 計算，不呼叫 AI：A 用區域中心座標，B 用物件高度與彎腰／伸高門檻（建模政策）。只更新待確認的草稿；人填過的值保留。',

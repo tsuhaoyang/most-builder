@@ -1906,7 +1906,9 @@ export interface paths {
         put?: never;
         /**
          * Mark Objects Not Same
-         * @description 相似提示按「不是同一個」：這個 SKU 不再提示這一對（ADR-043 D5）。兩個物件都必須存在。
+         * @description 相似提示按「不是同一個」：這個 SKU 不再提示這一對（ADR-043 D5）。
+         *
+         *     草稿版本限定（先鎖工時表、再鎖 SKU）；兩個物件都要是未刪除的正式詞彙或這個 SKU 的候選，且不相同。記稽核。
          */
         post: operations["mark_objects_not_same_api_v2_worksheets__worksheet_id__drafts_objects_not_same_post"];
         delete?: never;

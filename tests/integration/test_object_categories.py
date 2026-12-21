@@ -413,6 +413,26 @@ async def test_carry_over_similar_hints_and_not_same(client, db_session):
     assert objs[card["id"]]["similar"] == []
     bad = await client.post(f"{url}/not-same", json={"vocab_item_id": card["id"], "other_vocab_item_id": card["id"]})
     assert bad.status_code == 422
+    # 別 SKU 的候選不收
+    from test_vocab_candidates import _seed_ws
+
+    _w, _r, sku2 = await _seed_ws(db_session)
+    other = (await client.post("/api/v2/vocab", json={"kind": "part", "name_zh": f"別{tag}",
+                                                      "candidate_sku_id": str(sku2.id)})).json()
+    bad = await client.post(f"{url}/not-same", json={"vocab_item_id": card["id"], "other_vocab_item_id": other["id"]})
+    assert bad.status_code == 422
+    # 同 SKU 的草稿版本不算「上一版」（另存新檔、並行草稿）
+    pvd = ProcessVersion(id=uuid.uuid4(), sku_id=s.sku_id, version_no="v9", status="draft", created_by="IEC141289")
+    db_session.add(pvd)
+    await db_session.flush()
+    wsd = MostWorksheet(id=uuid.uuid4(), process_version_id=pvd.id, status="draft", revision_no=1)
+    db_session.add(wsd)
+    await db_session.flush()
+    db_session.add(WiRow(id=uuid.uuid4(), worksheet_id=wsd.id, seq_no=1, hand="RH", frequency=1,
+                         object_vocab_id=uuid.UUID(card["id"])))
+    await db_session.commit()
+    objs = {o["vocab_item_id"]: o for o in (await client.get(url)).json()["objects"]}
+    assert objs[card["id"]]["carried"] is False
     assert (await client.post(f"{url}/not-same", json={"vocab_item_id": card["id"], "other_vocab_item_id": str(k2x.id)},
                               headers=await _viewer(client))).status_code == 403
 
@@ -437,3 +457,45 @@ async def test_unreviewed_machine_english_does_not_identify(db_session):
     assert hit is not None and hit.id != v.id and hit.status == "candidate", "機器英文不算同一個"
     hit2 = await cand.resolve(db_session, sku_id=sku.id, kind="part", text=f"滑軌{tag}", source="ai")
     assert hit2.id == v.id
+
+
+async def test_similar_to_a_tool_is_not_mergeable(client, db_session):
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
+
+    s = await Station().build(db_session)
+    tag = uuid.uuid4().hex[:4]
+    drv = WorkVocabItem(id=uuid.uuid4(), kind="tool", name_zh=f"driver{tag}")
+    db_session.add(drv)
+    pv0 = ProcessVersion(id=uuid.uuid4(), sku_id=s.sku_id, version_no="v0", status="approved", created_by="IEC141289")
+    db_session.add(pv0)
+    await db_session.flush()
+    ws0 = MostWorksheet(id=uuid.uuid4(), process_version_id=pv0.id, status="draft", revision_no=1)
+    db_session.add(ws0)
+    await db_session.flush()
+    db_session.add(WiRow(id=uuid.uuid4(), worksheet_id=ws0.id, seq_no=1, hand="RH", frequency=1, tool_vocab_id=drv.id))
+    await db_session.commit()
+    bit = (await client.post("/api/v2/vocab", json={"kind": "part", "name_zh": f"driver{tag} bit",
+                                                    "candidate_sku_id": str(s.sku_id)})).json()
+    await _add(client, s.ws_id, [s.gm(obj=WorkVocabItem(id=uuid.UUID(bit["id"])), to=s.place)])
+    objs = {o["vocab_item_id"]: o for o in
+            (await client.get(f"/api/v2/worksheets/{s.ws_id}/drafts/objects")).json()["objects"]}
+    assert [(x["vocab_item_id"], x["mergeable"]) for x in objs[bit["id"]]["similar"]] == [(str(drv.id), False)], \
+        "零件不併進工具：只提示、不給「是」"
+
+
+async def test_same_chinese_name_candidate_is_shared_even_if_machine(db_session):
+    """同 SKU、同中文名的候選一律共用（唯一索引），即使那個中文是未確認的機器譯名（ADR-043 D5 追記）。"""
+    from test_vocab_candidates import _seed_ws
+
+    from ddm_v2.services.v2 import vocab_candidate_service as cand
+
+    _ws, _rs, sku = await _seed_ws(db_session)
+    tag = uuid.uuid4().hex[:6]
+    c = WorkVocabItem(id=uuid.uuid4(), kind="part", name_zh=f"螺絲{tag}", name_en=f"screw {tag}", status="candidate",
+                      candidate_sku_id=sku.id, candidate_source="ai",
+                      attributes={"name_zh_machine": {"by": "t", "from_en": f"screw {tag}"}, "name_origin_lang": "en"})
+    db_session.add(c)
+    await db_session.commit()
+    hit = await cand.resolve(db_session, sku_id=sku.id, kind="part", text=f"螺絲{tag}", source="ai")
+    assert hit.id == c.id
+

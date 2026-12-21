@@ -265,6 +265,7 @@ const en: Widen<typeof zhTW> = {
       similarNo: 'No',
       similarMasterData: '(both are approved terms: merge them on the master data page)',
       similarMerged: 'Merged into the previous version\'s object and recomputed the unconfirmed rows',
+      similarMergedNotComputed: 'Merged into the previous version\'s object, but recomputing failed: {{message}}. Press "Compute" below to try again',
       noObjects: 'The drafts have no objects',
       computeTitle: 'Compute distances and body motions',
       computeHint: 'Computed by MOST only, no AI call: A from zone centre coordinates, B from object height and the bend/overhead thresholds (modeling policy). Only pending drafts are updated; values a person entered are kept.',
