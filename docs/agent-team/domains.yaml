@@ -362,8 +362,8 @@ domains:
       - 'ai_service 資料保留期上線前須確認（ADR-037 D7 2026-12-17 追記，依審查建議，Howard 授權）：ai_service 已同意上線前提供保留期機制（保留 90 天、每日清理已結束 job 的內容欄、含路徑 B 翻譯 flow；90 天是否被公司資料治理接受由 Howard 判斷）。對正式資料開啟 `DDM_AI_SERVICE_ENABLED`／`DDM_AI_TRANSLATE_ENABLED` 前，須確認：(1) Howard 在 ai_service 對該 ADR 的裁決；(2) ai_service 常駐實例驗證（排定 12-24）；(3) 正式 LLM provider 是否記錄 prompt（ai_service 控制不到，現行本機 Ollama 的 `OLLAMA_DEBUG` 須保持關閉）。MOST 不重讀舊 job／run id，清理不影響 MOST 行為；前面外送條目所寫的「保留期機制尚未提供」以本條為準。2026-12-18 追記（依審查建議，Howard 授權）：機制已部署並在常駐實例驗證（確認項 (2) 完成）；確認項 (1) ai_service 回報已啟用、使用預設值，待 Howard 確認；(3) 仍未決。清過的內容 `status=done` 且 `output=null` 表示已過期；180 天硬上限會讓未結束 job 失敗（MOST 批次數分鐘結束）。ai_service 約束：`idempotency_key`、`result_ref` 不得含內容或由內容推導、同批重送沿用同一個 key；MOST 已遵守（見翻譯能力 (5)）'
 
   - id: lb-projection
-    title: LB 投影層（motion→task、工具生命週期、匯出契約）
-    anchors: [project_rows, build_report, ToolLifecycleResolver, decompose_engine, rows_from_worksheet, to_lb_csv]
+    title: LB 投影層（motion→task、匯出契約；一個 motion 一列，ADR-044）
+    anchors: [project_rows, build_report, normalize_group_quantities, classify_general_action, rows_from_worksheet, to_lb_csv]
     paths:
       - "src/ddm_v2/lb_projection/**"
       - "src/ddm_v2/services/v2/export_service.py"
@@ -376,22 +376,23 @@ domains:
       - "src/frontend/e2e/support/goldenReplica.ts"  # 投影／回寫共用的黃金複本
       - "src/frontend/e2e/level-jobs-golden.spec.ts"
       - "src/frontend/e2e/wp12-*.spec.ts"
-      - "tests/contract/lb/**"                       # LB 上傳格式欄位定義複本（Spec §10；v1.2）
+      - "tests/contract/lb/**"                       # LB 上傳格式欄位定義複本與 General 字典比對（Spec §10；v1.3）
     docs:
       - docs/lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md
       - docs/decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md
       - docs/lb-integration/LB_PROJECTION_IMPLEMENTATION_PLAN.md
       - docs/decisions/ADR-036-lb-writeback-consumption.md
       - docs/lb-integration/LB_WRITEBACK_CONSUMPTION_IMPLEMENTATION_SPEC.md
-    keywords: [lb, projection, 投影, lb-csv, task, tool episode, acquire, release, quantity, qty_scope, repeat, contract_version, writeback, 回寫]
+    keywords: [lb, projection, 投影, lb-csv, task, quantity, qty_scope, segment, general, contract_version, writeback, 回寫]
     invariants:
-      - CSV 24 欄名與順序凍結（`most-lb-csv-v1.2`）；任何變動＝contract_version 升版＋LB 契約同步（Spec §6/§7.8）。v1.2 起欄名與順序必須逐字等於 LB 的上傳格式（LB `TASK_CSV_COLUMN_DEFS`），MOST 不得自行增欄、改名、改序；MOST 端的複本是 `tests/contract/lb/lb_task_csv_columns.json`，LB 改欄時手動重抄再升版（Spec §7.9／§10，ADR-035 2026-12-17 追記，Howard 授權）
-      - 黃金 fixture 投影後與 server_node_tasks.expected.csv 逐位元相等（tasks_out=34）
-      - E_TOOL_ID_SHARED_ACROSS_LOT 維持 E（擋匯出），降級條件＝LB feature/most-integration-phase2 合入 master 後
-      - '工具（`kind=tool`）詞彙的英文名不由機器翻譯補：LB 匯出以 `name_en` 產生 tool_id（`lb_projection/tools.py`），未覆核的機器譯名不能進 LB。待本領域決定「只信已覆核譯名」再放開（ADR-040 V5 第二刀，2026-12-13，依審查建議，Howard 授權）。2026-12-17 追記（英文名稱反向翻成中文，依審查建議，Howard 授權；ADR-040 D4 追記二）：英文名稱的工具，`name_en` 是人給的原文、不是機器譯名，可翻成中文；tool_id 仍取原文，翻譯後第一次匯出時 tool_id 可能由 `tool_<key>` 變成原文的 snake_case'
-      - '工具持有（tool-held）看 `kind == "tool"`（ADR-043 D1、§4，2026-12-20，ADR-043 D1–D3，依審查建議，Howard 授權）：詞彙被已核准或已退役版本的列用到時，~~不准改到或改離工具（409 `VOCAB_KIND_USED_BY_FROZEN`）~~ 改到或改離工具會另建一個新類別的同名正式詞彙給草稿版本用、舊的軟刪並記 `merged_into`、保留自己的類別給已凍結版本（`split_for_kind`；稽核 `kind_split`；2026-12-21，ADR-043 改類別另建，Howard 選 B），草稿裡用到它的格放不下新類別 → 409 `VOCAB_KIND_FIELD_CONFLICT`；工具不與零件、地點合併（`v2_0063`、候選合併、升格都一樣），工具只併工具；`lb_projection` 的 `VocabKind` 接受新舊值。改類別走 `PATCH /vocab/{id}` 帶 `kind`：候選 analyst、正式詞彙 approver（analyst 403，改到或改離工具會改變之後的匯出）；歸區與新類別不符 → 409 `VOCAB_KIND_ZONES_CONFLICT`，帶 `clear_conflicting_zones` 才清，已凍結版本釘住的設置裡的不符歸區不清（標「需重新歸區」）；已凍結版本的 LB 匯出結果不變，由 `tests/contract/lb` 把關'
+      - CSV 20 欄名與順序凍結（`most-lb-csv-v1.3`；~~24 欄、`most-lb-csv-v1.2`~~ 已由 ADR-044 改為 20 欄，2026-12-21，依審查建議，Howard 授權）；任何變動＝contract_version 升版＋LB 契約同步（Spec §6/§7.8）。v1.2 起欄名與順序必須逐字等於 LB 的上傳格式（LB `TASK_CSV_COLUMN_DEFS`），MOST 不得自行增欄、改名、改序；MOST 端的複本是 `tests/contract/lb/lb_task_csv_columns.json`，LB 改欄時手動重抄再升版（Spec §7.9／§10，ADR-035 2026-12-17 追記，Howard 授權）
+      - 黃金 fixture 投影後與 server_node_tasks.expected.csv 逐位元相等（~~tasks_out=34~~ tasks_out=24，一個 motion 一列，ADR-044）
+      - ~~E_TOOL_ID_SHARED_ACROSS_LOT 維持 E（擋匯出），降級條件＝LB feature/most-integration-phase2 合入 master 後~~ 已由 ADR-044 移除（工具生命週期與拆列整組刪除，2026-12-21，依審查建議，Howard 授權）
+      - '工具（`kind=tool`）詞彙的英文名不由機器翻譯補：~~LB 匯出以 `name_en` 產生 tool_id（`lb_projection/tools.py`），未覆核的機器譯名不能進 LB。~~ ADR-044 起 LB 匯出不再產生 tool_id，這條排除的理由已不存在，行為維持不變，是否放開另行決定（2026-12-21，依審查建議，Howard 授權）。待本領域決定「只信已覆核譯名」再放開（ADR-040 V5 第二刀，2026-12-13，依審查建議，Howard 授權）。2026-12-17 追記（英文名稱反向翻成中文，依審查建議，Howard 授權；ADR-040 D4 追記二）：英文名稱的工具，`name_en` 是人給的原文、不是機器譯名，可翻成中文；tool_id 仍取原文，翻譯後第一次匯出時 tool_id 可能由 `tool_<key>` 變成原文的 snake_case'
+      - '工具持有（tool-held）看 `kind == "tool"`（ADR-043 D1、§4，2026-12-20，ADR-043 D1–D3，依審查建議，Howard 授權）：詞彙被已核准或已退役版本的列用到時，~~不准改到或改離工具（409 `VOCAB_KIND_USED_BY_FROZEN`）~~ 改到或改離工具會另建一個新類別的同名正式詞彙給草稿版本用、舊的軟刪並記 `merged_into`、保留自己的類別給已凍結版本（`split_for_kind`；稽核 `kind_split`；2026-12-21，ADR-043 改類別另建，Howard 選 B），草稿裡用到它的格放不下新類別 → 409 `VOCAB_KIND_FIELD_CONFLICT`；工具不與零件、地點合併（`v2_0063`、候選合併、升格都一樣），工具只併工具；~~`lb_projection` 的 `VocabKind` 接受新舊值。~~（ADR-044 起投影層不讀詞彙類別，2026-12-21，依審查建議，Howard 授權。）改類別走 `PATCH /vocab/{id}` 帶 `kind`：候選 analyst、正式詞彙 approver（analyst 403；~~改到或改離工具會改變之後的匯出~~ ADR-044 起類別不影響 LB 匯出，權限規則不變）；歸區與新類別不符 → 409 `VOCAB_KIND_ZONES_CONFLICT`，帶 `clear_conflicting_zones` 才清，已凍結版本釘住的設置裡的不符歸區不清（標「需重新歸區」）；已凍結版本的 LB 匯出結果不變，由 `tests/contract/lb` 把關'
+      - 匯出前檢查碼（擋匯出，有任何 E 碼就不產 CSV）：`E_TASK_GRAPH_INVALID`（`params.reason`：`duplicate_id`／`missing_predecessor`／`predecessor_not_smaller`／`cycle`／`negative_duration`／`quantity_below_one`／`group_mixed_quantity`／`group_mixed_duration_basis`）、`E_MACHINE_QUANTITY`、`E_MACHINE_IN_ATOMIC`、`E_OFFLINE_PINNED`、`E_GROUP_ID_RESERVED`、`E_TMU_CONSERVATION`、`E_GENERAL_QUANTITY`、`E_GENERAL_MACHINE`、`E_GENERAL_ROLE_ACTION_MISMATCH`（`params` 含 `matched_phrase`、`classified_as`）、`E_GROUP_PINNED_CONFLICT`（同 cub 釘不同站）；警告 `W_FIXED_STATION_NEEDS_FIXED_COUNT`（有任一列 `fixed_station`，LB 只在每線站數定死時才照辦，提醒不擋）；報告固定欄 `duration_unit`＝`"ms"`（LB 部署 `CSV_INPUT_TIME_UNIT` 須為 ms，加法）；每個檢查碼在 `tests/unit/test_lb_projection_validator_pairs.py` 有「擋＋不擋」成對測試；General 列 `quantity` 必須 1 且 `role_type=human`（LB 否則上傳 400）；`GeneralRole`、`ROLE_CATEGORY`、`GENERAL_ACTION_PREFIX` 三者鍵集合必須相等（2026-12-21，匯出前檢查補強，依審查建議，Howard 授權）
       - SIMO 從屬列不輸出、`freeze_worker_count`（v1.1 前稱 p2）恆空、complexity_level 恆空（ADR-035 D9 過渡守衛；SIMO 為定案，其餘為過渡）
-      - repeat_counts 由 slot_inputs 推導（不得硬寫空 dict）；clone 保留全部 9 個 LB tag 欄
+      - ~~repeat_counts 由 slot_inputs 推導（不得硬寫空 dict）~~ 已由 ADR-044 移除（`ProjectionCycle` 不再有 `repeat_counts`／`slot_tmus`）；clone 保留全部 9 個 LB tag 欄
       - 回寫（ADR-036）只回流 offline，且必走 MOST 組內傳染與 R1–R9 驗證；其餘欄位（workers/station/units/line）唯讀；結構欄不回流。general 判定用 MOST 自己的 is_general，不從 LB payload 猜
       - 回寫件數（Howard 2026-09-18 裁；ADR-036 D6 件數一條已於 2026-09-21 修訂）不跨列加總（setup 列 units 是 used、不是件數）；該 motion 帶 units 的列有 qty_scope 就取 cyclic 列，都沒有才退回各列最大值並標 inferred_max；比對基準是 MOST 投影 quantity Q（不用 frequency）；**件數基準**的投影失敗不得讓 import／fetch／latest 失敗（標 units_baseline unavailable＋E 碼；apply-offline 另走 lb_export_report，不在此條）
       - 回寫 payload 驗證失敗（契約版本、缺必要欄位、型別、qty_scope 值域、source_wi_row_id 非 UUID）→ 整份 422 且不存快照（parse 先於 persist）；已存快照在現行驗證下讀不回 → 422，不得 500
