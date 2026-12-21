@@ -191,15 +191,15 @@ const en: Widen<typeof zhTW> = {
       openDeg: 'larger (A{{index}})',
     },
     narrPreview: {
-      base: '{{hand}}: {{g}} "{{obj}}" from {{from}}, then {{act}} to {{to}}',
-      baseNoHand: '{{g}} "{{obj}}" from {{from}}, then {{act}} to {{to}}',
+      base: '{{hand}}: {{g}} "{{obj}}"{{fromPart}}, then {{act}} to {{to}}',
+      baseNoHand: '{{g}} "{{obj}}"{{fromPart}}, then {{act}} to {{to}}',
+      fromPart: ' from {{from}}',
       withWhere: '{{base}} (at {{where}})',
       objOfComponent: '{{component}} of {{obj}}',
       get: '[get]',
       place: '[place]',
       move: '[move]',
       object: '[object]',
-      from: '[from]',
       to: '[to]',
     },
     actionCard: {
@@ -816,6 +816,7 @@ const en: Widen<typeof zhTW> = {
       actionNoPublishedVersion: 'The motion "{{name}}" has no published version yet',
     },
     slot: {
+      fromImplicit: 'Empty = from where the object is',
       handLabel: 'Hand',
       showHandInMi: 'Show in MI',
       clearAria: 'Clear {{key}}',

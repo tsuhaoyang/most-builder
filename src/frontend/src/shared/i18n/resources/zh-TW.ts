@@ -159,15 +159,16 @@ const zhTW = {
       openDeg: '≤更大度(A{{index}})',
     },
     narrPreview: {
-      base: '{{hand}} 從{{from}} {{g}}「{{obj}}」 {{act}} 至{{to}}',
-      baseNoHand: '從{{from}} {{g}}「{{obj}}」 {{act}} 至{{to}}',
+      base: '{{hand}} {{fromPart}}{{g}}「{{obj}}」 {{act}} 至{{to}}',
+      baseNoHand: '{{fromPart}}{{g}}「{{obj}}」 {{act}} 至{{to}}',
+      // 從哪裡空著＝從目標物所在的位置拿：句子不寫「從…」（與後端正式敘事一致）
+      fromPart: '從{{from}} ',
       withWhere: '{{base}}（於{{where}}）',
       objOfComponent: '{{obj}}的{{component}}',
       get: '［取得］',
       place: '［放置］',
       move: '［動作］',
       object: '［物］',
-      from: '［自］',
       to: '［至］',
     },
     actionCard: {
@@ -775,6 +776,7 @@ const zhTW = {
       actionNoPublishedVersion: '動作「{{name}}」尚無已發布版本',
     },
     slot: {
+      fromImplicit: '空著＝從目標物所在處拿',
       handLabel: '使用手',
       showHandInMi: '顯示於MI',
       clearAria: '清除 {{key}}',

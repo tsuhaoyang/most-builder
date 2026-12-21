@@ -161,6 +161,11 @@ export function FlowRow({
           onPick={(id) => pickNv(it.nvKey, id)}
           onCreate={onCreateVocab ? (name) => onCreateVocab(it.kinds[0], name, (id) => pickNv(it.nvKey, id)) : undefined} />
       </div>
+      {/* 從哪裡空著不是缺資料：起點用目標物所在的位置（ADR-043 D2） */}
+      {it.key === 'from' && !cur.nv.from && cur.nv.obj && (
+        <span className="mt-0.5 text-[10px] leading-tight text-slate-500 text-center" data-testid="flow-from-implicit">
+          {t('workbench.slot.fromImplicit')}</span>
+      )}
     </div>
   )
 
