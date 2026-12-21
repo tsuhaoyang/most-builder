@@ -2,10 +2,10 @@
 
 | 檔 | 用途 |
 |---|---|
-| `server_node_worksheet.json` | 投影層**輸入**：一份 server node 組裝 worksheet 的 24 個 motion（七格 TMU、repeat、frequency、vocab、Level System 標註、LB 標記）。形狀＝`ProjectionRow`（實作書 WP2）。`slot_tmus` 為引擎 `computed.breakdown` 的 7 格值（已含 repeat）。 |
-| `server_node_tasks.expected.csv` | 投影層**期望輸出**：34 列 × 24 欄，`\n` 換行、UTF-8 無 BOM。實作必須逐位元相同。v1.2（2026-12-17）起表頭欄序對齊 LB 上傳格式（`p2`→`freeze_worker_count`、`general_role` 在 `role_type` 前），各列值不變。 |
-| `server_node_hints.expected.json` | 黃金 hints 快照（ADR-035 D10 B4）：`build_report` 對本 golden 產出的 `hints[]`（確定性提示，§7.2）。首次由 agent 產出經 User 過目後鎖定；= 3 條 `H_TOOL_DECOMPOSED`（scanner {4,6}／electric_driver {9}／torque_driver {13,17}）。machine 三列（L2/N2/P2）已回答，故無 `H_MACHINE_TIME`（只在未答時問）。 |
-| `writeback_sample.json` | LB 回寫消費（ADR-036）**輸入 fixture**：`lb-most-writeback-v1` payload，34 列（24 個 `source_wi_row_id`），**34 列都有 `qty_scope` 這個 key**（Q=1 的列值為顯式 `null`）。**由 LB 端實跑產生，逐位元複製、不得編輯**（來源 repo `line-balance_stream-weaver_v2`、commit `106bf14`、原路徑 `test/backend/integration/fixtures/most_integration/writeback_sample.json`）。sha256 `c38b03dfb6577ed9c4177a72c5ac95a9f543ebb83dba66d691d65a97f0c0c9b3`、ortools `9.14.6206`。 |
+| `server_node_worksheet.json` | 投影層**輸入**：一份 server node 組裝 worksheet 的 24 個 motion（`total_tmu`、frequency、Level System 標註、LB 標記）。形狀＝`ProjectionRow`（實作書 WP2）。v1.3（ADR-044）起不帶 `vocab`、`object_vocab`、`tool_vocab`、`slot_tmus`、`repeat_counts`、`lb_tags.merge_lock`／`splittable`（投影層不再讀它們）。 |
+| `server_node_tasks.expected.csv` | 投影層**期望輸出**：24 列 × 20 欄，`\n` 換行、UTF-8 無 BOM。實作必須逐位元相同。v1.3（2026-12-21，ADR-044）：一個 motion 一列（原 5 個拿工具的 motion 各拆 3 列，34 → 24 列），拿掉 `adjustable`／`tool_id`／`tool_action`／`divisible` 4 欄（24 → 20 欄）；Σ 2 603.445 TMU ＝ 93 724 ms 不變。v1.2（2026-12-17）起表頭欄序對齊 LB 上傳格式（`p2`→`freeze_worker_count`、`general_role` 在 `role_type` 前）。 |
+| `server_node_hints.expected.json` | 黃金 hints 快照（ADR-035 D10 B4）：`build_report` 對本 golden 產出的 `hints[]`（確定性提示，§7.2）。首次由 agent 產出經 User 過目後鎖定；v1.3 起為空 `[]`（`H_TOOL_DECOMPOSED` 已隨工具拆列移除）。machine 三列（L2/N2/P2）已回答，故無 `H_MACHINE_TIME`（只在未答時問）。 |
+| `writeback_sample.json` | LB 回寫消費（ADR-036）**輸入 fixture**：`lb-most-writeback-v1` payload，34 列（24 個 `source_wi_row_id`；**v1.2 時代的快照**，同一個工具 motion 三列。ADR-044 後 MOST 一個 motion 一列，但 DB 裡的舊快照仍是這個形狀，所以這份 fixture 與聚合邏輯照留，不重產），**34 列都有 `qty_scope` 這個 key**（Q=1 的列值為顯式 `null`）。**由 LB 端實跑產生，逐位元複製、不得編輯**（來源 repo `line-balance_stream-weaver_v2`、commit `106bf14`、原路徑 `test/backend/integration/fixtures/most_integration/writeback_sample.json`）。sha256 `c38b03dfb6577ed9c4177a72c5ac95a9f543ebb83dba66d691d65a97f0c0c9b3`、ortools `9.14.6206`。 |
 
 ## writeback_sample.json 的產法與 sha256（LB `106bf14` 起已決定性化）
 
@@ -53,24 +53,25 @@
 
 ## 這份 fixture 證明什麼
 
-- WI-I 的重複區塊 R={M,X,I}（三格同步 ×8），所以「逐格除」與舊的「Σ/N」結果相同；部分 repeat 的案例不在本 golden，見 `tests/unit/test_lb_projection_tmu.py`。
-- 兩個乘數同時存在且投影形狀不同：WI-G/H 用 `frequency=8`（→ 1 列 Q=8 cyclic），WI-I 用 slot `repeat_count=8`（→ 3 列 setup／cyclic／setup）。
-- Pattern B 持工具 motion 拆三列 ×5（scanner ×2、electric_driver、torque_driver ×2）。
+- 兩個乘數同時存在：WI-G/H 用 `frequency=8`（→ 1 列 Q=8 cyclic），WI-I 用 slot `repeat_count=8`（→ 1 列 Q=1，repeat 已算進 `duration` 6 840 ms）。
+- ADR-044：5 個拿工具的 motion（scanner ×2、electric_driver、torque_driver ×2）與一般 motion 一樣一列，沒有工具欄與 `pick`／`put`／`setup`。
 - 分層 DAG：L1={B(offline), C}，L2 六個平行入口（D、sub2、cub40、sub3、cub10、cub11），L3={O}，L4=sub5；巢狀 cub30 ⊂ sub2 以 seq_no 定位在 F 之後。
-- 標記全覆蓋：general（A，`general_role=take_unit`）、offline（B）、cub only（10）、wcub only（20）、cub+wcub（11/21）、segment（dimm/screw）、station_pin（6）、merge_lock（K/M）、splittable（O）、role machine（L2/N2/P2）。
-- TMU 守恆：Σ MOST eff = 2 603.445 TMU = 93 724 ms = Σ LB（一人做）。
-- LB 端實跑通過（2026-09-11，LB @ 8ed7911）：reader、`validate_quantity_contract`、`GroupValidator`、`is_general_candidate`（task 1 → TRANSPORT）、`detect_merge_candidates`（恰 1 組：scanner acquire 4/8、release 6/10；torque_driver 因 `adjustable=0` 排除；electric_driver 因 Q>1 排除）。
+- 標記全覆蓋：general（A，`general_role=take_unit`，`action` 命中 LB 字典 `from cart`／`onto conveyor`）、offline（B）、cub only（10）、wcub only（20）、cub+wcub（11/21）、segment（dimm/screw）、station_pin（6）、role machine（L2/N2/P2）。
+- TMU 守恆：Σ MOST eff = 2 603.445 TMU = 93 724 ms = Σ LB（一人做）；`test_golden_tmu_conservation` 鎖住。
+- cub 內混 Q 的 segment 改寫（§3.4）不在這份 golden（各 group 的 Q 一致），見單元測試。
+- LB 端實跑（v1.3 之前）：2026-09-11，LB @ 8ed7911，reader、`validate_quantity_contract`、`GroupValidator`、`is_general_candidate`（task 1 → TRANSPORT）、`detect_merge_candidates` 通過。**已作廢的部分**：合併候選偵測與 `adjustable`／工具欄已從 LB 移除；v1.3 的驗證改用 LB v1.3.0 的 `CSVService.process_uploaded_file`（見 ADR-044 實作追記）。
 
 ## 怎麼用
 
 ```python
 fx = json.load(open("docs/lb-integration/fixtures/server_node_worksheet.json"))
 rows = [ProjectionRow.model_validate(r) for r in fx["rows"]]
-csv_text, report = project_to_lb_csv(rows, vocab=fx["vocab"], rs=build_from_seed_v2())
+result = project_rows(rows)   # ddm_v2.lb_projection.project
+csv_text = result.csv_text
 assert csv_text == open("docs/lb-integration/fixtures/server_node_tasks.expected.csv", encoding="utf-8").read()
 ```
 
-`slot_tmus` 在 fixture 內為靜態值；WP3 的引擎重算需要 `slot_inputs`——golden test 以 fixture 的 `slot_tmus`＋`repeat_counts` 走「靜態路徑」（`TmuDecomposer.from_breakdown`），另有 `test_lb_projection_engine_path.py` 用真 `slot_inputs` 走引擎路徑並斷言兩路徑相等。
+~~`slot_tmus` 在 fixture 內為靜態值；WP3 的引擎重算……「靜態路徑」／`test_lb_projection_engine_path.py` 兩路徑相等。~~ 已由 ADR-044 移除：沒有拆列就沒有 TMU 分解，投影只用 `total_tmu`（2026-12-21，依審查建議，Howard 授權）。
 
 ## 修改守則
 
@@ -82,3 +83,5 @@ assert csv_text == open("docs/lb-integration/fixtures/server_node_tasks.expected
 - 2026-09-12：修正 task 31 的 `predecessors`（移除傳遞冗餘邊 10→31；sub2 是單一 chain E→F→G→H，sink 為 12，Spec §5.5 要求傳遞縮減）。由 WP5 實作發現，架構師核可。LB 端驗證重跑通過。
 
 - L2（seq 15）／P2（seq 23）`lb_tags.machine_unattended: true`、N2（seq 19）`false`（ADR-035 D10 §3.4；`role_type=machine` 需 CM∧x≥1∧unattended==true）。expected CSV 僅 task 29 role_type=human；hints 快照 = 3 條 H_TOOL_DECOMPOSED（machine 三列已回答）。
+- 2026-12-21：ADR-044（`most-lb-csv-v1.3`）。輸入 fixture 拿掉 `vocab`、`object_vocab`、`tool_vocab`、`slot_tmus`、`repeat_counts`、`merge_lock`、`splittable`、`contract_version` 改 v1.3；expected CSV 重產為 24 列 × 20 欄（工具列合併成一列：WI-D／F／K／M 與 WI-I 各 1 列；task_id 重新編號；WI-I 的 `quantity` 由 8 變 1、`duration` 6 840 ms；其餘各列值不變）；hints 快照改 `[]`。`writeback_sample.json` 不動。
+- 2026-12-21：General 列 `action` 加角色前綴（ADR-044 追記）；expected CSV 的 task 1 `action` 改為 `Take the unit from the cart: take chassis from cart onto conveyor`，其餘不變。

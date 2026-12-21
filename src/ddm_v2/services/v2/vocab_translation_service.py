@@ -68,8 +68,8 @@ _CJK = re.compile("[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\
 _TRAILING_PUNCT = re.compile(r"[\s.。．,，、;；:：!！?？]+$")
 # 側表狀態 → 給前端的名稱
 _STATE_OF_STATUS = {"never_translated": "missing", "unreviewed": "machine", "stale": "stale", None: "reviewed"}
-# 工具（kind='tool'）不翻：LB 匯出以 `name_en` 產生 tool_id（lb_projection/tools.py），未覆核的機器譯名不能進 LB。
-# lb-projection 決定「只信已覆核譯名」之前維持排除。
+# 工具（kind='tool'）不翻（中文名稱的工具不翻英文）。ADR-044 起 LB 匯出不再用工具名產生 tool_id，
+# 這條排除原本的理由已不存在，但仍維持原行為，是否放開另行決定。
 EXCLUDED_KINDS = ("tool",)
 # 組成術語表時可用的狀態：已覆核，或沒有覆核紀錄（人填、匯入）；機器翻譯與過期的不用
 GLOSSARY_STATES = frozenset({"reviewed", "unverified", "original"})

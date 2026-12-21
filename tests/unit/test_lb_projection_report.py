@@ -16,21 +16,23 @@ _FX = pathlib.Path(__file__).resolve().parents[2] / "docs" / "lb-integration" / 
 
 
 def _report(include_tasks=False):
-    rows, vocab, _ = load_fixture(_FX)
-    res = project_rows(rows, vocab)
+    rows, _ = load_fixture(_FX)
+    res = project_rows(rows)
     return build_report(res, rows, include_tasks=include_tasks), rows
 
 
 def test_report_golden_shape():
     rep, rows = _report()
-    assert rep["tasks_out"] == 34
+    assert rep["tasks_out"] == 24
     assert len(rep["rows"]) == 24
     # 既有鍵（回歸 lb_export_report 形狀）
     for k in ("contract_version", "groups", "atomic_groups", "tool_episodes", "errors", "warnings"):
         assert k in rep
-    assert rep["contract_version"] == "most-lb-csv-v1.2"
+    assert rep["contract_version"] == "most-lb-csv-v1.3"
+    assert rep["tool_episodes"] == []  # ADR-044：恆 []，形狀保留
     # 加法鍵
     assert "rows" in rep and "hints" in rep
+    assert rep["duration_unit"] == "ms"  # 固定欄：LB 部署的 CSV_INPUT_TIME_UNIT 須為 ms
 
 
 def test_report_general_row_flag():
@@ -40,13 +42,15 @@ def test_report_general_row_flag():
     assert a["general_role"] == "take_unit"
 
 
-def test_report_electric_driver_row_parts_and_repeat():
+def test_report_electric_driver_row_is_one_task() -> None:
     rep, _rows = _report()
-    # seq9 = electric_driver, 3 列 acquire/use/release, repeat_n=8
+    # seq9 = 電動起子 repeat×8：一個 motion 一列，repeat 算進 duration（ADR-044）
     e = next(r for r in rep["rows"] if r["wi_row_id"].endswith("000000000009"))
-    assert e["parts"] == ["acquire", "use", "release"]
-    assert e["repeat_n"] == 8
-    assert e["tool_id"] == "electric_driver"
+    assert e["parts"] == ["single"]
+    assert e["task_ids"] == [9]
+    assert e["quantity"] == 1
+    assert e["duration_ms_total"] == 6840
+    assert e["tool_id"] is None and e["repeat_n"] is None
 
 
 def test_report_include_tasks_key_order():
@@ -55,8 +59,8 @@ def test_report_include_tasks_key_order():
     assert list(rep["tasks"][0].keys()) == list(COLUMNS)
 
 
-def test_report_non_tool_row_parts_use():
+def test_report_lot_row_multiplies_cyclic() -> None:
     rep, _rows = _report()
-    c = next(r for r in rep["rows"] if r["wi_row_id"].endswith("000000000003"))  # 非工具列
-    assert c["parts"] == ["use"]
-    assert c["repeat_n"] is None
+    g = next(r for r in rep["rows"] if r["wi_row_id"].endswith("000000000007"))  # DIMM frequency=8
+    assert (g["quantity"], g["qty_scope"]) == (8, "cyclic")
+    assert g["duration_ms_total"] == 2376 * 8

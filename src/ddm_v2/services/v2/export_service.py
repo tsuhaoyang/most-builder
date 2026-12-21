@@ -16,13 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ValidationError
 from ddm_v2.lb_projection.emit import CONTRACT_VERSION
-from ddm_v2.lb_projection.models import ProjectionVocab
 from ddm_v2.lb_projection.project import ProjectionResult, project_rows
 from ddm_v2.models.v2.audit import WorkflowAuditLog
 from ddm_v2.models.v2.org import Product, Site, Sku
-from ddm_v2.models.v2.vocab import WorkVocabItem
-from ddm_v2.models.v2.worksheet import MostCycle, MostWorksheet, ProcessVersion
-from ddm_v2.most_engine.providers import load_rule_set_from_db
+from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
 from ddm_v2.most_engine.rule_set_data import TMU_TO_SEC
 from ddm_v2.services.v2.worksheet_service import WorksheetNotFound, read_worksheet
 
@@ -37,8 +34,10 @@ class LbExportBlocked(ValidationError):
         detail = {
             "code": ErrorCode.LB_EXPORT_BLOCKED.value,
             "count": len(errors),
-            "errors": [{"code": e.code, "wi_row_id": e.wi_row_id, "message": e.message} for e in errors],
-            "warnings": [{"code": w.code, "wi_row_id": w.wi_row_id, "message": w.message} for w in warnings],
+            "errors": [{"code": e.code, "wi_row_id": e.wi_row_id, "message": e.message, "params": e.params} for e in errors],
+            "warnings": [
+                {"code": w.code, "wi_row_id": w.wi_row_id, "message": w.message, "params": w.params} for w in warnings
+            ],
         }
         super().__init__(f"LB 匯出被擋：{len(errors)} 個錯誤需先修正", detail=detail)
 
@@ -113,48 +112,10 @@ async def to_excel_bytes(session: AsyncSession, ws_id: uuid.UUID) -> bytes:
     return buf.getvalue()
 
 
-async def _load_vocab(session: AsyncSession) -> dict[str, ProjectionVocab]:
-    """vocab_id(str) → ProjectionVocab(kind, name_en)。SQLAlchemy 只在 service 層（投影層不 import）。"""
-    res = await session.execute(select(WorkVocabItem))
-    out: dict[str, ProjectionVocab] = {}
-    for v in res.scalars().all():
-        out[str(v.id)] = ProjectionVocab(kind=v.kind, name_en=v.name_en)
-    return out
-
-
-async def _load_rs_by_row(session: AsyncSession, ws_id: uuid.UUID) -> dict[str, Any]:
-    """wi_row_id(str) → RuleSetData（逐列 most_cycles.rule_set_id → code → load_rule_set_from_db）。
-
-    同 worksheet 多個 rule_set 版本時逐列取（reminder #2）；以 code 快取避免重複載入。
-    """
-    from ddm_v2.models.v2.rule_set import RuleSet
-    from ddm_v2.models.v2.worksheet import WiRow
-
-    cycles = (
-        await session.execute(
-            select(MostCycle).join(WiRow, MostCycle.wi_row_id == WiRow.id).where(WiRow.worksheet_id == ws_id)
-        )
-    ).scalars().all()
-    rs_cache: dict[str, Any] = {}
-    out: dict[str, Any] = {}
-    for cyc in cycles:
-        code = rs_cache.get(f"__code__{cyc.rule_set_id}")
-        if code is None:
-            rsobj = await session.get(RuleSet, cyc.rule_set_id)
-            code = rsobj.code if rsobj else None
-            rs_cache[f"__code__{cyc.rule_set_id}"] = code
-        if code is None:
-            continue
-        if code not in rs_cache:
-            rs_cache[code] = await load_rule_set_from_db(session, code)
-        out[str(cyc.wi_row_id)] = rs_cache[code]
-    return out
-
-
 async def _project(
     session: AsyncSession, ws_id: uuid.UUID, data: dict[str, Any] | None = None
 ) -> tuple[ProjectionResult, list]:
-    """組裝 vocab＋rs（service 層）→ 呼叫投影層 project_rows。回 (result, proj_rows)。投影層不碰 DB。
+    """讀 worksheet → 呼叫投影層 project_rows。回 (result, proj_rows)。投影層不碰 DB。
 
     data：呼叫端已讀好的 read_worksheet 結果（省一次重讀）；None 則自行讀。
     """
@@ -162,19 +123,16 @@ async def _project(
 
     if data is None:
         data = await read_worksheet(session, ws_id)
-    vocab = await _load_vocab(session)
-    proj_rows = rows_from_worksheet(data, vocab)
-    rs_by_row = await _load_rs_by_row(session, ws_id)
+    proj_rows = rows_from_worksheet(data)
     slot_inputs_by_row = {
         pr.wi_row_id: pr.cycle.slot_inputs for pr in proj_rows if pr.cycle.slot_inputs
     }
-    default_rs = next(iter(rs_by_row.values()), None)
-    result = project_rows(proj_rows, vocab, rs=default_rs, slot_inputs_by_row=slot_inputs_by_row)
+    result = project_rows(proj_rows, slot_inputs_by_row=slot_inputs_by_row)
     return result, proj_rows
 
 
 async def to_lb_csv(session: AsyncSession, ws_id: uuid.UUID) -> str:
-    """投影層 24 欄 task CSV（ADR-035）。有 E 碼 → LbExportBlocked（擋匯出）。
+    """投影層 20 欄 task CSV（ADR-035、ADR-044）。有 E 碼 → LbExportBlocked（擋匯出）。
 
     移除 machine_count／manpower 與所有 Level dump 欄（D16）：改由 project_rows 產出契約 CSV。
     """
@@ -203,7 +161,7 @@ async def projected_quantities(
     out: dict[str, int] = {}
     for t in result.tasks:
         if t.quantity > 1:
-            out[t.source_wi_row_id] = max(out.get(t.source_wi_row_id, 0), t.quantity)
+            out[t.source_wi_row_id] = t.quantity
     return ProjectedQuantities(by_row=out, error_codes=sorted({e.code for e in result.errors}))
 
 
@@ -229,12 +187,9 @@ async def lb_preview_report(
     if ws is None:
         raise WorksheetNotFound(str(ws_id))
     computed, _ctx = await compute_rows_for_save(session, ws, payload)  # 純計算，不寫 DB
-    vocab = await _load_vocab(session)
-    proj_rows = rows_from_save_payload(computed, vocab)
+    proj_rows = rows_from_save_payload(computed)
     slot_inputs_by_row = {pr.wi_row_id: pr.cycle.slot_inputs for pr in proj_rows if pr.cycle.slot_inputs}
-    rs_by_row = await _load_rs_by_row(session, ws_id)
-    default_rs = next(iter(rs_by_row.values()), None)
-    result = project_rows(proj_rows, vocab, rs=default_rs, slot_inputs_by_row=slot_inputs_by_row)
+    result = project_rows(proj_rows, slot_inputs_by_row=slot_inputs_by_row)
     report = build_report(result, proj_rows, include_tasks=include_tasks)
     report["worksheet_id"] = str(ws_id)
     report["preview"] = True
@@ -253,7 +208,7 @@ async def lb_api_payload(session: AsyncSession, ws_id: uuid.UUID) -> dict[str, A
         "status": "interface-ready",
         "contract_version": CONTRACT_VERSION,
         "csv": result.csv_text,
-        "tasks": [to_row(t) for t in result.tasks],  # 24 欄 dict（順序＝COLUMNS）
+        "tasks": [to_row(t) for t in result.tasks],  # 20 欄 dict（順序＝COLUMNS）
         "report": report,
     }
 

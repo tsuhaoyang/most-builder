@@ -11,31 +11,17 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-# ADR-043 D1 的新類別；舊類別保留給既有的契約測試 fixture（判斷只看 `kind == "tool"`，兩者語意相同）
-VocabKind = Literal["part", "tool", "place", "hand", "object", "component", "from", "to"]
 GeneralRole = Literal["take_unit", "scanner", "transport"]
 
 
-class ProjectionVocab(BaseModel):
-    """詞彙查表項：kind 決定是否為工具（Spec §1 tool-held、§4）；name_en → tool_id。"""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: VocabKind
-    name_en: str | None = None
-
-
 class ProjectionCycle(BaseModel):
-    """一個 motion 的七格 cycle 快照。
+    """一個 motion 的 cycle 快照（ADR-044 起一個 motion 一列，不再依七格拆列，時間只用 `total_tmu`）。
 
-    `slot_tmus`：7 格 TMU（已含 repeat，＝引擎 `computed.breakdown[].tmu`）。
-    `repeat_counts`：slot index 字串 → N（如 `{"3":8,"4":8,"5":8}`；G2/P5/M3/X4/I5）。
-    `slot_inputs`：引擎路徑（WP3 `decompose_engine`）用；fixture 走靜態路徑可缺。
+    `slot_inputs`：附錄 A 的 action_type 推導用；fixture 可缺。
     """
 
     model_config = ConfigDict(extra="forbid")
     seq_kind: Literal["GM", "CM"]
-    slot_tmus: list[float] = Field(min_length=7, max_length=7)
-    repeat_counts: dict[str, int] = Field(default_factory=dict)
     x_seconds: float = 0.0
     total_tmu: float
     tech_line: str | None = None
@@ -64,13 +50,11 @@ class ProjectionTags(BaseModel):
     model_config = ConfigDict(extra="forbid")
     is_general: bool = False
     general_role: GeneralRole | None = None
-    action_type: str | None = None  # IE 標定的動作類型（ruling B, 2026-09-12）；非 tool/general 列的 §6 ③ 級來源
+    action_type: str | None = None  # IE 標定的動作類型（ruling B, 2026-09-12）；非 general 列的 §6 ② 級來源
     offline: bool = False
     worker_cub: str | None = None
     segment: str | None = None
     station_pin: int | None = None
-    merge_lock: bool = False
-    splittable: bool = False
     machine_unattended: bool | None = None  # 三態（ADR-035 D10 §3.4）
 
 
@@ -84,8 +68,6 @@ class ProjectionRow(BaseModel):
     sub_activity: str | None = None
     key_parts: str | None = None
     hand: str | None = None
-    object_vocab: str | None = None  # vocab key（fixture）或 vocab_id（DB）
-    tool_vocab: str | None = None
     frequency: float = 1.0
     simo_group_id: str | None = None
     cycle: ProjectionCycle
@@ -94,11 +76,9 @@ class ProjectionRow(BaseModel):
 
 
 __all__ = [
-    "ProjectionVocab",
     "ProjectionCycle",
     "ProjectionLevel",
     "ProjectionTags",
     "ProjectionRow",
-    "VocabKind",
     "GeneralRole",
 ]

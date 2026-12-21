@@ -1,11 +1,10 @@
 """mappers：group / atomic / duration_ms / action_type / role_type / part_id（Spec §6、附錄 A）。
 
-action_type 五級優先序（ruling B, 2026-09-12；Spec §6）：
- ① acquire→`pick`、release→`put`（恆值）
- ② general → general_role 映射（take_unit→take／scanner→scan／transport→transport）
- ③ `lb_tags.action_type`（IE 標定；golden 走這級）
- ④ 附錄 A（只在有 slot_inputs 時可跑）
- ⑤ `op` ＋ W_ACTION_TYPE_FALLBACK
+action_type 四級優先序（ruling B, 2026-09-12；ADR-044 起不再有 acquire／release 的 `pick`／`put`；Spec §6）：
+ ① general → general_role 映射（take_unit→take／scanner→scan／transport→transport）
+ ② `lb_tags.action_type`（IE 標定；golden 走這級）
+ ③ 附錄 A（只在有 slot_inputs 時可跑）
+ ④ `op` ＋ W_ACTION_TYPE_FALLBACK
 """
 from __future__ import annotations
 
@@ -32,17 +31,28 @@ def part_id(row: ProjectionRow) -> str | None:
     return row.key_parts
 
 
-def group_id(row: ProjectionRow, quantity: int) -> tuple[int | None, list[ProjectionError]]:
-    """cub\\d+ → 數字；Q>1 且無 cub → 9000+seq_no ＋ W_AUTO_GROUP_FOR_LOT；否則空（Spec §6）。"""
-    warns: list[ProjectionError] = []
+SYNTHETIC_GROUP_BASE = 9000  # Q>1 且無 cub 時合成 group＝9000+seq_no；cub 編號 ≥ 9000 會撞號（E_GROUP_ID_RESERVED）
+
+
+def cub_number(row: ProjectionRow) -> int | None:
+    """`cub\\d+` → 數字；非 cub（sub、空）→ None。"""
     cs = (row.level.countersignature or "").strip()
     if cs.startswith("cub"):
         m = _CS_NUM.search(cs)
         if m:
-            return int(m.group(1)), warns
+            return int(m.group(1))
+    return None
+
+
+def group_id(row: ProjectionRow, quantity: int) -> tuple[int | None, list[ProjectionError]]:
+    """cub\\d+ → 數字；Q>1 且無 cub → 9000+seq_no ＋ W_AUTO_GROUP_FOR_LOT；否則空（Spec §6）。"""
+    warns: list[ProjectionError] = []
+    cub = cub_number(row)
+    if cub is not None:
+        return cub, warns
     if quantity > 1:
-        warns.append(ProjectionError(W_AUTO_GROUP_FOR_LOT, row.wi_row_id, f"Q>1 無 cub，合成 group {9000 + row.seq_no}"))
-        return 9000 + row.seq_no, warns
+        warns.append(ProjectionError(W_AUTO_GROUP_FOR_LOT, row.wi_row_id, f"Q>1 無 cub，合成 group {SYNTHETIC_GROUP_BASE + row.seq_no}"))
+        return SYNTHETIC_GROUP_BASE + row.seq_no, warns
     return None, warns
 
 
@@ -69,30 +79,24 @@ def role_type(row: ProjectionRow) -> str:
 
 def action_type(
     row: ProjectionRow,
-    tool_action: str | None,
     slot_inputs: dict[str, Any] | None = None,
 ) -> tuple[str, list[ProjectionError]]:
-    """五級優先序（ruling B；Spec §6、附錄 A）。"""
+    """四級優先序（ruling B；Spec §6、附錄 A）。"""
     warns: list[ProjectionError] = []
-    # ① acquire/release 恆值
-    if tool_action == "acquire":
-        return "pick", warns
-    if tool_action == "release":
-        return "put", warns
-    # ② general
+    # ① general
     if row.lb_tags.is_general:
         gr = row.lb_tags.general_role
         if gr and gr in _GENERAL_ROLE_ACTION:
             return _GENERAL_ROLE_ACTION[gr], warns
-    # ③ lb_tags.action_type（IE 標定）
+    # ② lb_tags.action_type（IE 標定）
     if row.lb_tags.action_type:
         return row.lb_tags.action_type, warns
-    # ④ 附錄 A（只在有 slot_inputs 時）
+    # ③ 附錄 A（只在有 slot_inputs 時）
     if slot_inputs is not None:
         derived = _appendix_a(row, slot_inputs)
         if derived:
             return derived, warns
-    # ⑤ fallback
+    # ④ fallback
     warns.append(ProjectionError(W_ACTION_TYPE_FALLBACK, row.wi_row_id, "無 action_type 來源，回退 op"))
     return "op", warns
 
@@ -137,4 +141,4 @@ def _appendix_a(row: ProjectionRow, slot_inputs: dict[str, Any]) -> str | None:
     return "pick" if p_base == "p_hold" else "place"
 
 
-__all__ = ["duration_ms", "part_id", "group_id", "atomic_id", "role_type", "action_type"]
+__all__ = ["duration_ms", "part_id", "cub_number", "group_id", "atomic_id", "role_type", "action_type", "SYNTHETIC_GROUP_BASE"]

@@ -391,7 +391,8 @@ def _motion_units(rs: list[RowPlacement]) -> tuple[int | None, UnitsSource | Non
 
     LB 的 setup 列 units 是 used（0／1，跨 worker 加總＝經手人數），不是件數（LB ADR-008 D3）——不能跨列加總
     （舊做法把工具 1/8/1 加成 10）。每列先逐 worker 加總，再：
-    - payload 有 qty_scope（LB 加欄後）→ 取 cyclic 列的值（持工具 F>1 三列皆 cyclic、值相同，取最大）。
+    - payload 有 qty_scope（LB 加欄後）→ 取 cyclic 列的值（v1.2 以前的快照，持工具 F>1 三列皆 cyclic、值相同，取最大；
+      v1.3 起一個 motion 一列，但舊快照仍可能被讀到，邏輯不動）。
     - 沒有（舊快照／LB 尚未加欄）→ 退回各列取最大值（cyclic 列 Σ＝Q ≥ setup 列 Σ＝k），標為推算值。
     Q＝1 的列 LB 不帶 units → (None, None)。
     """
@@ -802,18 +803,15 @@ def _jsonable_err(err: Any) -> dict[str, Any]:
 def _projection_raises() -> tuple[type[Exception], ...]:
     """投影層**直接拋出**（而非收集進 `ProjectionResult.errors`）的例外——根因見 BL-ENG-2。
 
-    實際逃得出投影的是前三類；`PrecedenceError` 在 `project_rows` 內就被接住轉成收集型 E，
+    ADR-044 移除工具與拆列後，只剩 `PrecedenceError`；它在 `project_rows` 內就被接住轉成收集型 E，
     這裡仍列著它只是縱深（留著無害）。
 
     收斂根因前，每個呼叫投影的路徑都要各自降級（不得讓端點落成無信封 500）；這裡是那份清單的單一來源。
     延遲 import：投影層不該在 service 匯入時被拉進來。
     """
     from ddm_v2.lb_projection.precedence import PrecedenceError
-    from ddm_v2.lb_projection.quantity import QuantityError
-    from ddm_v2.lb_projection.tmu import TmuDecompositionError
-    from ddm_v2.lb_projection.tools import ToolResolveError
 
-    return (QuantityError, ToolResolveError, TmuDecompositionError, PrecedenceError)
+    return (PrecedenceError,)
 
 
 async def _units_baseline(
@@ -822,7 +820,7 @@ async def _units_baseline(
     """件數比對基準＝MOST 目前投影出的 Q。回 (projected_quantity, {status, reasons})。
 
     - 一律投影（不從 LB 缺值推論「全為 Q=1」）；投影沒有任何 Q>1 → not_needed。
-    - 投影拋出（持工具 F>1 且 N>1、非整數 frequency、工具解析、TMU 分解）或收集到 E 碼 → unavailable＋E 碼：
+    - 投影拋出（`PrecedenceError`）或收集到 E 碼 → unavailable＋E 碼：
       件數不比，但明確標示，回寫端點本身不因 MOST 端工序暫時投影不出來而失敗。
     """
     from ddm_v2.services.v2 import export_service as exp

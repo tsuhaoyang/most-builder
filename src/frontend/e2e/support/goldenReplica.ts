@@ -1,8 +1,8 @@
 /**
  * 黃金複本（ADR-035 D10 §8.3）：以真實 CycleIn 建 24 列，對應 server_node_worksheet.json 結構
- * （同 seq_kind／tool／frequency／repeat 格位／x_seconds／level／lb_tags）。複本 TMU 與黃金不同
- * （DoD-1 排除 duration 欄），但 22 欄語意逐欄相等。
- * 需先以 API 建 vocab（tool 帶 name_en：scanner／electric driver／torque driver；object/component 若干）。
+ * （同 seq_kind／frequency／repeat 格位／x_seconds／level／lb_tags）。複本 TMU 與黃金不同
+ * （DoD-1 排除 duration 欄），但其餘 20 欄語意逐欄相等（ADR-044：一個 motion 一列，沒有工具拆列）。
+ * 需先以 API 建 vocab（object/component 若干）。
  * 列 id 一律隨機（wi_rows.id 是全域主鍵）；要和 fixture 對照時，由呼叫端依 seq_no 改寫 fixture 那一側。
  */
 import type { APIRequestContext } from '@playwright/test'
@@ -14,15 +14,10 @@ const AUTH = { 'X-Username': 'IEC141289' }
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 export const FIXTURES_DIR = path.resolve(HERE, '..', '..', '..', '..', 'docs', 'lb-integration', 'fixtures')
 
-const TOOLS = [
-  { key: 'scanner', name_en: 'scanner' },
-  { key: 'electric_driver', name_en: 'electric driver' },
-  { key: 'torque_driver', name_en: 'torque driver' },
-]
 const OBJECTS = ['motherboard', 'chassis', 'board']
 const COMPONENTS = ['screw', 'cpu', 'dimm', 'hdd', 'io_shield', 'backplane']
 
-export interface ReplicaVocab { tools: Record<string, string>; objects: Record<string, string>; components: Record<string, string> }
+export interface ReplicaVocab { objects: Record<string, string>; components: Record<string, string> }
 
 export async function ensureReplicaVocab(request: APIRequestContext): Promise<ReplicaVocab> {
   const existing = (await (await request.get('/api/v2/vocab', { headers: AUTH })).json()) as Array<{ id: string; kind: string; name_en: string | null }>
@@ -36,13 +31,11 @@ export async function ensureReplicaVocab(request: APIRequestContext): Promise<Re
     byNameEn.set(name_en.toLowerCase(), id)
     return id
   }
-  const tools: Record<string, string> = {}
-  for (const t of TOOLS) tools[t.key] = await ensure('tool', t.name_en, t.key)
   const objects: Record<string, string> = {}
   for (const o of OBJECTS) objects[o] = await ensure('object', o, o)
   const components: Record<string, string> = {}
   for (const c of COMPONENTS) components[c] = await ensure('component', c, c)
-  return { tools, objects, components }
+  return { objects, components }
 }
 
 const RS = 'MINIMOST_FACTORY_V2'
@@ -67,11 +60,11 @@ const cm = (opts: { xSeconds?: number; useRepeat?: number; iRepeatOnly?: number 
 }
 
 interface Spec {
-  letter: string; seq: 'GM' | 'CM'; obj?: string | null; tool?: string | null; freq?: number
+  letter: string; seq: 'GM' | 'CM'; obj?: string | null; freq?: number
   xs?: number; useRepeat?: number; iRepeatOnly?: number; sub?: string
   level?: string; cs?: string; par?: string; ord?: number
   general?: boolean; role?: string; offline?: boolean; segment?: string; wcub?: string; mu?: boolean | null
-  mergeLock?: boolean; pin?: number
+  pin?: number
 }
 
 // action_type（IE 標籤，ruling B）per motion（golden 值；A=general 由 general_role 推 take）
@@ -102,20 +95,20 @@ const SPECS: Spec[] = [
   { letter: 'A', seq: 'GM', obj: 'chassis', level: '1', general: true, role: 'take_unit' },
   { letter: 'B', seq: 'GM', obj: 'screw', level: '1', offline: true },
   { letter: 'C', seq: 'GM', obj: 'motherboard', level: '1' },
-  { letter: 'D', seq: 'CM', obj: 'motherboard', tool: 'scanner', level: '2' },
+  { letter: 'D', seq: 'CM', obj: 'motherboard', level: '2' },
   { letter: 'E', seq: 'GM', obj: 'cpu', level: '2', cs: 'sub2', ord: 1 },
-  { letter: 'F', seq: 'CM', obj: 'cpu', tool: 'scanner', cs: 'sub2', ord: 2 },
+  { letter: 'F', seq: 'CM', obj: 'cpu', cs: 'sub2', ord: 2 },
   { letter: 'G', seq: 'GM', obj: 'dimm', freq: 8, level: '2', cs: 'cub30', par: 'sub2', ord: 1, segment: 'dimm' },
   { letter: 'H', seq: 'GM', obj: 'dimm', freq: 8, cs: 'cub30', par: 'sub2', ord: 2, segment: 'dimm' },
-  { letter: 'I', seq: 'CM', obj: 'screw', tool: 'electric_driver', xs: 0.216, useRepeat: 8, level: '2', cs: 'cub40', ord: 1, segment: 'screw' },
+  { letter: 'I', seq: 'CM', obj: 'screw', xs: 0.216, useRepeat: 8, level: '2', cs: 'cub40', ord: 1, segment: 'screw' },
   { letter: 'J1', seq: 'GM', obj: 'hdd', level: '2', cs: 'sub3', ord: 1, wcub: 'wcub20' },
   { letter: 'J2', seq: 'CM', obj: 'hdd', cs: 'sub3', ord: 2, wcub: 'wcub20' },
   { letter: 'J3', seq: 'CM', obj: 'hdd', cs: 'sub3', ord: 3, wcub: 'wcub20' },
-  { letter: 'K', seq: 'CM', obj: 'screw', tool: 'torque_driver', xs: 0.216, cs: 'sub3', ord: 4, mergeLock: true },
+  { letter: 'K', seq: 'CM', obj: 'screw', xs: 0.216, cs: 'sub3', ord: 4 },
   { letter: 'L1', seq: 'GM', obj: 'backplane', level: '2', cs: 'cub10', ord: 1 },
   { letter: 'L2', seq: 'CM', obj: 'backplane', xs: 3.0, cs: 'cub10', ord: 2, mu: true },
   { letter: 'L3', seq: 'GM', obj: 'backplane', cs: 'cub10', ord: 3 },
-  { letter: 'M', seq: 'CM', obj: 'screw', tool: 'torque_driver', xs: 0.216, cs: 'cub10', ord: 4, mergeLock: true },
+  { letter: 'M', seq: 'CM', obj: 'screw', xs: 0.216, cs: 'cub10', ord: 4 },
   { letter: 'N1', seq: 'GM', obj: 'io_shield', level: '2', cs: 'cub11', ord: 1, wcub: 'wcub21' },
   { letter: 'N2', seq: 'CM', obj: 'io_shield', xs: 2.0, cs: 'cub11', ord: 2, wcub: 'wcub21', mu: false },
   { letter: 'N3', seq: 'GM', obj: 'io_shield', cs: 'cub11', ord: 3, wcub: 'wcub21' },
@@ -141,14 +134,14 @@ export const GOLDEN_LETTERS: readonly string[] = SPECS.map(s => s.letter)
 export interface GoldenRow {
   id: string; seq_no: number; hand: string
   sub_activity: string | null; key_parts: string | null
-  object_vocab_id: string | null; tool_vocab_id: string | null
+  object_vocab_id: string | null
   frequency: number; wi_group: string | null
   cycle: Record<string, unknown>
   // 鍵名與型別跟著後端 LevelFieldsIn（api.d.ts 由 OpenAPI 產）走，後端改名時 typecheck:e2e 會紅。
   level: Pick<components['schemas']['LevelFieldsIn'],
     'ascription' | 'level' | 'countersignature' | 'parent_countersignature' | 'order'
     | 'is_general' | 'general_role' | 'offline' | 'segment' | 'worker_cub'
-    | 'station_pin' | 'merge_lock' | 'machine_unattended' | 'action_type'>
+    | 'station_pin' | 'machine_unattended' | 'action_type'>
 }
 
 export function buildGoldenRows(vocab: ReplicaVocab): GoldenRow[] {
@@ -161,7 +154,6 @@ export function buildGoldenRows(vocab: ReplicaVocab): GoldenRow[] {
     sub_activity: STATION[s.letter] ?? null,
     key_parts: PART[s.letter] ?? null,
     object_vocab_id: vidOf(s.obj),
-    tool_vocab_id: s.tool ? vocab.tools[s.tool] : null,
     frequency: s.freq ?? 1,
     wi_group: JOB_NAME[s.letter] ?? null,
     cycle: s.seq === 'GM' ? gm() : cm({ xSeconds: s.xs, useRepeat: s.useRepeat, iRepeatOnly: s.iRepeatOnly }),
@@ -171,7 +163,7 @@ export function buildGoldenRows(vocab: ReplicaVocab): GoldenRow[] {
       countersignature: s.cs ?? null, parent_countersignature: s.par ?? null, order: s.ord ?? null,
       is_general: !!s.general, general_role: s.role ?? null,
       offline: !!s.offline, segment: s.segment ?? null, worker_cub: s.wcub ?? null,
-      station_pin: s.pin ?? null, merge_lock: !!s.mergeLock,
+      station_pin: s.pin ?? null,
       machine_unattended: s.mu ?? null,
       action_type: ACTION[s.letter] ?? null,
     },

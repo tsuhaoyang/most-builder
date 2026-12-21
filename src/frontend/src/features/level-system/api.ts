@@ -16,8 +16,11 @@ export interface LbReportDiag { code: string; wi_row_id: string | null; message:
 export interface LbReportRow {
   wi_row_id: string
   task_ids: number[]
+  /** ADR-044 起恒 null（不再有工具拆列）；鍵保留為加法相容（ADR-011） */
   tool_id: string | null
+  /** 恒 ['single'] */
   parts: string[]
+  /** 恒 null */
   repeat_n: number | null
   frequency: number
   quantity: number
@@ -33,6 +36,8 @@ export interface LbHint { kind: string; key: string; wi_row_ids: string[]; param
 export type LbTaskRow = Record<string, unknown>
 export interface LbReport {
   contract_version: string
+  /** CSV `duration` 的單位（固定 'ms'）；LB 部署的 CSV_INPUT_TIME_UNIT 必須是 ms。舊報告可能沒有。 */
+  duration_unit?: string
   tasks_out: number
   groups: Record<string, number[]>
   atomic_groups: Record<string, number[]>

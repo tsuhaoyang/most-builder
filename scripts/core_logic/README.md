@@ -20,9 +20,10 @@ python3 scripts/core_logic/level_system_validator.py
 ## 跨 repo：LB 投影驗證（ADR-035 / WP10）
 
 `scripts/lb_projection_check.py --csv <path> [--lb-repo <path>]`：把投影層產出的 task CSV 餵給 LB 端真程式
-（reader → `validate_quantity_contract(MULTI_LINE)` → `GroupValidator` → `is_general_candidate` → merge 候選偵測），
-印 groups／atomic／general／merge。LB repo 不存在 → SKIP、exit 0（跨 repo，CI 不強制）。
-golden 預期：groups {30,40,10,11}、atomic {20,21}、general [1]→TAKE_UNIT、merge 恰 1 組 scanner（acquire 4/8、release 6/10）。
+（reader → `validate_quantity_contract(MULTI_LINE)` → `GroupValidator` → `is_general_candidate`），
+印 groups／atomic／general。LB repo 不存在 → SKIP、exit 0（跨 repo，CI 不強制）。
+golden 預期：groups {30,40,10,11}、atomic {20,21}、general [1]→TAKE_UNIT。
+（ADR-044：v1.3 沒有工具欄，LB 也已移除合併候選偵測，merge 檢查已拿掉。）
 
 ## 設計原則
 

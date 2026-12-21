@@ -1,14 +1,14 @@
 """PrecedenceProjector：分層 DAG 投影（Spec §5）。
 
 不得沿用 level.build_output().precedence_edges（實作書 §6#4）。層間邊＝ hi_Y < lo_X 偏序的傳遞縮減，
-由 Y 的 sink 連 X 的 source。chain 內相鄰項連邊；tool motion 拆出的 acquire→use→release 是內部鏈。
-巢狀 cub 區塊插入位置＝成員最小 seq_no（Spec §5.3）。`a/b` → E_LEVEL_DISCRETE_UNSUPPORTED。
-編號：Kahn，就緒集合以 (seq_no, part_index) 最小優先（Spec §5.9）。
+由 Y 的最後一個 motion 連 X 的第一個 motion；chain 內相鄰項連邊。ADR-044 起一個 motion 一列，
+沒有拆列的內部鏈。巢狀 cub 區塊插入位置＝成員最小 seq_no（Spec §5.3）。`a/b` → E_LEVEL_DISCRETE_UNSUPPORTED。
+編號：Kahn，就緒集合以 seq_no 最小優先（Spec §5.9）。
 """
 from __future__ import annotations
 
 import heapq
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from ddm_v2.lb_projection.errors import (
     E_LEVEL_DISCRETE_UNSUPPORTED,
@@ -16,42 +16,12 @@ from ddm_v2.lb_projection.errors import (
     ProjectionError,
 )
 from ddm_v2.lb_projection.models import ProjectionRow
-from ddm_v2.lb_projection.tools import MotionPlan
-
-_PART_INDEX = {"acquire": 0, "use": 1, "release": 2}
 
 
 class PrecedenceError(Exception):
     def __init__(self, err: ProjectionError) -> None:
         super().__init__(err.message)
         self.err = err
-
-
-@dataclass(frozen=True)
-class TaskNode:
-    """拆列後的一個 task 節點：motion 的一個 part。"""
-
-    wi_row_id: str
-    seq_no: int
-    part: str  # acquire/use/release
-    part_index: int
-
-
-@dataclass
-class MotionUnit:
-    """一個 motion 拆列後的節點串（source=第一列、sink=最後列），及其內部鏈邊。"""
-
-    row: ProjectionRow
-    nodes: list[TaskNode]
-    internal_edges: list[tuple[TaskNode, TaskNode]] = field(default_factory=list)
-
-    @property
-    def source(self) -> TaskNode:
-        return self.nodes[0]
-
-    @property
-    def sink(self) -> TaskNode:
-        return self.nodes[-1]
 
 
 def _parse_level_set(level: str, wi_row_id: str | None) -> set[int]:
@@ -65,19 +35,6 @@ def _parse_level_set(level: str, wi_row_id: str | None) -> set[int]:
     return {int(s)}
 
 
-def build_motion_units(plans: list[MotionPlan]) -> dict[str, MotionUnit]:
-    """MotionPlan（WP4）→ 每 motion 的 TaskNode 串 + 內部鏈邊（wi_row_id 索引）。"""
-    units: dict[str, MotionUnit] = {}
-    for p in plans:
-        nodes = [
-            TaskNode(p.row.wi_row_id, p.row.seq_no, part, _PART_INDEX[part])
-            for part in p.parts
-        ]
-        edges = [(nodes[i], nodes[i + 1]) for i in range(len(nodes) - 1)]
-        units[p.row.wi_row_id] = MotionUnit(row=p.row, nodes=nodes, internal_edges=edges)
-    return units
-
-
 @dataclass
 class Chain:
     """一個執行序列：standalone motion 自成一 chain，或群組（含巢狀區塊）依 order 展開。"""
@@ -87,11 +44,13 @@ class Chain:
     lo: int
     hi: int
 
-    def source_of(self, units: dict[str, MotionUnit]) -> TaskNode:
-        return units[self.ordered_row_ids[0]].source
+    @property
+    def source(self) -> str:
+        return self.ordered_row_ids[0]
 
-    def sink_of(self, units: dict[str, MotionUnit]) -> TaskNode:
-        return units[self.ordered_row_ids[-1]].sink
+    @property
+    def sink(self) -> str:
+        return self.ordered_row_ids[-1]
 
 
 def build_chains(rows: list[ProjectionRow]) -> list[Chain]:
@@ -165,41 +124,25 @@ def _transitive_reduction(chains: list[Chain]) -> list[tuple[int, int]]:
     return [(y, x) for y in range(n) for x in range(n) if red[y][x]]
 
 
-def project_precedence(
-    rows: list[ProjectionRow], plans: list[MotionPlan]
-) -> tuple[dict[str, int], list[ProjectionError]]:
-    """回 (task_id_by_node_key, warnings)。node_key = f'{wi_row_id}:{part}'。
+def project_precedence(rows: list[ProjectionRow]) -> tuple[dict[str, int], list[tuple[str, str]]]:
+    """回 ({wi_row_id: task_id}, edges)。edges＝(前置 wi_row_id, 後繼 wi_row_id)，已含 chain 內與層間邊。
 
-    先跑 level.validate gate；再構 chains、層邊、chain 內邊、內部鏈邊，Kahn 編號。
+    先跑 level.validate gate；再構 chains、層邊、chain 內邊，Kahn 編號。SIMO 從屬列不輸出（Spec §2）。
     """
-    warnings: list[ProjectionError] = []
     _level_gate(rows)
 
-    units = build_motion_units(plans)
     chains = build_chains(rows)
-
-    # 節點集合：general/SIMO 之外的所有拆列節點；general 單列節點也要進 Kahn（無邊，Spec §5.7/提醒#1）
-    general_units = [build_motion_units([p])[p.row.wi_row_id] for p in plans if p.row.lb_tags.is_general]
-
-    edges: list[tuple[TaskNode, TaskNode]] = []
-    for u in units.values():
-        edges.extend(u.internal_edges)
-    # chain 內相鄰項連邊（前項 sink → 後項 source）
+    edges: list[tuple[str, str]] = []
+    # chain 內相鄰項連邊
     for ch in chains:
-        for a, b in zip(ch.ordered_row_ids, ch.ordered_row_ids[1:]):
-            edges.append((units[a].sink, units[b].source))
+        edges.extend(zip(ch.ordered_row_ids, ch.ordered_row_ids[1:]))
     # 層間邊：Y.sink → X.source（傳遞縮減）
     for y, x in _transitive_reduction(chains):
-        edges.append((chains[y].sink_of(units), chains[x].source_of(units)))
+        edges.append((chains[y].sink, chains[x].source))
 
-    # 所有節點（含 general 單列）
-    all_units = list(units.values()) + general_units
-    all_nodes = [nd for u in all_units for nd in u.nodes]
-
-    task_id = _kahn_number(all_nodes, edges)
-
-    # 浮動偵測（W_FLOATING_TASK）由 validator.py 擁有（§5.10；單一權威，note#1）。
-    return task_id, warnings
+    # 節點＝所有輸出的 motion（含 general：無邊，Spec §5.7；SIMO 從屬列除外）
+    nodes = [r for r in rows if not r.simo_group_id]
+    return _kahn_number(nodes, edges), edges
 
 
 def _level_gate(rows: list[ProjectionRow]) -> None:
@@ -228,37 +171,29 @@ def _level_gate(rows: list[ProjectionRow]) -> None:
         raise PrecedenceError(ProjectionError(E_LEVEL_INVALID, None, f"Level 驗證未過：{codes}"))
 
 
-def _node_key(nd: TaskNode) -> tuple[str, str]:
-    return (nd.wi_row_id, nd.part)
-
-
-def _kahn_number(nodes: list[TaskNode], edges: list[tuple[TaskNode, TaskNode]]) -> dict[str, int]:
-    """Kahn 拓撲排序，就緒集合以 (seq_no, part_index) 最小優先（Spec §5.9）。回 {wi_row_id:part → task_id}。"""
-    succ: dict[tuple[str, str], list[tuple[str, str]]] = {}
-    indeg: dict[tuple[str, str], int] = {_node_key(n): 0 for n in nodes}
-    node_by_key = {_node_key(n): n for n in nodes}
+def _kahn_number(nodes: list[ProjectionRow], edges: list[tuple[str, str]]) -> dict[str, int]:
+    """Kahn 拓撲排序，就緒集合以 (seq_no, wi_row_id) 最小優先（Spec §5.9）。回 {wi_row_id → task_id}。"""
+    seq_by_id = {r.wi_row_id: r.seq_no for r in nodes}
+    succ: dict[str, list[str]] = {}
+    indeg: dict[str, int] = {rid: 0 for rid in seq_by_id}
     for a, b in edges:
-        ka, kb = _node_key(a), _node_key(b)
-        succ.setdefault(ka, []).append(kb)
-        indeg[kb] = indeg.get(kb, 0) + 1
+        succ.setdefault(a, []).append(b)
+        indeg[b] += 1
 
-    heap: list[tuple[int, int, tuple[str, str]]] = []
-    for k, n in node_by_key.items():
-        if indeg[k] == 0:
-            heapq.heappush(heap, (n.seq_no, n.part_index, k))
+    heap: list[tuple[int, str]] = [(seq, rid) for rid, seq in seq_by_id.items() if indeg[rid] == 0]
+    heapq.heapify(heap)
 
     order: dict[str, int] = {}
     tid = 1
     while heap:
-        _seq, _pi, k = heapq.heappop(heap)
-        order[f"{k[0]}:{k[1]}"] = tid
+        _seq, rid = heapq.heappop(heap)
+        order[rid] = tid
         tid += 1
-        for nb in succ.get(k, []):
+        for nb in succ.get(rid, []):
             indeg[nb] -= 1
             if indeg[nb] == 0:
-                nn = node_by_key[nb]
-                heapq.heappush(heap, (nn.seq_no, nn.part_index, nb))
+                heapq.heappush(heap, (seq_by_id[nb], nb))
     return order
 
 
-__all__ = ["project_precedence", "build_chains", "build_motion_units", "TaskNode", "Chain", "PrecedenceError"]
+__all__ = ["project_precedence", "build_chains", "Chain", "PrecedenceError"]

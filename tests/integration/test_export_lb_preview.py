@@ -116,13 +116,15 @@ async def test_preview_viewer_allowed(client):
 
 
 async def test_preview_errors_carry_params(client):
-    """出 W_TOOL_FREQ_ALL_CYCLIC 的列 → warnings[].params.frequency 存在。"""
+    """preview 的每個 errors／warnings 項都有 params 鍵（可為 None）；Q>1 無 cub 的列帶 W_AUTO_GROUP_FOR_LOT。"""
     if not await _seeded(client):
         pytest.skip("demo worksheet 未種")
     ws = await _clone(client)
-    # 需要一個持工具 F>1 的列才會出 W_TOOL_FREQ_ALL_CYCLIC；demo vocab 未必有 tool。
-    # 退而求其次：驗 preview 的 warnings/errors 每項都有 params 鍵（可為 None）。
-    body = {"rows": [_gm(1), _gm(2)]}
-    prev = (await client.post(f"/api/v2/worksheets/{ws}/export/lb-report/preview", json=body)).json()
+    lot = _gm(2)
+    lot["frequency"] = 8
+    prev = (await client.post(f"/api/v2/worksheets/{ws}/export/lb-report/preview", json={"rows": [_gm(1), lot]})).json()
     for item in prev["errors"] + prev["warnings"]:
         assert "params" in item
+    assert any(w["code"] == "W_AUTO_GROUP_FOR_LOT" for w in prev["warnings"])
+    # ADR-044：一個 motion 一列
+    assert prev["tasks_out"] == 2

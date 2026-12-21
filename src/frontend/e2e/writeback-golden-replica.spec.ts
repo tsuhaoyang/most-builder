@@ -36,10 +36,19 @@ test.describe.configure({ mode: 'default' })
 type WritebackOut = Pick<WbLatest, 'snapshot_id' | 'summary' | 'diff'>
 interface WritebackPayload { result_id: string; rows: Array<{ source_wi_row_id: string } & Record<string, unknown>> }
 
-/** 黃金 CSV 的 task 數（general 為 take_unit、只插首站一份，回寫列數＝task 數）。 */
+/** 黃金 CSV 的 task 數（ADR-044：一個 motion 一列，＝24）；真機路徑 LB 回寫的列數應等於它。 */
 function expectedTaskCount(): number {
   const csv = readFileSync(path.join(FIXTURES_DIR, 'server_node_tasks.expected.csv'), 'utf-8')
   return csv.split('\n').filter(Boolean).length - 1
+}
+
+/** 每個 motion 在回寫 payload 裡的列數。離線 fixture（writeback_sample.json）是 v1.2 時代 LB 實跑的快照，
+ *  同一 motion 可有多列（34 列／24 motion）；MOST 現在一個 motion 只匯出一列，真機路徑為 null＝每個 motion 一列。 */
+type RowsPerMotion = Map<string, number> | null
+function rowsPerMotionOf(payload: WritebackPayload): Map<string, number> {
+  const m = new Map<string, number>()
+  for (const r of payload.rows) m.set(r.source_wi_row_id, (m.get(r.source_wi_row_id) ?? 0) + 1)
+  return m
 }
 
 async function seeded(request: APIRequestContext): Promise<boolean> {
@@ -83,13 +92,13 @@ async function projectedQuantities(request: APIRequestContext, worksheetId: stri
 // unitsSource：離線兩條路徑各自確定（cyclic／inferred_max）；真機那條交給部署中的 LB 版本決定 → null＝兩者皆可。
 function expectGoldenWriteback(
   out: WritebackOut, rows: GoldenRow[], projectedQ: Map<string, number>,
-  unitsSource: 'cyclic' | 'inferred_max' | null = null,
+  unitsSource: 'cyclic' | 'inferred_max' | null = null, rowsPerMotion: RowsPerMotion = null,
 ): void {
   const { summary, diff } = out
   const ids = rows.map(r => r.id)
 
   // 24 個 motion 全對上：matched=24／missing=0／unmatched=0
-  expect(summary.rows_in).toBe(expectedTaskCount())
+  expect(summary.rows_in).toBe(rowsPerMotion ? [...rowsPerMotion.values()].reduce((a, b) => a + b, 0) : expectedTaskCount())
   expect(summary.motions).toBe(rows.length)
   expect(summary.matched, `missing=${JSON.stringify(diff.missing)} unmatched=${JSON.stringify(diff.unmatched)}`).toBe(rows.length)
   expect(summary.missing).toBe(0)
@@ -110,33 +119,34 @@ function expectGoldenWriteback(
     expect(m.stations, `general ${g.id}`).toHaveLength(1)
   }
 
-  // 持工具 motion 的 acquire／use／release 三列聚合為單站。依據：Q=1 的 episode 靠 LB ADR-023 D3（同站同人）；
-  // lot 的 episode（I，Q>1，LB §3.1 不在 D3 範圍）靠 group（硬性同站）。
-  const tooled = rows.filter(r => r.tool_vocab_id)
-  expect(tooled).toHaveLength(5)
-  for (const t of tooled) {
-    const m = diff.motions[t.id]
-    expect(m.task_ids, `tool motion ${t.id}`).toHaveLength(3)
-    expect(m.stations, `tool motion ${t.id}`).toHaveLength(1)
+  // 一個 motion 在回寫裡有幾列，task_ids 就有幾個，且聚合為單站（舊快照同一 motion 多列的聚合邏輯仍要成立）。
+  // 真機路徑（MOST 一個 motion 一列）每個 motion 恰 1 個 task。
+  for (const r of rows) {
+    const m = diff.motions[r.id]
+    expect(m.task_ids, `motion ${r.id}`).toHaveLength(rowsPerMotion?.get(r.id) ?? 1)
+    if (!m.offline) expect(m.stations, `motion ${r.id}`).toHaveLength(1)
     expect(m.cross_station).toBe(false)
   }
+  if (rowsPerMotion) expect([...rowsPerMotion.values()].some(n => n > 1), 'fixture 應含多列 motion（舊快照）').toBe(true)
 
   // 件數（Howard 2026-09-18 裁：C＋退路）：LB 的 setup 列帶 used（0／1，Σ＝經手人數）不是件數，不可跨列加總；
   // 有 qty_scope 取 cyclic 那列，沒有就各列取最大值（標為推算）。比對基準是 MOST 自己投影出的 Q，不是 frequency。
   // 每個 motion：Q>1 → units_total == Q；Q=1 → LB 不帶 units（null）。
   expect(summary.units_baseline).toEqual({ status: 'ok', reasons: [] })  // 已用投影 Q 比對（不是沒比）
   expect(diff.units_uncomparable).toEqual([])
-  expect([...projectedQ.values()].filter(q => q > 1)).toHaveLength(3)  // G、H（frequency 8）與 I（repeat 8）
+  expect([...projectedQ.values()].filter(q => q > 1)).toHaveLength(2)  // G、H（frequency 8）；I 的 repeat 8 在 ADR-044 後算進 duration，Q=1
+  // 動作 I（seq 9）：ADR-044 後 slot repeat 8 算進 duration，MOST 的 Q=1（不是 8）。
+  // 離線 fixture 是 v1.2 時代的快照，LB 當時依 Q=8 求解（units 8），讀回的 units_total 仍是 8；
+  // 真機路徑 LB 吃的是 MOST 現在的匯出，Q=1，沒有差異。
+  const actionI = rows[GOLDEN_LETTERS.indexOf('I')]
+  const legacy = rowsPerMotion !== null
   for (const r of rows) {
     const q = projectedQ.get(r.id) ?? 1
-    expect(diff.motions[r.id].units_total, `units ${r.id}`).toBe(q > 1 ? q : null)
+    const want = legacy && r.id === actionI.id ? 8 : (q > 1 ? q : null)
+    expect(diff.motions[r.id].units_total, `units ${r.id}`).toBe(want)
   }
-  // 動作 I（seq 9，electric_driver repeat 8）：LB 回 1/8/1，舊做法加總成 10；現在是 8。
-  const actionI = rows[GOLDEN_LETTERS.indexOf('I')]
-  expect(diff.motions[actionI.id].units_total).toBe(8)
-  if (unitsSource) expect(diff.motions[actionI.id].units_source).toBe(unitsSource)
-  else expect(['cyclic', 'inferred_max']).toContain(diff.motions[actionI.id].units_source)
-  expect(diff.unit_mismatches).toEqual([])
+  if (legacy && unitsSource) expect(diff.motions[actionI.id].units_source).toBe(unitsSource)
+  expect(diff.unit_mismatches).toEqual([])  // Q=1 的 motion 不比件數，所以舊快照的 8 不算 mismatch
 
   // offline：兩邊一致（無差異）；offline 列不排站、無人（LB §8 (b)）
   expect(diff.offline_diffs).toEqual([])
@@ -151,13 +161,13 @@ function expectGoldenWriteback(
 
 async function expectLatestMatches(
   request: APIRequestContext, worksheetId: string, out: WritebackOut, rows: GoldenRow[], projectedQ: Map<string, number>,
-  unitsSource: 'cyclic' | 'inferred_max' | null = null,
+  unitsSource: 'cyclic' | 'inferred_max' | null = null, rowsPerMotion: RowsPerMotion = null,
 ) {
   const res = await request.get(`/api/v2/worksheets/${worksheetId}/lb-writeback/latest`, { headers: AUTH })
   expect(res.status(), await res.text()).toBe(200)
   const latest = (await res.json()) as WbLatest
   expect(latest.snapshot_id).toBe(out.snapshot_id)
-  expectGoldenWriteback(latest, rows, projectedQ, unitsSource)
+  expectGoldenWriteback(latest, rows, projectedQ, unitsSource, rowsPerMotion)
 }
 
 test('黃金複本：import LB fixture（依 seq_no 改寫 id）→ 24 motion 全對上', async ({ request }) => {
@@ -178,14 +188,16 @@ test('黃金複本：import LB fixture（依 seq_no 改寫 id）→ 24 motion �
       const fx = JSON.parse(readFileSync(path.join(FIXTURES_DIR, 'writeback_sample.json'), 'utf-8')) as WritebackPayload
       if (stripScope) for (const r of fx.rows as Array<Record<string, unknown>>) delete r.qty_scope
 
+      const remapped = remapToReplica(fx, rows)
       const res = await request.post(`/api/v2/worksheets/${worksheetId}/lb-writeback/import`, {
-        headers: AUTH, data: remapToReplica(fx, rows),
+        headers: AUTH, data: remapped,
       })
       expect(res.status(), await res.text()).toBe(200)
       const out = (await res.json()) as WritebackOut
       expect(out.summary.result_id).toBe(fx.result_id)
-      expectGoldenWriteback(out, rows, projectedQ, source)
-      await expectLatestMatches(request, worksheetId, out, rows, projectedQ, source)
+      const perMotion = rowsPerMotionOf(remapped)
+      expectGoldenWriteback(out, rows, projectedQ, source, perMotion)
+      await expectLatestMatches(request, worksheetId, out, rows, projectedQ, source, perMotion)
     })
   }
 })
@@ -296,7 +308,6 @@ test('黃金複本：真機端到端 MOST 匯出 → LB 上傳求解 → MOST fe
     // 驗收報告要實際值，不是「通過」兩個字——附成檔案。放在斷言**之前**：斷言一紅就不會產生，
     // 而最需要看實際值的正是紅的時候
     const actionI = rows[GOLDEN_LETTERS.indexOf('I')]
-    const tooled = rows.filter(r => r.tool_vocab_id).map(r => out.diff.motions[r.id])
     const general = rows.filter(r => r.level.is_general).map(r => out.diff.motions[r.id])
     const offline = rows.filter(r => r.level.offline).map(r => out.diff.motions[r.id])
     await test.info().attach('real-machine-acceptance.json', {
@@ -307,7 +318,7 @@ test('黃金複本：真機端到端 MOST 匯出 → LB 上傳求解 → MOST fe
         action_I: { units_total: out.diff.motions[actionI.id].units_total, units_source: out.diff.motions[actionI.id].units_source },
         units_baseline: out.summary.units_baseline,
         export_warnings: out.diff.export_warnings,
-        tooled: tooled.map(m => ({ task_ids: m.task_ids, stations: m.stations, cross_station: m.cross_station })),
+        task_ids_per_motion: rows.map(r => out.diff.motions[r.id].task_ids.length),
         general: general.map(m => ({ task_ids: m.task_ids, stations: m.stations })),
         offline: offline.map(m => ({ stations: m.stations, workers: m.workers })),
       }, null, 2),

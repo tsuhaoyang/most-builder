@@ -123,6 +123,8 @@ where = ["src"]
 [tool.setuptools.package-data]
 # ai_service 輸出 schema 的 MOST 端複本（ADR-037 D2；sha256 釘在 ai_integration/schema.py）
 "ddm_v2.ai_integration" = ["schemas/*.json"]
+# LB General 動作字典的 MOST 端複本（ADR-044；內容與 LB 檔案相同由 tests/contract/lb 比對）
+"ddm_v2.lb_projection" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

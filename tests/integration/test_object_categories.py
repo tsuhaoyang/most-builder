@@ -264,7 +264,7 @@ async def test_kind_change_keeps_frozen_exports_and_field_rules(client, db_sessi
     old = await db_session.get(WorkVocabItem, s.part.id)
     await db_session.refresh(old)
     assert (old.kind, old.deleted_at is not None, old.attributes["merged_into"]) == ("part", True, str(new_id)), \
-        "舊的留給已凍結版本：類別不變（LB 匯出不變）"
+        "舊的留給已凍結版本：類別不變"
     frozen = (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == ws2.id))).scalars().one()
     assert frozen.object_vocab_id == s.part.id
     from ddm_v2.models.v2.wi_draft import WiDraftRow
@@ -282,11 +282,7 @@ async def test_kind_change_keeps_frozen_exports_and_field_rules(client, db_sessi
     objs = {o["vocab_item_id"]: o for o in
             (await client.get(f"/api/v2/worksheets/{s.ws_id}/drafts/objects")).json()["objects"]}
     assert objs[str(new_id)]["kind"] == "tool" and objs[str(new_id)]["zone_id"] == str(s.zones["TOOL"])
-    # LB 匯出載入的詞彙：已核准版本仍看到舊類別
-    from ddm_v2.services.v2.export_service import _load_vocab
-
-    vocab = await _load_vocab(db_session)
-    assert vocab[str(s.part.id)].kind == "part" and vocab[str(new_id)].kind == "tool"
+    # （ADR-044 起 LB 匯出不讀詞彙類別；已凍結版本仍指向類別不變的舊詞彙，上面已斷言）
     # 草稿裡當元件 → 改成地點不行（元件只能是零件）
     await _add(client, s.ws_id, [{**s.gm(obj=s.place, to=s.place), "component_vocab_id": str(s.part2.id)}])
     r = await client.patch(f"/api/v2/vocab/{s.part2.id}", json={"kind": "place"})

@@ -1,4 +1,4 @@
-// ADR-035 D10 F5：通知面板（Notices）。render buildNotices 的有序清單（ask→err→warn→info）。
+// ADR-035 D10 F5：通知面板（Notices）。render buildNotices 的有序清單（ask→err→warn）。
 // 動作走 jobsActions（A.*）與 §7.2 規則；顯示字串一律 t('levelSystem.*')；t/rowNarr 產物不入 store。
 import { useTranslation } from 'react-i18next'
 import { useWiStore, type Row } from '../wi-workbench/store'
@@ -51,15 +51,7 @@ export function Notices({ report, levelIssues, editable, dismissed, onDismiss, o
 
   const onYes = (n: Notice) => {
     const ids = n.wiRowIds ?? []
-    if (n.kind === 'H_TOOL_EPISODE_SAME_STATION') {
-      const job = jobContaining(ids)
-      if (!job) return
-      const all = new Set([...job.steps, ...job.generalSteps])
-      const subset = ids.filter(id => all.has(id))
-      // subset 若等於整個作業步驟 → 整個作業；否則傳子集
-      const whole = job.steps.length > 0 && job.steps.every(id => subset.includes(id))
-      A.setSameStation(job, true, whole ? undefined : subset)
-    } else if (n.kind === 'H_LOT_RUN_SEGMENT') {
+    if (n.kind === 'H_LOT_RUN_SEGMENT') {
       const job = jobContaining(ids)
       if (!job) return
       A.setSameStation(job, true, ids)
@@ -86,7 +78,6 @@ export function Notices({ report, levelIssues, editable, dismissed, onDismiss, o
     ask: 'bg-sky-50 border-sky-200 text-sky-900',
     err: 'bg-red-50 border-red-200 text-red-900',
     warn: 'bg-amber-50 border-amber-200 text-amber-900',
-    info: 'bg-slate-50 border-slate-200 text-slate-700',
   }
 
   return (
@@ -135,7 +126,7 @@ export function Notices({ report, levelIssues, editable, dismissed, onDismiss, o
                       {t('levelSystem.jobs.notices.goto')}
                     </button>
                   )}
-                  {(n.type === 'warn' || n.type === 'info') && (
+                  {n.type === 'warn' && (
                     <button
                       className="text-[11px] border rounded px-1.5 py-0.5 bg-white hover:bg-slate-50"
                       onClick={() => onDismiss(n.key)}>

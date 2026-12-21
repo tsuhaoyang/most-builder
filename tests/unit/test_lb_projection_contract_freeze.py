@@ -1,7 +1,7 @@
 """WP0 關卡：LB 投影 CSV 表頭凍結（Spec §6、§10）。
 
 任何人動 `COLUMNS` 順序／名稱必先改本測試 ＝ 升 `CONTRACT_VERSION`＋同步 LB 契約
-（實作書 §6 禁止事項#5）。此測試同時把 golden fixture 的表頭列鎖在 24 欄上。
+（實作書 §6 禁止事項#5）。此測試同時把 golden fixture 的表頭列鎖在 20 欄上。
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from ddm_v2.lb_projection.emit import COLUMNS, CONTRACT_VERSION
 
 pytestmark = pytest.mark.unit
 
-# Spec §6：24 欄、順序凍結，逐字逐序＝LB TASK_CSV_COLUMN_DEFS（v1.2）。
+# Spec §6：20 欄、順序凍結，逐字逐序＝LB TASK_CSV_COLUMN_DEFS（v1.3；ADR-044 拿掉退役的 4 欄）。
 _EXPECTED_COLUMNS = (
     "task_id",
     "action",
@@ -25,12 +25,8 @@ _EXPECTED_COLUMNS = (
     "station_name",
     "action_type",
     "complexity_level",
-    "adjustable",
     "fixed_station",
     "offline_flag",
-    "tool_id",
-    "tool_action",
-    "divisible",
     "freeze_worker_count",
     "quantity",
     "segment",
@@ -48,16 +44,16 @@ _GOLDEN_CSV = _REPO / "docs" / "lb-integration" / "fixtures" / "server_node_task
 def test_columns_frozen_exactly() -> None:
     """COLUMNS 與凍結清單逐字、逐序相等（Spec §6）。"""
     assert COLUMNS == _EXPECTED_COLUMNS
-    assert len(COLUMNS) == 24
+    assert len(COLUMNS) == 20
 
 
-def test_contract_version_is_v1_2() -> None:
-    """Spec §0 標題宣告 most-lb-csv-v1.2（表頭對齊 LB 上傳格式：p2→freeze_worker_count、general_role 在 role_type 前）。"""
-    assert CONTRACT_VERSION == "most-lb-csv-v1.2"
+def test_contract_version_is_v1_3() -> None:
+    """Spec §0 標題宣告 most-lb-csv-v1.3（ADR-044：一個 motion 一列、20 欄）。"""
+    assert CONTRACT_VERSION == "most-lb-csv-v1.3"
 
 
 def test_columns_equal_the_lb_upload_format_copy() -> None:
-    """LB 讀的就是這份表頭；LB 改欄位（例：2026-10-21 p2→freeze_worker_count）時這裡要跟著換複本並升版。"""
+    """LB 讀的就是這份表頭；LB 改欄位（例：2026-10-21 p2→freeze_worker_count、LB v1.3 退役 4 欄）時這裡要跟著換複本並升版。"""
     import json
 
     lb = json.loads((_REPO / "tests" / "contract" / "lb" / "lb_task_csv_columns.json").read_text(encoding="utf-8"))

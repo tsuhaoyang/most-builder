@@ -40,8 +40,8 @@ test('line view shows LB actual result + apply offline（件數兩條路徑）',
     const rs = payload.rows
     const offRow = rs.find(x => x.offline_flag)!
     offRow.source_wi_row_id = replicaIds[2]  // replica 第 3 列（MOST offline=False）→ 與 LB offline=True 成 diff
-    // 挑列用語意條件（單列 motion）而非檔案順序：vendor 換版會重排 34 列，依順序挑會撈到工具三列裡的
-    // setup 列，讓「一個 motion 只剩 setup 列」這種 LB 不會產生的情境悄悄混進來。
+    // 挑列用語意條件（單列 motion）而非檔案順序：vendor 換版會重排列，依順序挑會撈到同一 motion 多列（v1.2 快照
+    // 的舊形狀）裡的 setup 列，讓「一個 motion 只剩 setup 列」這種 LB 不會產生的情境悄悄混進來。
     const singles = rs.filter(x => !x.offline_flag
       && rs.filter(y => y.source_wi_row_id === x.source_wi_row_id).length === 1)
     expect(singles.length, 'fixture 應有至少 3 個非 offline 的單列 motion').toBeGreaterThanOrEqual(3)
@@ -109,7 +109,8 @@ test('line view shows LB actual result + apply offline（件數兩條路徑）',
   remap(fxWarn)
   type WRow = { task_id: number; source_wi_row_id: string; units: unknown }
   const wrows = fxWarn.rows as WRow[]
-  // 黃金三列（動作 I，electric_driver repeat 8：task 13 setup／14 cyclic／15 setup）映到複本的動作 I
+  // fixture（v1.2 快照）裡動作 I 的三列（task 13 setup／14 cyclic／15 setup）映到複本的動作 I；
+  // 這是 LB 回寫消費端對「同一 motion 多列」的舊資料處理，MOST 現在一個 motion 只匯出一列（ADR-044）
   const goldI = wrows.find(r => r.task_id === 14)!.source_wi_row_id
   for (const r of wrows) if (r.source_wi_row_id === goldI) r.source_wi_row_id = replicaIds[8]
   wrows.find(r => r.task_id === 13)!.units = null           // setup_not_one 的真實情境：降級的是 setup 列
