@@ -848,6 +848,8 @@ test('從哪裡／目標物／元件／到哪裡改成點選開視窗搜尋：�
   // 清除
   await drawer.getByTestId('picker-from-clear').click()
   await expect(drawer.getByTestId('picker-from')).toHaveText('從哪裡')
+  // 從哪裡空著不是缺資料：預覽句不寫「從…」，格下提示起點用目標物的位置
+  await expect(drawer.getByTestId('flow-from-implicit')).toHaveCount(0)  // 這一列沒有目標物
   // Esc 只關視窗，抽屜還在
   await drawer.getByTestId('picker-to').click()
   await page.keyboard.press('Escape')
@@ -858,3 +860,19 @@ test('從哪裡／目標物／元件／到哪裡改成點選開視窗搜尋：�
   await expect(page.getByTestId('picker-dialog').getByTestId('picker-option')).toHaveCount(0)
   await page.keyboard.press('Escape')
 })
+
+test('從哪裡空著：預覽句不寫「從…」，格下提示起點用目標物的位置（Howard 2026-12-21）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: null, object_vocab_id: 'v-drv' } as never)
+  await install(page, fake)
+  await page.route('**/api/v2/vocab**', (route) => route.fulfill({ json: [
+    { id: 'v-drv', kind: 'tool', name_zh: '電動起子', name_en: 'Electric screwdriver', status: 'active' },
+  ] }))
+  await enterWorkspace(page)
+  const narr = page.getByTestId('draft-narr').first()
+  await expect(narr).toContainText('「電動起子」')
+  await expect(narr).not.toContainText('從')
+  await page.getByTestId('draft-edit').first().click()
+  await expect(page.getByTestId('row-drawer').getByTestId('flow-from-implicit')).toHaveText('空著＝從目標物所在處拿')
+})
+

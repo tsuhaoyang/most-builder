@@ -151,9 +151,11 @@ export function shortNarr(c: CycleState, label: (kind: string, code: string) => 
   const comp = vname('component', c.nv.component || '')
   const obj = vname('object', c.nv.obj) || t('object')
   const objPart = comp ? t('objOfComponent', { obj, component: comp }) : obj
+  // 從哪裡空著：起點是目標物所在的位置（例：起子在工具區），不是缺資料——句子不寫「從…」，與後端正式敘事一致
+  const fromName = vname('from', c.nv.from)
   const fields = {
     hand,
-    from: vname('from', c.nv.from) || t('from'),
+    fromPart: fromName ? t('fromPart', { from: fromName }) : '',
     g,
     obj: objPart,
     act: act2,
