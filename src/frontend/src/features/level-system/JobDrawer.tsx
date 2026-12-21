@@ -307,8 +307,6 @@ function StepChips({ rr, tag, machineUnattended }: {
   if (tag?.segment) push('batch', t('levelSystem.jobs.chip.batch'), 'bg-sky-100 text-sky-800')
 
   if (rr) {
-    if (rr.parts.length > 1) push('parts', t('levelSystem.jobs.chip.splitParts', { tool: rr.tool_id ?? '', count: rr.parts.length }), 'bg-slate-100 text-slate-700')
-    if (rr.repeat_n != null && rr.repeat_n > 1) push('rep', t('levelSystem.jobs.chip.repeatN', { n: rr.repeat_n }), 'bg-slate-100 text-slate-700')
     if (rr.frequency > 1) push('freq', t('levelSystem.jobs.chip.freq', { n: rr.frequency }), 'bg-slate-100 text-slate-700')
     if (rr.x_seconds >= 1) {
       const sec = Math.round(rr.x_seconds)

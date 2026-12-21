@@ -229,10 +229,6 @@ function JobCard({
   const anySegment = jobRowIds.some(id => stepTags[id]?.segment)
   if (anySegment) push('batch', t('levelSystem.jobs.chip.batch'), 'bg-sky-100 text-sky-800')
 
-  // 工具：report.rows 的 distinct tool_id
-  const tools = [...new Set(jobReportRows.map(r => r.tool_id).filter((v): v is string => !!v))]
-  tools.forEach(tool => push(`tool:${tool}`, t('levelSystem.jobs.chip.tool', { tool }), 'bg-slate-100 text-slate-700'))
-
   // error rows：report.errors 有此 job 的 wi_row_id
   const errIds = new Set((report?.errors ?? []).map(e => e.wi_row_id).filter(Boolean))
   const errCount = jobRowIds.filter(id => errIds.has(id)).length
@@ -240,8 +236,6 @@ function JobCard({
 
   // per-row report chips
   jobReportRows.forEach(r => {
-    if (r.repeat_n != null && r.repeat_n > 1) push(`rep:${r.wi_row_id}`, t('levelSystem.jobs.chip.repeatN', { n: r.repeat_n }), 'bg-slate-100 text-slate-700')
-    if (r.parts.length > 1) push(`parts:${r.wi_row_id}`, t('levelSystem.jobs.chip.splitParts', { tool: r.tool_id ?? '', count: r.parts.length }), 'bg-slate-100 text-slate-700')
     if (r.frequency > 1) push(`freq:${r.wi_row_id}`, t('levelSystem.jobs.chip.freq', { n: r.frequency }), 'bg-slate-100 text-slate-700')
     if (r.x_seconds >= 1) {
       const ms = levelMap[r.wi_row_id]?.machineUnattended ?? null

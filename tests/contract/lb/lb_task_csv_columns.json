@@ -1,7 +1,7 @@
 {
-  "source": "line-balance_stream-weaver_v2 src/shared/domain/task_csv_columns.py TASK_CSV_COLUMN_DEFS",
-  "source_commit": "eb258beb",
-  "copied": "2026-12-17",
+  "source": "lb_wt_e2e (LB master) src/shared/domain/task_csv_columns.py TASK_CSV_COLUMN_DEFS",
+  "source_commit": "354ab287",
+  "copied": "2026-12-21",
   "columns": [
     "task_id",
     "action",
@@ -13,12 +13,8 @@
     "station_name",
     "action_type",
     "complexity_level",
-    "adjustable",
     "fixed_station",
     "offline_flag",
-    "tool_id",
-    "tool_action",
-    "divisible",
     "freeze_worker_count",
     "quantity",
     "segment",

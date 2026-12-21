@@ -99,7 +99,7 @@ async def test_export_excel_no_allowance_standard_blank(client):
 
 
 async def test_export_lb_csv(client):
-    """ADR-035 WP8：lb-csv 改為投影層 24 欄契約。用 clone 隔離；demo 5555 可能含 level 離散跳號等。"""
+    """ADR-035 WP8、ADR-044：lb-csv 為投影層 20 欄契約。用 clone 隔離；demo 5555 可能含 level 離散跳號等。"""
     if not await _seeded(client):
         pytest.skip("demo worksheet 未種")
     new = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]
@@ -110,7 +110,7 @@ async def test_export_lb_csv(client):
     header = csv_r.text.splitlines()[0].strip().lstrip("﻿")  # UTF-8 BOM
     from ddm_v2.lb_projection.emit import COLUMNS
 
-    assert header == ",".join(COLUMNS), f"lb-csv 表頭非投影 24 欄契約：{header}"
+    assert header == ",".join(COLUMNS), f"lb-csv 表頭非投影 20 欄契約：{header}"
     # 移除 machine_count／manpower（D16）
     assert "machine_count" not in header and "manpower" not in header
 
@@ -186,7 +186,7 @@ async def test_export_lb_report_200_with_warnings(client):
     body = rep.json()
     assert "tasks_out" in body and "groups" in body and "atomic_groups" in body
     assert "errors" in body and "warnings" in body
-    assert body["contract_version"] == "most-lb-csv-v1.2"
+    assert body["contract_version"] == "most-lb-csv-v1.3"
 
 
 async def test_export_lb_api_payload_shape(client):
@@ -252,15 +252,13 @@ async def test_export_report_xlsx_not_found(client):
     assert r.status_code == 404
 
 
-async def test_lb_csv_tool_use_repeat_count_expands_quantity(client):
-    """回歸（ADR-035 D10 收尾）：adapter._build_projection_row 曾把 repeat_counts 硬寫空 dict，
-    導致 DB／save-payload 投影路徑找不到重複區塊 → 工具列 repeat 的 motion 被投影成 N=1。
-    修正後：一列 tool-held CM、use 段 repeat_count=8 → lb-csv 拆三列，quantity 皆 8，
-    use=cyclic、acquire/release=setup（純 DB 路徑，不依賴 E2E）。"""
+async def test_lb_csv_tool_motion_with_repeat_is_one_row(client):
+    """ADR-044：拿工具的 motion 和一般 motion 一樣一個 motion 一列；slot repeat（use 段 ×8）算進 duration，
+    quantity=1、qty_scope／duration_basis 空；`tool_id`／`tool_action` 欄不再輸出（純 DB 路徑，不依賴 E2E）。"""
     if not await _seeded(client):
         pytest.skip("demo worksheet 未種")
 
-    # 建一個帶 name_en 的 tool vocab（tool_id = name_en snake_case = electric_driver）
+    # 建一個工具詞彙（ADR-044 後它不影響匯出，保留這步證明「有工具」也是一列）
     tv = await client.post("/api/v2/vocab", json={"kind": "tool", "name_zh": "電動起子(repeat回歸)", "name_en": "electric driver"})
     assert tv.status_code in (200, 201), tv.text
     tool_id = tv.json()["id"]
@@ -284,35 +282,17 @@ async def test_lb_csv_tool_use_repeat_count_expands_quantity(client):
     rep = (await client.get(f"/api/v2/worksheets/{new}/export/lb-report")).json()
     assert rep["errors"] == [], rep["errors"]
 
+    import csv
+    import io
+
     csv_text = (await client.get(f"/api/v2/worksheets/{new}/export/lb-csv")).text
-    lines = csv_text.replace("\ufeff", "").strip().split("\n")
-    header = lines[0].split(",")
-    qi, tai, tid = header.index("quantity"), header.index("tool_action"), header.index("tool_id")
-
-    def cells(line: str) -> list[str]:
-        out, cur, q = [], "", False
-        for ch in line:
-            if ch == '"':
-                q = not q
-            elif ch == "," and not q:
-                out.append(cur)
-                cur = ""
-            else:
-                cur += ch
-        out.append(cur)
-        return out
-
-    body = [cells(x) for x in lines[1:]]
-    # 這列（唯一工具）拆三列：acquire / use / release，quantity 皆 8
-    ours = [c for c in body if c[tid] == "electric_driver"]
-    assert len(ours) == 3, f"預期三列（acquire/use/release），得 {len(ours)}"
-    by_action = {c[tai]: c for c in ours}
-    assert set(by_action) == {"acquire", "use", "release"}, list(by_action)
-    for action, c in by_action.items():
-        assert c[qi] == "8", f"{action} quantity 應為 8，得 {c[qi]!r}"
-
-    # qty_scope：use=cyclic、acquire/release=setup
-    qsi = header.index("qty_scope")
-    assert by_action["use"][qsi] == "cyclic"
-    assert by_action["acquire"][qsi] == "setup"
-    assert by_action["release"][qsi] == "setup"
+    table = list(csv.DictReader(io.StringIO(csv_text.replace("\ufeff", ""))))
+    assert "tool_id" not in table[0] and "tool_action" not in table[0]
+    ours = [c for c in table if c["source_wi_row_id"] == rid]
+    assert len(ours) == 1, f"預期一列，得 {len(ours)}"
+    c = ours[0]
+    assert c["quantity"] == "1" and c["qty_scope"] == "" and c["duration_basis"] == ""
+    assert c["action_type"] == "fasten"
+    # repeat ×8 已算進 duration：總 TMU × 36 ms
+    tmu = (await client.get(f"/api/v2/worksheets/{new}")).json()["rows"][0]["cycle"]["total_tmu"]
+    assert int(c["duration"]) == round(tmu * 36)

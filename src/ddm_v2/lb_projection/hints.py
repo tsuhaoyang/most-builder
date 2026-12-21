@@ -1,11 +1,9 @@
-"""hints：確定性提示（ADR-035 D10 §7.2）。純函式，只看投影結構（parts／tool_id／frequency／
+"""hints：確定性提示（ADR-035 D10 §7.2）。純函式，只看投影結構（frequency／
 segment／countersignature／x_seconds），不看敘述文字、不猜語意。看不出來就不提示。
 
-四種 kind：
-- H_TOOL_EPISODE_SAME_STATION（ask）：同 chain 一個工具 episode 跨 ≥2 列且不全在同一 cub → 建議同站
+兩種 kind（ADR-044 移除工具相關的 H_TOOL_EPISODE_SAME_STATION、H_TOOL_DECOMPOSED）：
 - H_LOT_RUN_SEGMENT（ask）：同 chain 連續、frequency>1 整數且相等、≥2 列、至少一列無 segment → 建議同批人
-- H_TOOL_DECOMPOSED（info）：parts>1 的列，依 tool_id 分組
-- H_MACHINE_TIME（info）：CM 且 x_seconds ≥ 1
+- H_MACHINE_TIME（ask）：CM 且 x_seconds ≥ 1 且 machine_unattended 未回答
 key = f"{kind}:{','.join(sorted(wi_row_ids))}"；同 key 只出一條；順序依第一列 seq_no。
 """
 from __future__ import annotations
@@ -38,7 +36,6 @@ def _mk(kind: str, ids: list[str], params: dict[str, Any]) -> Hint:
 def hints(result: Any, rows: list[ProjectionRow]) -> list[Hint]:
     row_by_id = {r.wi_row_id: r for r in rows}
     seq_by_id = {r.wi_row_id: r.seq_no for r in rows}
-    plan_by_id = {p.row.wi_row_id: p for p in result.plans}
     # chain 成員（依 chain.ordered_row_ids，chain 順序）
     chains = result.chains
 
@@ -49,37 +46,6 @@ def hints(result: Any, rows: list[ProjectionRow]) -> list[Hint]:
         if h.key not in seen:
             seen.add(h.key)
             out.append(h)
-
-    def _cs(rid: str) -> str:
-        r = row_by_id.get(rid)
-        return (r.level.countersignature or "").strip() if r else ""
-
-    def _all_same_cub(ids: list[str]) -> bool:
-        cubs = [_cs(i) for i in ids]
-        return all(c.startswith("cub") for c in cubs) and len(set(cubs)) == 1
-
-    # ── H_TOOL_EPISODE_SAME_STATION：Pattern A episode 狀態機（§7.2）──
-    # 沿 chain 順序：acquire（不含 release）開始一段 → use 延續 → release 結束；
-    # 只看 MotionPlan.parts（resolve_chain 已算好）。Pattern B 單列（acquire+release 同列）不參與。
-    for ch in chains:
-        open_ep: dict[str, list[str]] = {}   # tool_id → 開啟中的段
-        for rid in getattr(ch, "ordered_row_ids", []):
-            p = plan_by_id.get(rid)
-            if p is None or not getattr(p, "tool_id", None):
-                continue
-            parts, tool_id = set(p.parts), p.tool_id
-            if "acquire" in parts and "release" in parts:
-                continue                          # Pattern B 單列：已閉合，不參與
-            if "acquire" in parts:
-                open_ep[tool_id] = [rid]          # 開始（含 ['acquire','use']）
-                continue
-            if tool_id not in open_ep:
-                continue                          # 孤兒 use/release：resolve_chain 已報 E，hints 忽略
-            open_ep[tool_id].append(rid)
-            if "release" in parts:
-                seg = open_ep.pop(tool_id)
-                if len(seg) >= 2 and not _all_same_cub(seg):
-                    _add(_mk("H_TOOL_EPISODE_SAME_STATION", seg, {"tool_id": tool_id}))
 
     # ── H_LOT_RUN_SEGMENT：同 chain 連續、frequency>1 整數相等、≥2 列、至少一列無 segment ──
     for ch in chains:
@@ -104,14 +70,6 @@ def hints(result: Any, rows: list[ProjectionRow]) -> list[Hint]:
                 run = [rid] if is_lot else []
                 run_freq = f if is_lot else None
         _flush(run, run_freq)
-
-    # ── H_TOOL_DECOMPOSED（info）：parts>1 的列依 tool_id 分組 ──
-    dec_by_tool: dict[str, list[str]] = {}
-    for p in result.plans:
-        if len(getattr(p, "parts", [])) > 1 and getattr(p, "tool_id", None):
-            dec_by_tool.setdefault(p.tool_id, []).append(p.row.wi_row_id)
-    for tool_id, ids in dec_by_tool.items():
-        _add(_mk("H_TOOL_DECOMPOSED", ids, {"tool_id": tool_id}))
 
     # ── H_MACHINE_TIME（ask）：CM 且 x_seconds ≥ 1 且 machine_unattended 未回答（None）──
     for r in rows:

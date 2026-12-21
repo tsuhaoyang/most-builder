@@ -1,0 +1,63 @@
+{
+  "_description": [
+    "General action dictionary (BACKLOG B170/B171, Howard rulings S16/S17/S19/S20/S26).",
+    "A row is a general row when its part_id is 'General' (case-insensitive, trimmed). Its action text (the 'action' column; the 'action_type' column when 'action' is blank) is matched against the phrases below to pick one of three categories.",
+    "Matching: case-insensitive, whole words or whole phrases only. The text and each phrase are split into words (letters and digits; everything else is a separator), and a phrase matches when its words appear consecutively in the text. So 'put' does not match 'input' and 'move' does not match 'remove'.",
+    "Priority when a row matches more than one category: first_station_once > outbound > inbound (see 'priority'). Examples: any text containing 'next station' is outbound; 'take the scanner and scan the S/N' is inbound.",
+    "A general row that matches no phrase is rejected before upload or solve (400) with its task_id, CSV line and action text.",
+    "'inbound_take_phrases' marks which inbound rows are a take (picking something up). A group (inbound rows up to the next outbound row, CSV order) with more than one take gets a warning, at upload and in the solve trace (S26); the grouping itself is unchanged.",
+    "The general_role column is for reference only (S26). When it is filled and disagrees with the category found here, upload warns; it never changes the category.",
+    "To add a wording, add a phrase to the right category. No code change is needed."
+  ],
+  "priority": [
+    "first_station_once",
+    "outbound",
+    "inbound"
+  ],
+  "categories": {
+    "first_station_once": {
+      "description": "Put the unit onto the line. Inserted once, at the head of the first station, before the inbound task. Duration = sum of all such rows.",
+      "phrases": [
+        "from cart",
+        "from the cart",
+        "onto conveyor",
+        "on conveyor",
+        "onto the conveyor",
+        "on the conveyor"
+      ]
+    },
+    "outbound": {
+      "description": "Send the unit to the next station. Inserted at the tail of every station. Duration = this row per group, averaged over groups that have one.",
+      "phrases": [
+        "transport",
+        "transporte",
+        "transported",
+        "transfer",
+        "transferred",
+        "next station",
+        "next workstation"
+      ]
+    },
+    "inbound": {
+      "description": "Take, scan, release at the start of a station. Inserted at the head of every station. Duration = sum of a group's inbound rows, averaged over groups that have any.",
+      "phrases": [
+        "take",
+        "grab",
+        "grasp",
+        "pick up",
+        "pickup",
+        "scan",
+        "scanner",
+        "release",
+        "put down"
+      ]
+    }
+  },
+  "inbound_take_phrases": [
+    "take",
+    "grab",
+    "grasp",
+    "pick up",
+    "pickup"
+  ]
+}

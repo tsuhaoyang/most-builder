@@ -15,7 +15,7 @@ pytestmark = pytest.mark.unit
 def _cm(x_seconds, machine_unattended):
     return ProjectionRow.model_validate({
         "wi_row_id": "00000000-0000-4000-8000-000000000001", "seq_no": 1,
-        "cycle": {"seq_kind": "CM", "slot_tmus": [0, 0, 0, 0, 0, 0, 0], "total_tmu": 0, "x_seconds": x_seconds},
+        "cycle": {"seq_kind": "CM", "total_tmu": 0, "x_seconds": x_seconds},
         "level": {"ascription": "main", "level": "1"},
         "lb_tags": {"machine_unattended": machine_unattended},
     })

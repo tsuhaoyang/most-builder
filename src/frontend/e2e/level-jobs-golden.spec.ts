@@ -1,6 +1,7 @@
 /**
- * DoD-1（ADR-035 D10 §0.4/§8.3）：黃金複本經 API 建 24 列 → 存 → lb-csv 與 expected 除 duration/divisible
- * 兩欄外逐欄相等；tasks_out==34；errors==[]。複本 TMU 與黃金不同故排除 duration；divisible 見 §3.2。
+ * DoD-1（ADR-035 D10 §0.4/§8.3；ADR-044）：黃金複本經 API 建 24 列 → 存 → lb-csv（20 欄，一個 motion 一列）
+ * 與 expected 除 duration/action/source_wi_row_id 外逐欄相等；tasks_out==24；errors==[]。
+ * 複本 TMU 與敘事和黃金不同，故排除 duration、action。
  */
 import { test, expect, type APIRequestContext } from '@playwright/test'
 import { readFileSync } from 'node:fs'
@@ -33,7 +34,7 @@ async function seeded(request: APIRequestContext): Promise<boolean> {
   return (await request.get(`/api/v2/worksheets/${WS}`, { headers: AUTH })).status() === 200
 }
 
-test('DoD-1: golden replica lb-csv equals expected except duration/divisible', async ({ request }) => {
+test('DoD-1: golden replica lb-csv equals expected except duration/action/source_wi_row_id', async ({ request }) => {
   test.skip(!(await seeded(request)), 'demo worksheet 未種')
   const vocab = await ensureReplicaVocab(request)
   const rows = buildGoldenRows(vocab)
@@ -41,22 +42,27 @@ test('DoD-1: golden replica lb-csv equals expected except duration/divisible', a
   const saved = await request.put(`/api/v2/worksheets/${wsId}`, { headers: AUTH, data: { rows } })
   expect(saved.status(), await saved.text()).toBe(200)
 
-  // errors==[] + tasks_out==34
+  // errors==[] + tasks_out==24（ADR-044：24 個 motion 各 1 列）
   const rep = await (await request.get(`/api/v2/worksheets/${wsId}/export/lb-report`, { headers: AUTH })).json() as { errors: unknown[]; tasks_out: number }
   expect(rep.errors, JSON.stringify(rep.errors)).toEqual([])
-  expect(rep.tasks_out).toBe(34)
+  expect(rep.tasks_out).toBe(24)
 
-  // lb-csv 除 duration/divisible 外逐欄相等
+  // lb-csv 除 duration/action/source_wi_row_id 外逐欄相等
   const csvText = await (await request.get(`/api/v2/worksheets/${wsId}/export/lb-csv`, { headers: AUTH })).text()
   const got = parseCsv(csvText)
   const exp = parseCsv(readFileSync(EXPECTED, 'utf-8'))
+  expect(got.header).toHaveLength(20)
   expect(got.header).toEqual(exp.header)
   expect(got.rows.length).toBe(exp.rows.length)
-  // 排除欄：duration（複本 TMU 不同，§8.3）、divisible（§3.2 task31 1→0）、
-  // action（複本 use/單列敘述由不同 MOST 內容產生；acquire/release 的 pick up/put down {tool} 仍比對）、
+  // 排除欄：duration（複本 TMU 不同，§8.3）、action（複本的 MOST 敘事不同）、
   // source_wi_row_id（複本 UUID 不同）。其餘語意欄（predecessors/group/atomic_group/quantity/qty_scope/
-  // tool_id/tool_action/segment/fixed_station/offline_flag/role_type/general_role/part_id…）逐欄相等。
-  const EXCLUDE = new Set(['duration', 'divisible', 'action', 'source_wi_row_id'])
+  // segment/fixed_station/offline_flag/role_type/general_role/part_id…）逐欄相等。
+  // General 列（ADR-044 追記）：action 雖排除逐字比對，仍要帶角色前綴（LB 靠 action 文字分類）
+  const roleCol = exp.header.indexOf('general_role'), actionCol = exp.header.indexOf('action')
+  const gen = got.rows.filter(r => r[roleCol] === 'take_unit')
+  expect(gen).toHaveLength(1)
+  expect(gen[0][actionCol].startsWith('Take the unit from the cart: ')).toBe(true)
+  const EXCLUDE = new Set(['duration', 'action', 'source_wi_row_id'])
   for (let r = 0; r < exp.rows.length; r++) {
     for (let c = 0; c < exp.header.length; c++) {
       if (EXCLUDE.has(exp.header[c])) continue
@@ -105,12 +111,13 @@ test('DoD-1 via UI: open jobs → pill-ok → save-export → lb-csv equals expe
   const csvText = await (await request.get(`/api/v2/worksheets/${wsId}/export/lb-csv`, { headers: AUTH })).text()
   const got = parseCsv(csvText)
   const exp = parseCsv(readFileSync(EXPECTED, 'utf-8'))
+  expect(got.header).toHaveLength(20)
   expect(got.header).toEqual(exp.header)
   expect(got.rows.length).toBe(exp.rows.length)
 
   const srcCol = exp.header.indexOf('source_wi_row_id')
   // 把複本 CSV 的 source_wi_row_id 換成 fixture id 後，source_wi_row_id 也納入比對（不排除）。
-  const EXCLUDE = new Set(['duration', 'divisible', 'action'])
+  const EXCLUDE = new Set(['duration', 'action'])
   for (let r = 0; r < exp.rows.length; r++) {
     for (let c = 0; c < exp.header.length; c++) {
       if (EXCLUDE.has(exp.header[c])) continue

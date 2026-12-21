@@ -1,14 +1,15 @@
-"""CsvContractValidator：Spec §7 跨列不變量 ＋ 尚未有人擁有的 §8.1 碼（單一權威）。
+"""CsvContractValidator：Spec §7 跨列不變量 ＋ 匯出前檢查（單一權威）。
 
-擁有範圍（不重實作 tools/tmu/precedence 已拋的碼）：
-- §7.1 TMU 守恆（TMU 域）＋ ms 域容忍
-- §7.6 取放等長（ms 域，LB C4 比 duration 欄）→ E_TOOL_ACQUIRE/RELEASE_DURATION_MISMATCH
-- §7.7 E_TOOL_ID_SHARED_ACROSS_LOT
-- §7.4/§7.5 組內傳染與互斥：E_SEGMENT_CROSS_GROUP、E_ATOMIC_*、E_OFFLINE_INCONSISTENT、E_SPLITTABLE_CONFLICT
-- general：E_GENERAL_IN_GROUP、E_GENERAL_ROLE_MISSING、E_GENERAL_ROLE_ACTION_MISMATCH
+擁有範圍：
+- §7.1 TMU 守恆（ms 域，用實際輸出的 tasks）→ E_TMU_CONSERVATION
+- §7.2 前置圖與數值：task_id 唯一、前置在本檔、前置 id < 自己、無環、duration ≥ 0、quantity ≥ 1 → E_TASK_GRAPH_INVALID
+- §7.4/§7.5 組內傳染與互斥：E_SEGMENT_CROSS_GROUP、E_ATOMIC_*、E_OFFLINE_INCONSISTENT、E_OFFLINE_PINNED、
+  E_MACHINE_QUANTITY、E_MACHINE_IN_ATOMIC、E_GROUP_ID_RESERVED、E_GROUP_PINNED_CONFLICT
+- fixed_station：W_FIXED_STATION_NEEDS_FIXED_COUNT（只在 LB 求解時每線站數定死才生效，提醒、不擋）
+- general：E_GENERAL_IN_GROUP、E_GENERAL_ROLE_MISSING、E_GENERAL_ROLE_ACTION_MISMATCH（模擬 LB 字典）
 - E_NARRATIVE_EN_MISSING、W_FLOATING_TASK、W_NB_UNSUPPORTED、W_SIMO_COLLAPSED
 
-收齊再擋：一次回傳全部 E 與 W（不拋第一個就停）；每筆帶 wi_row_id（Spec §8）。
+收齊再擋：一次回傳全部 E 與 W（不拋第一個就停）；每筆帶 wi_row_id 或 params 內的 id（Spec §8）。
 """
 from __future__ import annotations
 
@@ -17,48 +18,49 @@ from collections import defaultdict
 from ddm_v2.lb_projection.emit import LbTask
 from ddm_v2.lb_projection.errors import (
     E_ATOMIC_CROSS_GROUP,
-    E_ATOMIC_ON_TOOL_MOTION,
     E_ATOMIC_QUANTITY,
     E_GENERAL_IN_GROUP,
+    E_GENERAL_MACHINE,
+    E_GENERAL_QUANTITY,
     E_GENERAL_ROLE_ACTION_MISMATCH,
     E_GENERAL_ROLE_MISSING,
+    E_GROUP_ID_RESERVED,
+    E_GROUP_PINNED_CONFLICT,
+    E_MACHINE_IN_ATOMIC,
+    E_MACHINE_QUANTITY,
     E_NARRATIVE_EN_MISSING,
     E_OFFLINE_INCONSISTENT,
+    E_OFFLINE_PINNED,
     E_SEGMENT_CROSS_GROUP,
-    E_SPLITTABLE_CONFLICT,
-    E_TMU_DECOMPOSITION,
-    E_TOOL_ACQUIRE_DURATION_MISMATCH,
-    E_TOOL_ID_SHARED_ACROSS_LOT,
-    E_TOOL_RELEASE_DURATION_MISMATCH,
+    E_TASK_GRAPH_INVALID,
+    E_TMU_CONSERVATION,
+    W_FIXED_STATION_NEEDS_FIXED_COUNT,
     W_FLOATING_TASK,
     W_NB_UNSUPPORTED,
     W_SIMO_COLLAPSED,
     ProjectionError,
 )
+from ddm_v2.lb_projection.general_dictionary import ROLE_CATEGORY, general_action_text, match_general_action
+from ddm_v2.lb_projection.mappers import SYNTHETIC_GROUP_BASE, cub_number
 from ddm_v2.lb_projection.models import ProjectionRow
-from ddm_v2.lb_projection.tools import MotionPlan
-
-_GENERAL_ROLE_KEYWORDS = {
-    "take_unit": ("transport", "transfer", "scan"),  # 不得含
-    "transport": ("transport",),  # 必含
-    "scanner": ("scan",),  # 必含
-}
 
 
 def validate(
     tasks: list[LbTask],
     rows: list[ProjectionRow],
-    plans: list[MotionPlan],
 ) -> tuple[list[ProjectionError], list[ProjectionError]]:
     """回 (errors, warnings)。收齊全部，不早停。"""
     errors: list[ProjectionError] = []
     warnings: list[ProjectionError] = []
     row_by_id = {r.wi_row_id: r for r in rows}
 
-    _check_tmu_conservation(rows, plans, tasks, errors)
-    _check_tool_equal_duration(tasks, errors)
-    _check_tool_shared_across_lot(tasks, errors)
+    _check_tmu_conservation(rows, tasks, errors)
+    _check_task_graph(tasks, errors)
+    _check_group_id_reserved(rows, errors)
     _check_segment_atomic_offline(tasks, row_by_id, errors)
+    _check_machine_and_pin(tasks, errors)
+    _check_fixed_station(tasks, errors, warnings)
+    _check_group_output_consistency(tasks, errors)
     _check_general(rows, tasks, errors)
     _check_narrative(rows, errors)
     _check_floating(tasks, row_by_id, warnings)
@@ -67,136 +69,262 @@ def validate(
     return errors, warnings
 
 
-def _check_tmu_conservation(rows, plans, tasks, errors) -> None:
-    """§7.1（TMU 域）：Σ_motions(total_tmu×freq) == Σ_tasks(once_tmu × (quantity if cyclic else 1))。
+def _check_tmu_conservation(rows, tasks, errors) -> None:
+    """§7.1（ms 域）：Σ_motions(total_tmu×freq×36) ≈ Σ_tasks(duration × (quantity if cyclic else 1))。
 
-    RHS 為 task 側：cyclic 列乘 quantity、setup/Q=1 列乘 1（Spec §7.1）。以 QuantityProjector 每列
-    (duration_tmu, quantity, qty_scope) 重算，避免 ms 捨入。general 單列 total×1 兩側相等；SIMO 略過。
+    LHS 用 motion 的 `total_tmu × frequency`，RHS 用實際輸出的 task；SIMO 從屬列不輸出，兩邊都不算。
+    每列 `duration` 捨入 ≤0.5 ms，cyclic 列再乘 quantity，所以容許誤差＝Σ 0.5×乘數。
     """
-    from ddm_v2.lb_projection.quantity import plan_quantity
+    lhs = sum(r.cycle.total_tmu * (r.frequency or 1.0) * 36 for r in rows if not r.simo_group_id)
+    rhs = 0.0
+    tol = 1e-6
+    for t in tasks:
+        mult = t.quantity if t.qty_scope == "cyclic" else 1
+        rhs += t.duration * mult
+        tol += 0.5 * mult
+    if abs(lhs - rhs) > tol:
+        errors.append(ProjectionError(
+            E_TMU_CONSERVATION, None, f"TMU 守恆失敗（ms 域）：motions {lhs:.1f} != tasks {rhs:.1f}",
+            params={"motions_ms": round(lhs, 3), "tasks_ms": rhs},
+        ))
 
-    lhs = 0.0
+
+def _graph_error(task: LbTask, reason: str, detail: str, **extra) -> ProjectionError:
+    return ProjectionError(
+        E_TASK_GRAPH_INVALID, task.source_wi_row_id,
+        f"task {task.task_id} 不合格（{reason}）：{detail}",
+        params={"task_id": task.task_id, "reason": reason, **extra},
+    )
+
+
+def _check_task_graph(tasks: list[LbTask], errors) -> None:
+    """task_id 唯一、前置在本檔且 id 小於自己、無環、duration ≥ 0、quantity ≥ 1（ADR-044 決策 4）。"""
+    ids: dict[int, int] = defaultdict(int)
+    for t in tasks:
+        ids[t.task_id] += 1
+    for tid, n in sorted(ids.items()):
+        if n > 1:
+            task = next(t for t in tasks if t.task_id == tid)
+            errors.append(_graph_error(task, "duplicate_id", f"task_id {tid} 出現 {n} 次", count=n))
+
+    for t in tasks:
+        for p in t.predecessors:
+            if p not in ids:
+                errors.append(_graph_error(t, "missing_predecessor", f"前置 {p} 不在本檔", predecessor=p))
+            elif p >= t.task_id:
+                errors.append(_graph_error(t, "predecessor_not_smaller", f"前置 {p} 不小於自己", predecessor=p))
+        if t.duration < 0:
+            errors.append(_graph_error(t, "negative_duration", f"duration {t.duration} 小於 0"))
+        if t.quantity < 1:
+            errors.append(_graph_error(t, "quantity_below_one", f"quantity {t.quantity} 小於 1"))
+
+    # 有環：Kahn 剝不完。前置 id 小於自己已擋掉絕大多數環，這裡抓漏網（例如重複 id）。
+    succ: dict[int, list[int]] = defaultdict(list)
+    indeg: dict[int, int] = {tid: 0 for tid in ids}
+    for t in tasks:
+        for p in set(t.predecessors):
+            if p in ids:
+                succ[p].append(t.task_id)
+                indeg[t.task_id] += 1
+    ready = [tid for tid, d in indeg.items() if d == 0]
+    seen = 0
+    while ready:
+        cur = ready.pop()
+        seen += 1
+        for nb in succ[cur]:
+            indeg[nb] -= 1
+            if indeg[nb] == 0:
+                ready.append(nb)
+    if seen < len(ids):
+        stuck = sorted(tid for tid, d in indeg.items() if d > 0)
+        task = next(t for t in tasks if t.task_id == stuck[0])
+        errors.append(_graph_error(task, "cycle", f"前置關係有環，涉及 task {stuck}", task_ids=stuck))
+
+
+def _check_group_id_reserved(rows, errors) -> None:
+    """cub 編號 ≥ 9000 會和合成 group（9000+seq_no）撞號（LB 回覆 §8 第 6 點）。"""
     for r in rows:
         if r.simo_group_id:
-            continue  # SIMO 從屬列不進 DAG
-        freq = r.frequency or 1.0
-        lhs += r.cycle.total_tmu * freq
-
-    rhs = 0.0
-    for p in plans:
-        qplan = plan_quantity(p, p.decomposed)
-        for pq in qplan.parts:
-            mult = pq.quantity if pq.qty_scope == "cyclic" else 1
-            rhs += pq.duration_tmu * mult
-
-    if abs(lhs - rhs) > 1e-6:
-        errors.append(ProjectionError(E_TMU_DECOMPOSITION, None, f"TMU 守恆失敗（TMU 域）：motions {lhs} != tasks {rhs}"))
-
-
-def _check_tool_equal_duration(tasks, errors) -> None:
-    """§7.6（ms 域，LB C4）：同 tool_id 所有 acquire 列 duration 相等；release 相等。"""
-    acq: dict[str, set[int]] = defaultdict(set)
-    rel: dict[str, set[int]] = defaultdict(set)
-    for t in tasks:
-        if t.tool_action == "acquire" and t.tool_id:
-            acq[t.tool_id].add(t.duration)
-        elif t.tool_action == "release" and t.tool_id:
-            rel[t.tool_id].add(t.duration)
-    for tid, durs in acq.items():
-        if len(durs) > 1:
-            errors.append(ProjectionError(E_TOOL_ACQUIRE_DURATION_MISMATCH, None, f"{tid} acquire duration 不一致：{sorted(durs)} ms", params={"tool_id": tid}))
-    for tid, durs in rel.items():
-        if len(durs) > 1:
-            errors.append(ProjectionError(E_TOOL_RELEASE_DURATION_MISMATCH, None, f"{tid} release duration 不一致：{sorted(durs)} ms", params={"tool_id": tid}))
-
-
-def _check_tool_shared_across_lot(tasks, errors) -> None:
-    """§7.7：同 tool_id 不得同時出現在 Q>1 episode 與 Q=1 episode。"""
-    q_gt1: dict[str, bool] = defaultdict(bool)
-    q_eq1: dict[str, bool] = defaultdict(bool)
-    for t in tasks:
-        if not t.tool_id:
             continue
-        if t.quantity > 1:
-            q_gt1[t.tool_id] = True
-        else:
-            q_eq1[t.tool_id] = True
-    for tid in set(q_gt1) & set(q_eq1):
-        if q_gt1[tid] and q_eq1[tid]:
-            errors.append(ProjectionError(E_TOOL_ID_SHARED_ACROSS_LOT, None, f"{tid} 同時用於 Q>1 與 Q=1 episode", params={"tool_id": tid}))
+        n = cub_number(r)
+        if n is not None and n >= SYNTHETIC_GROUP_BASE:
+            errors.append(ProjectionError(
+                E_GROUP_ID_RESERVED, r.wi_row_id,
+                f"cub 編號 {n} ≥ {SYNTHETIC_GROUP_BASE}，與系統合成的 group 編號重疊",
+                params={"group": n, "limit": SYNTHETIC_GROUP_BASE},
+            ))
 
 
 def _check_segment_atomic_offline(tasks, row_by_id, errors) -> None:
     """§7.4/§7.5：segment 依附 cub、wcub 互斥、offline 組內一致。"""
-    # segment 跨 cub：同 segment 必同 group
+    # segment 跨 cub：同一個 IE 標的 segment 必同 group。看 IE 原標（lb_tags.segment），
+    # 不看輸出值——輸出的 `q{Q}` 是 MOST 依 group 內數量合成的，各 group 自成一組。
     seg_groups: dict[str, set] = defaultdict(set)
-    # cub offline 一致
     cub_offline: dict[int, set[int]] = defaultdict(set)
-    # wcub 成員
     wcub_members: dict[int, list[LbTask]] = defaultdict(list)
     wcub_groups: dict[int, set] = defaultdict(set)
     wcub_offline: dict[int, set[int]] = defaultdict(set)
 
     for t in tasks:
-        if t.segment:
-            seg_groups[t.segment].add(t.group)
+        row = row_by_id.get(t.source_wi_row_id)
+        ie_segment = row.lb_tags.segment if row else None
+        if ie_segment:
+            seg_groups[ie_segment].add(t.group)
         if t.group is not None:
             cub_offline[t.group].add(t.offline_flag)
         if t.atomic_group is not None:
             wcub_members[t.atomic_group].append(t)
             wcub_groups[t.atomic_group].add(t.group)
             wcub_offline[t.atomic_group].add(t.offline_flag)
-        # splittable ⊥ tool / Q>1
-        if t.divisible and (t.tool_id is not None or t.quantity > 1):
-            errors.append(ProjectionError(E_SPLITTABLE_CONFLICT, t.source_wi_row_id, "splittable 標在工具／批量 motion"))
 
     for seg, groups in seg_groups.items():
         if len(groups) > 1:
-            errors.append(ProjectionError(E_SEGMENT_CROSS_GROUP, None, f"segment {seg} 跨 cub：{sorted(g for g in groups if g is not None)}"))
+            errors.append(ProjectionError(
+                E_SEGMENT_CROSS_GROUP, None, f"segment {seg} 跨 cub：{sorted(g for g in groups if g is not None)}",
+                params={"segment": seg},
+            ))
     for g, offs in cub_offline.items():
         if len(offs) > 1:
-            errors.append(ProjectionError(E_OFFLINE_INCONSISTENT, None, f"cub {g} 內 offline 不一致"))
+            errors.append(ProjectionError(E_OFFLINE_INCONSISTENT, None, f"cub {g} 內 offline 不一致", params={"group": g}))
     for wc, members in wcub_members.items():
         for t in members:
-            if t.tool_id is not None:
-                errors.append(ProjectionError(E_ATOMIC_ON_TOOL_MOTION, t.source_wi_row_id, f"wcub {wc} 標在 tool-held motion"))
             if t.quantity > 1:
-                errors.append(ProjectionError(E_ATOMIC_QUANTITY, t.source_wi_row_id, f"wcub {wc} 成員 Q>1"))
+                errors.append(ProjectionError(
+                    E_ATOMIC_QUANTITY, t.source_wi_row_id, f"wcub {wc} 成員數量 {t.quantity} > 1",
+                    params={"task_id": t.task_id, "atomic_group": wc, "quantity": t.quantity},
+                ))
+            if t.role_type == "machine":
+                errors.append(ProjectionError(
+                    E_MACHINE_IN_ATOMIC, t.source_wi_row_id, f"機台動作（task {t.task_id}）不能放進 wcub {wc}",
+                    params={"task_id": t.task_id, "atomic_group": wc},
+                ))
         if len(wcub_groups[wc]) > 1:
-            errors.append(ProjectionError(E_ATOMIC_CROSS_GROUP, None, f"wcub {wc} 跨多個 cub：{sorted(x for x in wcub_groups[wc] if x is not None)}"))
+            errors.append(ProjectionError(
+                E_ATOMIC_CROSS_GROUP, None, f"wcub {wc} 跨多個 cub：{sorted(x for x in wcub_groups[wc] if x is not None)}",
+                params={"atomic_group": wc},
+            ))
         if len(wcub_offline[wc]) > 1:
-            errors.append(ProjectionError(E_OFFLINE_INCONSISTENT, None, f"wcub {wc} 內 offline 不一致"))
+            errors.append(ProjectionError(E_OFFLINE_INCONSISTENT, None, f"wcub {wc} 內 offline 不一致", params={"atomic_group": wc}))
+
+
+def _check_machine_and_pin(tasks, errors) -> None:
+    """LB 回覆 §8：machine 不得 quantity>1；offline 列不得填 fixed_station（LB 上傳只警告、求解才拒）。"""
+    for t in tasks:
+        if t.role_type == "machine" and t.quantity > 1:
+            errors.append(ProjectionError(
+                E_MACHINE_QUANTITY, t.source_wi_row_id, f"機台動作（task {t.task_id}）數量 {t.quantity} > 1",
+                params={"task_id": t.task_id, "quantity": t.quantity},
+            ))
+        if t.offline_flag == 1 and t.fixed_station is not None:
+            errors.append(ProjectionError(
+                E_OFFLINE_PINNED, t.source_wi_row_id, f"線外作業（task {t.task_id}）又指定了站號 {t.fixed_station}",
+                params={"task_id": t.task_id, "fixed_station": t.fixed_station},
+            ))
+
+
+def _check_fixed_station(tasks, errors, warnings) -> None:
+    """LB 回覆 §7 第 5 點。
+
+    - 同一個 group（cub）的成員釘在不同 fixed_station → E_GROUP_PINNED_CONFLICT（同組必同站，無解）。
+    - 有任一列 fixed_station → W_FIXED_STATION_NEEDS_FIXED_COUNT：LB 只在求解請求把每條線的站數定死
+      （最少＝最多）時才照辦，站數是範圍就忽略，站號超過站數則求解失敗。報告提醒、不擋。
+    - offline＋fixed_station 由 _check_machine_and_pin 報 E_OFFLINE_PINNED。
+    """
+    pinned = [t for t in tasks if t.fixed_station is not None]
+    by_group: dict[int, list[LbTask]] = defaultdict(list)
+    for t in pinned:
+        if t.group is not None:
+            by_group[t.group].append(t)
+    for g, ts in sorted(by_group.items()):
+        stations = sorted({t.fixed_station for t in ts})
+        if len(stations) > 1:
+            errors.append(ProjectionError(
+                E_GROUP_PINNED_CONFLICT, ts[0].source_wi_row_id,
+                f"cub {g} 的成員被釘在不同站號 {stations}，同一個 cub 必須在同一站",
+                params={"group": g, "stations": stations, "task_ids": [t.task_id for t in ts]},
+            ))
+    if pinned:
+        warnings.append(ProjectionError(
+            W_FIXED_STATION_NEEDS_FIXED_COUNT, None,
+            "有步驟指定了站號：LB 只在求解時每條線的站數固定（最少＝最多）才照辦，站號超過站數會求解失敗",
+            params={
+                "stations": sorted({t.fixed_station for t in pinned}),
+                "task_ids": [t.task_id for t in pinned],
+                "wi_row_ids": [t.source_wi_row_id for t in pinned],
+            },
+        ))
+
+
+def _check_group_output_consistency(tasks: list[LbTask], errors) -> None:
+    """輸出面重驗（LB 的組內約束）：同 (group, segment) 只能一種 quantity；同 group 的 duration_basis 只能一種（空值算一種）。
+
+    normalize_group_quantities 正常會把混 Q 分開；若合成 segment（`q{Q}`）與 IE 既有 segment 同名，仍會混 Q，由這裡擋下。
+    """
+    by_gs: dict[tuple[int, str], list[LbTask]] = defaultdict(list)
+    by_g: dict[int, list[LbTask]] = defaultdict(list)
+    for t in tasks:
+        if t.group is None:
+            continue
+        by_gs[(t.group, t.segment or "")].append(t)
+        by_g[t.group].append(t)
+    for (g, seg), ts in sorted(by_gs.items()):
+        qs = sorted({t.quantity for t in ts})
+        if len(qs) > 1:
+            errors.append(ProjectionError(
+                E_TASK_GRAPH_INVALID, ts[0].source_wi_row_id,
+                f"cub {g} 的 segment「{seg}」內數量不一致：{qs}",
+                params={"reason": "group_mixed_quantity", "group": g, "segment": seg, "quantities": qs,
+                        "task_id": ts[0].task_id},
+            ))
+    for g, ts in sorted(by_g.items()):
+        bases = sorted({t.duration_basis or "" for t in ts})
+        if len(bases) > 1:
+            errors.append(ProjectionError(
+                E_TASK_GRAPH_INVALID, ts[0].source_wi_row_id,
+                f"cub {g} 內 duration_basis 不一致：{bases}",
+                params={"reason": "group_mixed_duration_basis", "group": g, "duration_bases": bases,
+                        "task_id": ts[0].task_id},
+            ))
 
 
 def _check_general(rows, tasks, errors) -> None:
-    """general：不帶 cub/wcub、必有 general_role、action 與 role 相容（§5.7）。"""
-    action_by_row: dict[str, str] = {}
-    for t in tasks:
-        if t.general_role:
-            action_by_row[t.source_wi_row_id] = t.action.lower()
+    """general：不帶 cub/wcub、必有 general_role、LB 字典分類結果等於 general_role（§5.7）。"""
+    task_by_row = {t.source_wi_row_id: t for t in tasks}
     for r in rows:
-        if not r.lb_tags.is_general:
+        if not r.lb_tags.is_general or r.simo_group_id:
             continue
         if (r.level.countersignature or "").strip() or (r.lb_tags.worker_cub or "").strip():
             errors.append(ProjectionError(E_GENERAL_IN_GROUP, r.wi_row_id, "general motion 帶 cub／wcub"))
+        t = task_by_row.get(r.wi_row_id)
+        # LB 回覆 §7 第 8 點：General 列 quantity>1 或 role_type=machine，LB 上傳 400
+        if t is not None and t.quantity > 1:
+            errors.append(ProjectionError(
+                E_GENERAL_QUANTITY, r.wi_row_id, f"通用動作（task {t.task_id}）數量 {t.quantity} > 1",
+                params={"task_id": t.task_id, "quantity": t.quantity},
+            ))
+        if t is not None and t.role_type == "machine":
+            errors.append(ProjectionError(
+                E_GENERAL_MACHINE, r.wi_row_id, f"通用動作（task {t.task_id}）不能是機台動作",
+                params={"task_id": t.task_id},
+            ))
         role = r.lb_tags.general_role
         if not role:
             errors.append(ProjectionError(E_GENERAL_ROLE_MISSING, r.wi_row_id, "is_general 但無 general_role"))
             continue
-        action = action_by_row.get(r.wi_row_id, "")
-        _check_role_action(role, action, r.wi_row_id, errors)
-
-
-def _check_role_action(role: str, action: str, wi_row_id: str, errors) -> None:
-    if role == "take_unit":
-        if any(k in action for k in ("transport", "transfer", "scan")):
-            errors.append(ProjectionError(E_GENERAL_ROLE_ACTION_MISMATCH, wi_row_id, f"take_unit action 含禁詞：{action!r}"))
-    elif role == "transport":
-        if "transport" not in action:
-            errors.append(ProjectionError(E_GENERAL_ROLE_ACTION_MISMATCH, wi_row_id, f"transport action 未含 transport：{action!r}"))
-    elif role == "scanner":
-        if "scan" not in action:
-            errors.append(ProjectionError(E_GENERAL_ROLE_ACTION_MISMATCH, wi_row_id, f"scanner action 未含 scan：{action!r}"))
+        text = general_action_text(t.action if t else "", t.action_type if t else "")
+        expected = ROLE_CATEGORY[role]
+        hit = match_general_action(text)
+        got = hit[0] if hit else None
+        if got != expected:
+            errors.append(ProjectionError(
+                E_GENERAL_ROLE_ACTION_MISMATCH, r.wi_row_id,
+                f"LB 會把這句通用動作「{text}」分到 {got or '（比不到任何字典詞）'}，但角色 {role} 要的是 {expected}",
+                params={
+                    "general_role": role, "expected": expected, "got": got, "action": text,
+                    # 命中的字典片語與 LB 會歸入的類別（比不到時皆為 None），前端據此告訴使用者改哪裡
+                    "matched_phrase": hit[1] if hit else None, "classified_as": got,
+                },
+            ))
 
 
 def _check_narrative(rows, errors) -> None:
