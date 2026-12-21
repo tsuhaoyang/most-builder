@@ -306,6 +306,20 @@ async def upsert_review_state(
     return row
 
 
+async def copy_review_states(session: AsyncSession, *, entity_type: str, from_scope: str, to_scope: str) -> int:
+    """把一個實體的覆核紀錄原樣複製給另一個實體（雜湊、來源、覆核人都照抄）。給「另建同名新物件」用（ADR-043 改類別另建）。"""
+    n = 0
+    for st in (await session.execute(select(I18nReviewState).where(
+            I18nReviewState.entity_type == entity_type, I18nReviewState.scope_key == from_scope))).scalars().all():
+        session.add(I18nReviewState(
+            entity_type=st.entity_type, scope_key=to_scope, field=st.field, locale=st.locale, source=st.source,
+            source_sha256=st.source_sha256, translated_by=st.translated_by, translated_at=st.translated_at,
+            reviewed_by=st.reviewed_by, reviewed_at=st.reviewed_at, note=st.note, target_sha256=st.target_sha256))
+        n += 1
+    await session.flush()
+    return n
+
+
 # ══════════════════════════════════════════════════════════════════
 # 待審清單（D6）
 # ══════════════════════════════════════════════════════════════════

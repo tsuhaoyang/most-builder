@@ -85,7 +85,7 @@ class ErrorCode(str, Enum):
     VOCAB_CANDIDATE_NAME_TAKEN = "VOCAB_CANDIDATE_NAME_TAKEN"  # 409：同 SKU 同類已有同名候選
     VOCAB_CANDIDATE_IN_USE = "VOCAB_CANDIDATE_IN_USE"          # 409：候選還有列在用，不能刪（請改用合併）
     VOCAB_KIND_ZONES_CONFLICT = "VOCAB_KIND_ZONES_CONFLICT"    # 409：改類別後有歸區與新類別不符，要確認清掉（ADR-043 D1）
-    VOCAB_KIND_USED_BY_FROZEN = "VOCAB_KIND_USED_BY_FROZEN"    # 409：已核准版本用到，不能改到或改離工具（LB 匯出會變）
+    VOCAB_KIND_USED_BY_FROZEN = "VOCAB_KIND_USED_BY_FROZEN"    # 409：保留（2026-12-21 起改為另建新物件，不再回這個碼；ADR-011 不收窄）
     VOCAB_KIND_FIELD_CONFLICT = "VOCAB_KIND_FIELD_CONFLICT"    # 409：草稿裡有格位不能放這個類別（例：元件只能是零件）
 
     # --- 每列的處理紀錄（ADR-041 §3）---

@@ -700,8 +700,8 @@ test('步驟 3：一個物件只出現一次、零件只當到哪裡用治具區
   // 勾了零件：區域只剩拿料區
   await objs.filter({ hasText: '螺絲' }).getByTestId('zoning-pick').check()
   await expect(page.getByTestId('zoning-zone').locator('option')).toHaveText(['未歸區', '拿料區 · PICK'])
-  // 正式詞彙的類別在主數據頁改；候選可以在這裡改，歸區不符時先問
-  await expect(objs.filter({ hasText: '滑軌' }).locator('select[data-testid=zoning-kind]')).toHaveCount(0)
+  // 候選 analyst 可改；正式詞彙 approver 以上也能在這裡改（測試身分是 admin）
+  await expect(objs.filter({ hasText: '滑軌' }).locator('select[data-testid=zoning-kind]')).toHaveCount(1)
   page.once('dialog', (d) => void d.accept())
   await objs.filter({ hasText: '電動起子' }).getByTestId('zoning-kind').selectOption('tool')
   await expect(page.getByTestId('zoning-msg')).toContainText('已改類別')

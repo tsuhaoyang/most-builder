@@ -7,6 +7,7 @@ import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { useCategories, useWorksheetLayout, useZoneMutations } from '../distance/api'
 import { ApiError } from '../../../shared/api/client'
 import { zoneAllowed } from '../../../shared/vocab/kinds'
+import { canPublish, useMe } from '../../../shared/auth/useMe'
 import { LayoutBlock } from '../distance/LayoutBlock'
 import { MsgLine, dynKey, type Msg } from '../distance/DistancePanel'
 import { useRowNarr } from '../useRowNarr'
@@ -86,6 +87,7 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
 }) {
   const { t, i18n } = useTranslation()
   const objects = useDraftObjects(worksheetId)
+  const { data: me } = useMe()
   const layout = useWorksheetLayout(worksheetId)
   const compute = useComputeDraftDistances(worksheetId)
   const zoneList = layout.data?.layout?.zones ?? []
@@ -112,6 +114,10 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
 
   async function changeKind(id: string, kind: string) {
     setMsg(null)
+    const cur = all.find(o => o.vocab_item_id === id)
+    // 改到或改離工具：已核准版本用到的話，系統另建一個新物件給這版與之後用（ADR-043，Howard 2026-12-21）
+    if (cur && !cur.candidate && (cur.kind === 'tool') !== (kind === 'tool')
+      && !window.confirm(t('masterData.vocab.kindToolWarning'))) return
     try {
       await m.setKind.mutateAsync({ id, kind, clear: false })
     } catch (e) {
@@ -185,8 +191,8 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
         {i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh}
         {o.candidate && <span className="ml-1 text-xs text-slate-500">{t('workbench.slot.candidateTag')}</span>}
       </span>
-      {/* 類別（ADR-043 D1）：候選可在這裡改；正式詞彙在主數據頁改（approver） */}
-      {editable && o.candidate
+      {/* 類別（ADR-043 D1）：候選 analyst 可改；正式詞彙 approver 以上（跨 SKU 共用） */}
+      {editable && (o.candidate || canPublish(me))
         ? <select className="text-xs border rounded px-1" value={o.kind} data-testid="zoning-kind"
             aria-label={t('workbench.substep.kindLabel')} disabled={m.setKind.isPending}
             onChange={e => void changeKind(o.vocab_item_id, e.target.value)}>

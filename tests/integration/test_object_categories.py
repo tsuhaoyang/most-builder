@@ -254,12 +254,41 @@ async def test_kind_change_keeps_frozen_exports_and_field_rules(client, db_sessi
     db_session.add(WiRow(id=uuid.uuid4(), worksheet_id=ws2.id, seq_no=1, hand="RH", frequency=1,
                          object_vocab_id=s.part.id))
     await db_session.commit()
-    r = await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "tool", "clear_conflicting_zones": True})
-    assert r.status_code == 409 and r.json()["error"]["detail"]["code"] == "VOCAB_KIND_USED_BY_FROZEN"
-    # 零件 → 地點：不涉工具，允許；拿料區對地點也合法
-    assert (await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "place"})).status_code == 200
+    # 草稿（這份）也用到它
+    (d,) = await _add(client, s.ws_id, [s.gm(obj=s.part, to=s.place)])
+    r = await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "tool"})
+    assert r.status_code == 200, r.text
+    new_id = uuid.UUID(r.json()["id"])
+    assert new_id != s.part.id and r.json()["kind"] == "tool" and r.json()["name_zh"] == s.part.name_zh, \
+        "已核准版本用到：另建新的工具物件（ADR-043，Howard 2026-12-21 選 B）"
+    old = await db_session.get(WorkVocabItem, s.part.id)
+    await db_session.refresh(old)
+    assert (old.kind, old.deleted_at is not None, old.attributes["merged_into"]) == ("part", True, str(new_id)), \
+        "舊的留給已凍結版本：類別不變（LB 匯出不變）"
+    frozen = (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == ws2.id))).scalars().one()
+    assert frozen.object_vocab_id == s.part.id
+    from ddm_v2.models.v2.wi_draft import WiDraftRow
+
+    dr = await db_session.get(WiDraftRow, uuid.UUID(d["id"]))
+    await db_session.refresh(dr)
+    assert dr.content["object_vocab_id"] == str(new_id), "草稿改指新的"
+    from ddm_v2.models.v2.zone import SkuObjectZone
+
+    assert await db_session.get(SkuObjectZone, (s.layout_id, new_id)) is None, "拿料區對工具不合法：不帶過去"
+    # 現在可以歸到工具區
+    rz = await client.put(f"/api/v2/worksheets/{s.ws_id}/object-zones",
+                          json={"items": [{"vocab_item_id": str(new_id), "zone_id": str(s.zones["TOOL"])}]})
+    assert rz.status_code == 200, rz.text
+    objs = {o["vocab_item_id"]: o for o in
+            (await client.get(f"/api/v2/worksheets/{s.ws_id}/drafts/objects")).json()["objects"]}
+    assert objs[str(new_id)]["kind"] == "tool" and objs[str(new_id)]["zone_id"] == str(s.zones["TOOL"])
+    # LB 匯出載入的詞彙：已核准版本仍看到舊類別
+    from ddm_v2.services.v2.export_service import _load_vocab
+
+    vocab = await _load_vocab(db_session)
+    assert vocab[str(s.part.id)].kind == "part" and vocab[str(new_id)].kind == "tool"
     # 草稿裡當元件 → 改成地點不行（元件只能是零件）
-    await _add(client, s.ws_id, [{**s.gm(obj=s.place), "component_vocab_id": str(s.part2.id)}])
+    await _add(client, s.ws_id, [{**s.gm(obj=s.place, to=s.place), "component_vocab_id": str(s.part2.id)}])
     r = await client.patch(f"/api/v2/vocab/{s.part2.id}", json={"kind": "place"})
     assert r.status_code == 409 and r.json()["error"]["detail"] == {
         "code": "VOCAB_KIND_FIELD_CONFLICT", "id": str(s.part2.id), "fields": ["component_vocab_id"]}

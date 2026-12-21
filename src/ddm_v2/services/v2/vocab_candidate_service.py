@@ -587,3 +587,71 @@ async def _repoint_drafts(session: AsyncSession, ws_ids: list[uuid.UUID], old: u
                 changed = True
         if changed:
             d.content = content
+
+
+async def split_for_kind(session: AsyncSession, v: WorkVocabItem, kind: str, *, actor: str) -> tuple[WorkVocabItem, dict]:
+    """改類別、但已凍結（已核准、已退役）版本用到它，而且改到或改離工具（ADR-043〈改類別：另建新物件〉，Howard 2026-12-21 選 B）。
+
+    - 另建一個新類別的正式詞彙：同名、同英文、同義詞、外部碼以外的屬性都帶過去；英文覆核狀態也複製一份。
+    - **所有草稿版本**的工時表列、未寫入草稿（`content` 與 `parse_snapshot.objects`）改指新的，被改到的工時表重算 `content_hash`。
+    - 舊的軟刪並記 `merged_into` 新的、保留自己的類別：已凍結版本的列不改指，LB 匯出（看舊詞彙的 `kind`）不變。
+    - 歸區：舊的歸區中新類別也能歸的，複製給新的（每個設置版本）；不能歸的（例：零件在拿料區 → 工具）不帶，回報 `zones_not_carried`。
+    呼叫端已鎖住 `v`。回傳 (新詞彙, 統計)。
+    """
+    from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone, ZoneCategory
+    from ddm_v2.services.v2.worksheet_revision import content_hash_from_read, set_content_hash
+    from ddm_v2.services.v2.worksheet_service import read_worksheet
+
+    attrs = {k: x for k, x in (v.attributes or {}).items() if k not in ("merged_into", "split_from")}
+    new = WorkVocabItem(id=uuid.uuid4(), kind=kind, name_zh=v.name_zh, name_en=v.name_en, site_id=v.site_id,
+                        source_system=v.source_system, status="active", is_active=v.is_active,
+                        candidate_source=v.candidate_source, promoted_at=v.promoted_at, promoted_by=v.promoted_by,
+                        attributes={**attrs, "split_from": str(v.id)})
+    session.add(new)
+    await session.flush()
+    from ddm_v2.services.v2 import i18n_service
+
+    await i18n_service.copy_review_states(session, entity_type="vocab_item", from_scope=str(v.id), to_scope=str(new.id))
+    ws_ids = list((await session.execute(
+        select(MostWorksheet.id).join(ProcessVersion, ProcessVersion.id == MostWorksheet.process_version_id)
+        .where(ProcessVersion.status == "draft").order_by(MostWorksheet.id))).scalars())
+    touched: set[uuid.UUID] = set()
+    n_rows = 0
+    if ws_ids:
+        for field in ROW_FIELDS:
+            col = getattr(WiRow, field)
+            hit = (await session.execute(
+                update(WiRow).where(col == v.id, WiRow.worksheet_id.in_(ws_ids)).values({field: new.id})
+                .returning(WiRow.worksheet_id))).scalars().all()
+            n_rows += len(hit)
+            touched |= set(hit)
+        await _repoint_drafts(session, ws_ids, v.id, new.id)
+        s_old = str(v.id)
+        for d in (await session.execute(select(WiDraftRow).where(
+                WiDraftRow.worksheet_id.in_(ws_ids), WiDraftRow.status != "committed"))).scalars():
+            objs = (d.parse_snapshot or {}).get("objects")
+            if isinstance(objs, dict) and any(isinstance(o, dict) and o.get("vocab_id") == s_old for o in objs.values()):
+                d.parse_snapshot = {**d.parse_snapshot, "objects": {
+                    k: ({**o, "vocab_id": str(new.id)} if isinstance(o, dict) and o.get("vocab_id") == s_old else o)
+                    for k, o in objs.items()}}
+    carried = dropped = 0
+    for oz, code in (await session.execute(
+        select(SkuObjectZone, ZoneCategory.code).join(SkuZone, SkuZone.id == SkuObjectZone.zone_id)
+        .join(ZoneCategory, ZoneCategory.id == SkuZone.category_id).where(SkuObjectZone.vocab_item_id == v.id)
+    )).all():
+        if vk.zone_allowed(kind, code):
+            session.add(SkuObjectZone(layout_version_id=oz.layout_version_id, vocab_item_id=new.id, zone_id=oz.zone_id,
+                                      object_x=oz.object_x, object_y=oz.object_y, object_z=oz.object_z,
+                                      assigned_by=actor))
+            carried += 1
+        else:
+            dropped += 1
+    v.deleted_at = datetime.now(timezone.utc)
+    v.is_active = False
+    v.attributes = {**(v.attributes or {}), "merged_into": str(new.id), "split_for_kind": kind}
+    await session.flush()
+    for wid in sorted(touched):
+        await set_content_hash(session, worksheet_id=wid,
+                               content_hash=content_hash_from_read(await read_worksheet(session, wid)))
+    return new, {"rows": n_rows, "worksheets": len(touched), "zones_carried": carried, "zones_not_carried": dropped}
+
