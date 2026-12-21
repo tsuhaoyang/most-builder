@@ -70,7 +70,14 @@ export function useZoneMutations(ws: string) {
     // ADR-043 D1：改物件類別（候選；正式詞彙在主數據頁由 approver 改）。歸區不符時要帶 clear 才清
     setKind: useInvalidating((b: { id: string; kind: string; clear: boolean }) =>
       apiPatch<{ id: string; kind: string }>(`/api/v2/vocab/${b.id}`, { kind: b.kind, clear_conflicting_zones: b.clear }),
-    (qc) => { refresh(qc); void qc.invalidateQueries({ queryKey: ['vocab'] }) }),
+    (qc) => {
+      refresh(qc)
+      // 已核准版本用到時會另建新物件、草稿改指新的（ADR-043）：草稿與詞彙都要重讀
+      void qc.invalidateQueries({ queryKey: ['vocab'] })
+      void qc.invalidateQueries({ queryKey: ['worksheet-drafts', ws] })
+      void qc.invalidateQueries({ queryKey: ['candidate-vocab', ws] })
+      void qc.invalidateQueries({ queryKey: ['work-rows', ws] })
+    }),
   }
 }
 

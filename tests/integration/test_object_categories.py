@@ -254,12 +254,41 @@ async def test_kind_change_keeps_frozen_exports_and_field_rules(client, db_sessi
     db_session.add(WiRow(id=uuid.uuid4(), worksheet_id=ws2.id, seq_no=1, hand="RH", frequency=1,
                          object_vocab_id=s.part.id))
     await db_session.commit()
-    r = await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "tool", "clear_conflicting_zones": True})
-    assert r.status_code == 409 and r.json()["error"]["detail"]["code"] == "VOCAB_KIND_USED_BY_FROZEN"
-    # 零件 → 地點：不涉工具，允許；拿料區對地點也合法
-    assert (await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "place"})).status_code == 200
+    # 草稿（這份）也用到它
+    (d,) = await _add(client, s.ws_id, [s.gm(obj=s.part, to=s.place)])
+    r = await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "tool"})
+    assert r.status_code == 200, r.text
+    new_id = uuid.UUID(r.json()["id"])
+    assert new_id != s.part.id and r.json()["kind"] == "tool" and r.json()["name_zh"] == s.part.name_zh, \
+        "已核准版本用到：另建新的工具物件（ADR-043，Howard 2026-12-21 選 B）"
+    old = await db_session.get(WorkVocabItem, s.part.id)
+    await db_session.refresh(old)
+    assert (old.kind, old.deleted_at is not None, old.attributes["merged_into"]) == ("part", True, str(new_id)), \
+        "舊的留給已凍結版本：類別不變（LB 匯出不變）"
+    frozen = (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == ws2.id))).scalars().one()
+    assert frozen.object_vocab_id == s.part.id
+    from ddm_v2.models.v2.wi_draft import WiDraftRow
+
+    dr = await db_session.get(WiDraftRow, uuid.UUID(d["id"]))
+    await db_session.refresh(dr)
+    assert dr.content["object_vocab_id"] == str(new_id), "草稿改指新的"
+    from ddm_v2.models.v2.zone import SkuObjectZone
+
+    assert await db_session.get(SkuObjectZone, (s.layout_id, new_id)) is None, "拿料區對工具不合法：不帶過去"
+    # 現在可以歸到工具區
+    rz = await client.put(f"/api/v2/worksheets/{s.ws_id}/object-zones",
+                          json={"items": [{"vocab_item_id": str(new_id), "zone_id": str(s.zones["TOOL"])}]})
+    assert rz.status_code == 200, rz.text
+    objs = {o["vocab_item_id"]: o for o in
+            (await client.get(f"/api/v2/worksheets/{s.ws_id}/drafts/objects")).json()["objects"]}
+    assert objs[str(new_id)]["kind"] == "tool" and objs[str(new_id)]["zone_id"] == str(s.zones["TOOL"])
+    # LB 匯出載入的詞彙：已核准版本仍看到舊類別
+    from ddm_v2.services.v2.export_service import _load_vocab
+
+    vocab = await _load_vocab(db_session)
+    assert vocab[str(s.part.id)].kind == "part" and vocab[str(new_id)].kind == "tool"
     # 草稿裡當元件 → 改成地點不行（元件只能是零件）
-    await _add(client, s.ws_id, [{**s.gm(obj=s.place), "component_vocab_id": str(s.part2.id)}])
+    await _add(client, s.ws_id, [{**s.gm(obj=s.place, to=s.place), "component_vocab_id": str(s.part2.id)}])
     r = await client.patch(f"/api/v2/vocab/{s.part2.id}", json={"kind": "place"})
     assert r.status_code == 409 and r.json()["error"]["detail"] == {
         "code": "VOCAB_KIND_FIELD_CONFLICT", "id": str(s.part2.id), "fields": ["component_vocab_id"]}
@@ -499,3 +528,52 @@ async def test_same_chinese_name_candidate_is_shared_even_if_machine(db_session)
     hit = await cand.resolve(db_session, sku_id=sku.id, kind="part", text=f"螺絲{tag}", source="ai")
     assert hit.id == c.id
 
+
+
+async def test_kind_split_repoints_every_draft_reference_and_back(client, db_session):
+    """另建新物件：草稿工時表的列（content_hash 重算）、未寫入草稿的 parse_snapshot、外部碼、別 SKU 的草稿都跟著走；
+    覆核清單只列現行那一筆；另存新檔改指保留者；工具 → 零件也一樣。"""
+    from ddm_v2.models.v2.wi_draft import WiDraftRow
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
+
+    s = await Station().build(db_session)
+    s.part.external_code = f"EXT-{uuid.uuid4().hex[:6]}"
+    pv0 = ProcessVersion(id=uuid.uuid4(), sku_id=s.sku_id, version_no="v0", status="approved", created_by="IEC141289")
+    db_session.add(pv0)
+    await db_session.flush()
+    ws0 = MostWorksheet(id=uuid.uuid4(), process_version_id=pv0.id, status="draft", revision_no=1)
+    db_session.add(ws0)
+    await db_session.flush()
+    db_session.add(WiRow(id=uuid.uuid4(), worksheet_id=ws0.id, seq_no=1, hand="RH", frequency=1, object_vocab_id=s.part.id))
+    draft_row = WiRow(id=uuid.uuid4(), worksheet_id=s.ws_id, seq_no=1, hand="RH", frequency=1, object_vocab_id=s.part.id)
+    db_session.add(draft_row)
+    await db_session.commit()
+    s2 = await Station().build(db_session)  # 別的 SKU 的草稿也用同一個正式詞彙
+    (d2,) = await _add(client, s2.ws_id, [s2.gm(obj=s.part, to=s2.place)])
+    dr2 = await db_session.get(WiDraftRow, uuid.UUID(d2["id"]))
+    dr2.parse_snapshot = {"complete": True, "objects": {"object_vocab_id": {"text": "x", "vocab_id": str(s.part.id)}}}
+    await db_session.commit()
+
+    r = await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "tool"})
+    assert r.status_code == 200, r.text
+    new_id = uuid.UUID(r.json()["id"])
+    for o in (draft_row, dr2):
+        await db_session.refresh(o)
+    assert draft_row.object_vocab_id == new_id
+    assert dr2.content["object_vocab_id"] == str(new_id)
+    assert dr2.parse_snapshot["objects"]["object_vocab_id"]["vocab_id"] == str(new_id)
+    new = await db_session.get(WorkVocabItem, new_id)
+    old = await db_session.get(WorkVocabItem, s.part.id)
+    await db_session.refresh(old)
+    assert new.external_code and old.external_code is None and old.attributes["external_code_was"] == new.external_code
+    names = [v["id"] for v in (await client.get("/api/v2/vocab", params={"q": s.part.name_zh})).json()]
+    assert names == [str(new_id)], "主數據只看到現行那一筆"
+    # 另存新檔（從已核准的 v0）：新草稿改指保留者
+    r = await client.post(f"/api/v2/worksheets/{ws0.id}/clone")
+    assert r.status_code in (200, 201), r.text
+    cloned = uuid.UUID(r.json()["new_worksheet_id"])
+    (crow,) = (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == cloned))).scalars().all()
+    assert crow.object_vocab_id == new_id
+    # 反方向：工具 → 零件（已核准版本仍用舊的零件 id；新工具 id 沒有被凍結版本用到 → 直接改）
+    r = await client.patch(f"/api/v2/vocab/{new_id}", json={"kind": "part"})
+    assert r.status_code == 200 and r.json()["id"] == str(new_id) and r.json()["kind"] == "part"

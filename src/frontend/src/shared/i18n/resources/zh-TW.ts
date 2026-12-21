@@ -1523,7 +1523,7 @@ const zhTW = {
       colStatus: '狀態',
       colActions: '操作',
       empty: '無符合條件的詞彙',
-      kindToolWarning: '改到或改離「工具」會改變之後匯出給 LB 的工具持有判定（已核准版本不受影響）。確定要改嗎？',
+      kindToolWarning: '改到或改離「工具」會改變匯出給 LB 的工具持有判定。已核准的版本用到它的話，系統會另建一個新物件給草稿版本與之後的版本用，已核准的版本維持原樣。確定要改嗎？',
     },
     vocabKind: {
       part: '零件',

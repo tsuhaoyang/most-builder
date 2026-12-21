@@ -28,7 +28,7 @@ import unicodedata
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -249,6 +249,7 @@ async def lock_draft_worksheets(session: AsyncSession, sku_id: uuid.UUID | None)
 
 
 MAX_ALIASES = 50
+MAX_MERGE_DEPTH = 20  # 合併鏈：每次改類別另建會多一層（part→tool→part…），留足空間
 
 
 async def merge_into(session: AsyncSession, cand: WorkVocabItem, target: WorkVocabItem) -> dict[str, int]:
@@ -369,10 +370,10 @@ async def frozen_row_refs(session: AsyncSession, vocab_id: uuid.UUID) -> int:
 
 
 async def merged_targets(session: AsyncSession, ids: set[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
-    """被合併掉的詞彙（已刪、記了 `merged_into`；候選合併或 v2_0063）→ 最終的保留者。沿鏈走到底（最多 3 層）。"""
+    """被合併掉的詞彙（已刪、記了 `merged_into`；候選合併、v2_0063、改類別另建）→ 最終的保留者。沿鏈走到底。"""
     out: dict[uuid.UUID, uuid.UUID] = {}
     todo = set(ids)
-    for _ in range(3):
+    for _ in range(MAX_MERGE_DEPTH):
         if not todo:
             break
         nxt: set[uuid.UUID] = set()
@@ -587,3 +588,104 @@ async def _repoint_drafts(session: AsyncSession, ws_ids: list[uuid.UUID], old: u
                 changed = True
         if changed:
             d.content = content
+
+
+async def draft_worksheets_using(session: AsyncSession, vocab_id: uuid.UUID) -> list[uuid.UUID]:
+    """列或未寫入草稿用到這個詞彙的草稿版本工時表（依 id 排序：鎖的順序固定）。"""
+    from sqlalchemy import or_
+
+    drafts = select(MostWorksheet.id).join(ProcessVersion, ProcessVersion.id == MostWorksheet.process_version_id).where(
+        ProcessVersion.status == "draft")
+    s_id = str(vocab_id)
+    a = set((await session.execute(select(WiRow.worksheet_id).distinct().where(
+        WiRow.worksheet_id.in_(drafts), or_(*(getattr(WiRow, f) == vocab_id for f in ROW_FIELDS))))).scalars())
+    b = set((await session.execute(select(WiDraftRow.worksheet_id).distinct().where(
+        WiDraftRow.worksheet_id.in_(drafts), WiDraftRow.status != "committed",
+        or_(*(WiDraftRow.content[f].astext == s_id for f in ROW_FIELDS))))).scalars())
+    return sorted(a | b, key=str)
+
+
+async def lock_worksheets(session: AsyncSession, ids: list[uuid.UUID]) -> None:
+    if ids:
+        await session.execute(
+            select(MostWorksheet.id).where(MostWorksheet.id.in_(ids)).order_by(MostWorksheet.id).with_for_update())
+
+
+async def split_for_kind(session: AsyncSession, v: WorkVocabItem, kind: str, *, actor: str) -> tuple[WorkVocabItem, dict]:
+    """改類別、但已凍結（已核准、已退役）版本用到它，而且改到或改離工具（ADR-043〈改類別：另建新物件〉，Howard 2026-12-21 選 B）。
+
+    - 另建一個新類別的正式詞彙：同名、同英文、同義詞、外部碼以外的屬性都帶過去；英文覆核狀態也複製一份。
+    - **所有草稿版本**的工時表列、未寫入草稿（`content` 與 `parse_snapshot.objects`）改指新的，被改到的工時表重算 `content_hash`。
+    - 舊的軟刪並記 `merged_into` 新的、保留自己的類別：已凍結版本的列不改指，LB 匯出（看舊詞彙的 `kind`）不變。
+    - 歸區：舊的歸區中新類別也能歸的，複製給新的（每個設置版本）；不能歸的（例：零件在拿料區 → 工具）不帶，回報 `zones_not_carried`。
+    - 外部碼移給新的（舊的記在 `attributes.external_code_was`）：DSX、同義詞以外部碼找詞彙，要找到現行的那一筆。
+    - 改到的工時表刪掉已存的距離建議（端點類別變了，要重算）。
+    呼叫端已依「先工時表、後詞彙」鎖住用到它的草稿工時表（`draft_worksheets_using`、`lock_worksheets`）與 `v`。
+    只處理正式詞彙（候選不會被已凍結版本用到：核准時已升格）。回傳 (新詞彙, 統計)。
+    """
+    from ddm_v2.models.v2.distance import WiRowDistanceSuggestion
+
+    if v.status != "active":
+        raise ValueError("split_for_kind only applies to approved (active) vocabulary")
+    from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone, ZoneCategory
+    from ddm_v2.services.v2.worksheet_revision import content_hash_from_read, set_content_hash
+    from ddm_v2.services.v2.worksheet_service import read_worksheet
+
+    attrs = {k: x for k, x in (v.attributes or {}).items() if k not in ("merged_into", "split_from", "auto_translate")}
+    ext_code = v.external_code
+    if ext_code:
+        v.external_code = None  # 外部碼唯一：先讓出來
+        await session.flush()
+    new = WorkVocabItem(id=uuid.uuid4(), kind=kind, name_zh=v.name_zh, name_en=v.name_en, site_id=v.site_id,
+                        source_system=v.source_system, status="active", is_active=v.is_active, external_code=ext_code,
+                        candidate_source=v.candidate_source, promoted_at=datetime.now(timezone.utc), promoted_by=actor,
+                        attributes={**attrs, "split_from": str(v.id)})
+    session.add(new)
+    await session.flush()
+    from ddm_v2.services.v2 import i18n_service
+
+    await i18n_service.copy_review_states(session, entity_type="vocab_item", from_scope=str(v.id), to_scope=str(new.id))
+    ws_ids = await draft_worksheets_using(session, v.id)
+    touched: set[uuid.UUID] = set(ws_ids)
+    n_rows = 0
+    if ws_ids:
+        for field in ROW_FIELDS:
+            col = getattr(WiRow, field)
+            hit = (await session.execute(
+                update(WiRow).where(col == v.id, WiRow.worksheet_id.in_(ws_ids)).values({field: new.id})
+                .returning(WiRow.worksheet_id))).scalars().all()
+            n_rows += len(hit)
+            touched |= set(hit)
+        await _repoint_drafts(session, ws_ids, v.id, new.id)
+        s_old = str(v.id)
+        for d in (await session.execute(select(WiDraftRow).where(
+                WiDraftRow.worksheet_id.in_(ws_ids), WiDraftRow.status != "committed"))).scalars():
+            objs = (d.parse_snapshot or {}).get("objects")
+            if isinstance(objs, dict) and any(isinstance(o, dict) and o.get("vocab_id") == s_old for o in objs.values()):
+                d.parse_snapshot = {**d.parse_snapshot, "objects": {
+                    k: ({**o, "vocab_id": str(new.id)} if isinstance(o, dict) and o.get("vocab_id") == s_old else o)
+                    for k, o in objs.items()}}
+    carried = dropped = 0
+    for oz, code in (await session.execute(
+        select(SkuObjectZone, ZoneCategory.code).join(SkuZone, SkuZone.id == SkuObjectZone.zone_id)
+        .join(ZoneCategory, ZoneCategory.id == SkuZone.category_id).where(SkuObjectZone.vocab_item_id == v.id)
+    )).all():
+        if vk.zone_allowed(kind, code):
+            session.add(SkuObjectZone(layout_version_id=oz.layout_version_id, vocab_item_id=new.id, zone_id=oz.zone_id,
+                                      object_x=oz.object_x, object_y=oz.object_y, object_z=oz.object_z,
+                                      assigned_by=actor))
+            carried += 1
+        else:
+            dropped += 1
+    v.deleted_at = datetime.now(timezone.utc)
+    v.is_active = False
+    v.attributes = {**(v.attributes or {}), "merged_into": str(new.id), "split_for_kind": kind,
+                    **({"external_code_was": ext_code} if ext_code else {})}
+    if touched:
+        await session.execute(delete(WiRowDistanceSuggestion).where(WiRowDistanceSuggestion.worksheet_id.in_(touched)))
+    await session.flush()
+    for wid in sorted(touched):
+        await set_content_hash(session, worksheet_id=wid,
+                               content_hash=content_hash_from_read(await read_worksheet(session, wid)))
+    return new, {"rows": n_rows, "worksheets": len(touched), "zones_carried": carried, "zones_not_carried": dropped}
+

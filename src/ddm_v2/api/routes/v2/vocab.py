@@ -121,6 +121,11 @@ async def create_vocab(payload: VocabItemIn, session: AsyncSession = Depends(get
 
 @router.patch("/vocab/{item_id}", response_model=VocabItemOut)
 async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncSession = Depends(get_db_session, scope="function"), user: CurrentUser = Depends(require_role("analyst"))) -> VocabItemOut:
+    if payload.kind is not None:
+        # 改類別可能改指草稿工時表的列（另建新物件，ADR-043）：鎖順序與存檔、核准、合併一致——先工時表、後詞彙
+        from ddm_v2.services.v2 import vocab_candidate_service as _cand
+
+        await _cand.lock_worksheets(session, await _cand.draft_worksheets_using(session, item_id))
     # 鎖列：attributes 會被整份寫回，不能蓋掉背景翻譯 worker 同時寫的鍵
     v = (await session.execute(select(WorkVocabItem).where(WorkVocabItem.id == item_id).with_for_update()
                                .execution_options(populate_existing=True))).scalar_one_or_none()
@@ -142,7 +147,7 @@ async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncS
                                 detail={"code": ErrorCode.VOCAB_CANDIDATE_NAME_TAKEN, "id": str(v.id)})
         payload.name_zh = name
     if payload.kind is not None and payload.kind != v.kind:
-        await _change_kind(session, v, payload.kind, payload.clear_conflicting_zones, user)
+        v = await _change_kind(session, v, payload.kind, payload.clear_conflicting_zones, user)
     if payload.name_zh is not None:
         v.name_zh = payload.name_zh
     # 人改了中文名，或明確按「確認中文」：不再是「機器翻譯、待覆核」（只改英文名不算看過中文）
@@ -155,8 +160,13 @@ async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncS
         # 用「有沒有送這個鍵」而不是「值是不是 None」判斷——schema 把空白/空字串的英文名
         # 正規化成 None（清掉英文名是合法操作），若照 `is not None` 判會變成靜默不生效。
         v.name_en = payload.name_en
-    if payload.external_code is not None:
-        v.external_code = payload.external_code or None
+    if payload.external_code is not None and (payload.external_code or None) != v.external_code:
+        code = payload.external_code or None
+        if code and (await session.execute(select(WorkVocabItem.id).where(
+                WorkVocabItem.external_code == code, WorkVocabItem.id != v.id))).first():
+            raise ConflictError("這個外部碼已被別的詞彙使用",
+                                detail={"code": ErrorCode.CONFLICT, "field": "external_code", "id": str(v.id)})
+        v.external_code = code
     if payload.is_active is not None:
         v.is_active = payload.is_active
     await session.flush()
@@ -177,12 +187,14 @@ async def _candidate_name_taken(session: AsyncSession, v: WorkVocabItem, name: s
     return any(normalize(n) == normalize(name) for n in dup)
 
 
-async def _change_kind(session: AsyncSession, v: WorkVocabItem, kind: str, clear_zones: bool, user: CurrentUser) -> None:
-    """改物件類別（ADR-043 D1）。
+async def _change_kind(session: AsyncSession, v: WorkVocabItem, kind: str, clear_zones: bool, user: CurrentUser,
+                       ) -> WorkVocabItem:
+    """改物件類別（ADR-043 D1）。回傳改完的詞彙（另建新物件時是新的那一筆）。
 
     - 候選（只屬於一個 SKU）：analyst 可改。正式詞彙（跨 SKU 共用）：approver 以上。
-    - **已凍結版本不變**：改到或改離工具會改變 LB 匯出的工具持有判定（看 `kind == 'tool'`），所以詞彙被已核准、已退役版本的
-      列用到時不准改到或改離工具（409 `VOCAB_KIND_USED_BY_FROZEN`）。已凍結版本釘住的設置版本裡的歸區不清（畫面標「需重新歸區」）。
+    - **已凍結版本不變**：改到或改離工具會改變 LB 匯出的工具持有判定（看 `kind == 'tool'`）。詞彙被已核准、已退役版本的列用到時，
+      另建一個新類別的同名物件給草稿版本用，舊的留給已凍結版本（`split_for_kind`；Howard 2026-12-21 選 B）。
+      已凍結版本釘住的設置版本裡的歸區不清（畫面標「需重新歸區」）。
     - 草稿列上用到它的格不能放新類別（例：元件只能是零件）→ 409 `VOCAB_KIND_FIELD_CONFLICT`，列出是哪些格。
     - 歸區與新類別不符（例：零件改成工具，原本歸在拿料區）：沒帶 `clear_conflicting_zones` → 409 列出幾筆、哪些設置版本；
       帶了就清掉那些歸區（只清草稿工時表在用或沒人用的設置版本）。稽核記一筆。
@@ -199,14 +211,18 @@ async def _change_kind(session: AsyncSession, v: WorkVocabItem, kind: str, clear
     if v.status == "candidate" and await _candidate_name_taken(session, v, v.name_zh, kind):
         raise ConflictError("這個 SKU 已有同名的候選物件",
                             detail={"code": ErrorCode.VOCAB_CANDIDATE_NAME_TAKEN, "id": str(v.id)})
-    if vk.tool_flip(v.kind, kind) and (frozen := await cand.frozen_row_refs(session, v.id)):
-        raise ConflictError("已核准的版本用到這個詞彙：改到或改離「工具」會改變它們的 LB 匯出", detail={
-            "code": ErrorCode.VOCAB_KIND_USED_BY_FROZEN, "id": str(v.id), "rows": frozen})
     used = await cand.field_usage(session, v.id, None if v.status != "candidate" else
                                   await cand.draft_worksheet_ids(session, v.candidate_sku_id))
     if bad := sorted(f for f in used if not vk.allowed(f, kind)):
         raise ConflictError("草稿裡有格位不能放這個類別", detail={
             "code": ErrorCode.VOCAB_KIND_FIELD_CONFLICT, "id": str(v.id), "fields": bad})
+    if v.status == "active" and vk.tool_flip(v.kind, kind) and (frozen := await cand.frozen_row_refs(session, v.id)):
+        new, stats = await cand.split_for_kind(session, v, kind, actor=user.employee_no)
+        await log_audit(session, entity_type="vocab_item", entity_id=v.id, action="kind_split", from_status=None,
+                        to_status=None, actor=user.employee_no,
+                        payload={"from_kind": v.kind, "to_kind": kind, "new_vocab_id": str(new.id),
+                                 "frozen_rows": frozen, **stats})
+        return new
     frozen_layouts = set((await session.execute(
         select(MostWorksheet.layout_version_id).join(ProcessVersion, ProcessVersion.id == MostWorksheet.process_version_id)
         .where(ProcessVersion.status != "draft", MostWorksheet.layout_version_id.is_not(None))
@@ -230,6 +246,7 @@ async def _change_kind(session: AsyncSession, v: WorkVocabItem, kind: str, clear
                     to_status=None, actor=user.employee_no,
                     payload={"from_kind": before, "to_kind": kind, "cleared_zones": len(clearable),
                              "kept_frozen_zones": len(conflicts) - len(clearable)})
+    return v
 
 
 @router.delete("/vocab/{item_id}", status_code=204)

@@ -1585,7 +1585,7 @@ const en: Widen<typeof zhTW> = {
       colStatus: 'Status',
       colActions: 'Actions',
       empty: 'No vocabulary matches the filters',
-      kindToolWarning: 'Changing to or from "Tool" changes how later LB exports treat tool holding (approved versions are not affected). Change it?',
+      kindToolWarning: 'Changing to or from "Tool" changes how LB exports treat tool holding. If approved versions use it, a new object is created for draft and later versions and the approved versions stay as they are. Change it?',
     },
     vocabKind: {
       part: 'Part',
