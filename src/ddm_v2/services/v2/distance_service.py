@@ -54,6 +54,7 @@ from ddm_v2.services.v2 import vocab_kinds as vk
 from ddm_v2.services.v2.policy_service import distance_settings
 
 FIXTURE_FOR_PART = "fixture_for_part"
+NOT_NEEDED = "not_needed"  # m3：M 動作不是 ladder，不需要距離
 M_MAX_CM = 75.0  # 引擎 ladder 值表上限（超過是錯誤，不是飽和）
 ROUND_DIGITS = 1
 
@@ -128,9 +129,14 @@ def _round(d: float) -> float:
 
 
 def suggest_slot(
-    slot: str, start: Endpoint, end: Endpoint, *, threshold_cm: float, ladder_components: int | None = None
+    slot: str, start: Endpoint, end: Endpoint, *, threshold_cm: float, ladder_components: int | None = None,
+    m_components: int | None = None,
 ) -> SlotSuggestion:
-    """一格的建議。純函式。`ladder_components` 只用於 m3（該格 ladder 動詞分量的個數）。"""
+    """一格的建議。純函式。`ladder_components`／`m_components` 只用於 m3（ladder 動詞分量數／全部分量數）。
+
+    m3 有 M 動作、但沒有一個是 ladder（例：按壓、鎖附、旋轉，TMU 固定或看角度）→ 不需要距離（`not_needed`，2026-12-21 驗收）。"""
+    if slot == "m3" and m_components and not ladder_components:
+        return SlotSuggestion(slot, NOT_NEEDED, None, None, "m_not_ladder", start, end)
     if start.point is None or end.point is None:
         missing = start if start.point is None else end
         return SlotSuggestion(slot, "needs_ie" if missing.needs_ie else "unavailable", None, None, missing.reason,
@@ -164,12 +170,13 @@ def suggest_row(
     destination: Endpoint,
     threshold_cm: float,
     ladder_components: int,
+    m_components: int | None = None,
 ) -> list[SlotSuggestion]:
     """一列的建議：GM → a0、a3、a6；CM → a0、m3、a6。"""
     out = [suggest_slot("a0", person, origin, threshold_cm=threshold_cm)]
     if seq == "CM":
         out.append(suggest_slot("m3", origin, destination, threshold_cm=threshold_cm,
-                                ladder_components=ladder_components))
+                                ladder_components=ladder_components, m_components=m_components))
     else:
         out.append(suggest_slot("a3", origin, destination, threshold_cm=threshold_cm))
     out.append(suggest_slot("a6", destination, person, threshold_cm=threshold_cm))
@@ -280,6 +287,15 @@ class Locator:
             return Endpoint(role, vocab_id, a.zone_id, reason="zone_not_synced")
         return Endpoint(role, vocab_id, z.id, (float(z.center_x), float(z.center_y), float(z.center_z)),
                         "zone_center", "dsx_zone", self.layout_version_id)
+
+
+def cm_destination(loc: Locator, seq: str, to_id: uuid.UUID | None, object_id: uuid.UUID | None) -> Endpoint:
+    """終點。CM 沒寫到哪裡時，動作就在目標物上進行（例：按壓 Fan、鎖螺絲）：A6 從目標物的位置回來（2026-12-21 驗收）。"""
+    if seq == "CM" and to_id is None and object_id is not None:
+        e = loc.endpoint("object", object_id, seq)
+        return Endpoint("to", e.vocab_item_id, e.zone_id, e.point, e.source, e.point_source, e.layout_version_id,
+                        e.reason, e.needs_ie)
+    return loc.endpoint("to", to_id, seq)
 
 
 async def locator(session: AsyncSession, layout_version_id: uuid.UUID | None, ws: MostWorksheet | None = None,
@@ -397,10 +413,11 @@ async def _compute(
         seq = cyc.seq_kind or cycle.get("seq") or "GM"
         origin = (loc.endpoint("from", wr.from_vocab_id, seq) if wr.from_vocab_id
                   else loc.endpoint("object", wr.object_vocab_id, seq))
-        destination = loc.endpoint("to", wr.to_vocab_id, seq)
-        n_ladder = sum(1 for c in ((cycle.get("m3") or {}).get("m_components") or []) if c.get("verb_code") in ladder)
-        out[wr.id] = suggest_row(seq, person=person, origin=origin,
-                                 destination=destination, threshold_cm=threshold, ladder_components=n_ladder)
+        destination = cm_destination(loc, seq, wr.to_vocab_id, wr.object_vocab_id)
+        comps = (cycle.get("m3") or {}).get("m_components") or []
+        n_ladder = sum(1 for c in comps if c.get("verb_code") in ladder)
+        out[wr.id] = suggest_row(seq, person=person, origin=origin, destination=destination, threshold_cm=threshold,
+                                 ladder_components=n_ladder, m_components=len(comps))
     return out, settings, layout_version_id, policy.id if policy else None
 
 
@@ -418,6 +435,8 @@ async def compute_and_store(session: AsyncSession, worksheet_id: uuid.UUID, *, a
     now = _now()
     for row_id, items in by_row.items():
         for s in items:
+            if s.status == NOT_NEEDED:
+                continue  # 不需要距離的格（m3 非 ladder）：不存建議、不擋套用
             session.add(WiRowDistanceSuggestion(
                 id=uuid.uuid4(), worksheet_id=ws.id, wi_row_id=row_id, slot=s.slot, status=s.status, field=s.field,
                 distance_cm=Decimal(str(s.distance_cm)) if s.distance_cm is not None else None, reason=s.reason,

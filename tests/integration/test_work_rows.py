@@ -39,8 +39,10 @@ async def _rev(client, ws_id) -> int:
 
 async def test_list_shows_checks_and_confirm_is_blocked_until_fixed(client, db_session):
     w = await World().build(db_session)
+    bare = w.gm()  # 沒有物件、A 也沒填（填了＝人填的距離，會記成手動）
+    bare["cycle"] = {**bare["cycle"], "a0": {"reach_cm": 0}, "a3": {"reach_cm": 0}, "a6": {"reach_cm": 0}}
     ok, loose, empty = await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj),
-                                                     w.gm(frm=w.v_low, to=w.v_loose), w.gm()])
+                                                     w.gm(frm=w.v_low, to=w.v_loose), bare])
     await _compute(client, w.ws_id)
     body = await _rows(client, w.ws_id)
     by_id = {i["id"]: i for i in body["items"]}

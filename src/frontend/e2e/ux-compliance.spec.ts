@@ -663,10 +663,10 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
 
     await page.getByTitle('A 移動 — 放置段').click()
     const modal = page.getByTestId('dsx-a3-suggestion').locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]')
-    // aBlock(cur.a3) 依序渲染 reach/twist/foot 三個 <select>，activeSlot==='a3' 時 modal
-    // 內沒有其他 select（bBlock/gBlock/pBlock 等都是別的 slot 才會渲染）
-    const reachSelect = modal.locator('select').nth(0)
-    const footSelect = modal.locator('select').nth(2)
+    // aBlock(cur.a3)：伸手是工位範圍圖（a-distance-selector），下面依序是 twist／foot 兩個 <select>
+    // （2026-12-21 範圍圖移回抽屜）；activeSlot==='a3' 時 modal 內沒有其他 select
+    const reachSelect = modal.getByTestId('a-distance-current')
+    const footSelect = modal.locator('select').nth(1)
 
     await page.getByTestId('dsx-a3-query-btn').click()
     await expect(page.getByTestId('dsx-a3-result')).toBeVisible()
@@ -680,7 +680,7 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
 
     // ── 填入伸手：reach 落 band 值 5（3cm → cmToBandValue 找第一個 max_value>=3 的 band）
     await page.getByTestId('dsx-a3-fill-reach').click()
-    await expect(reachSelect).toHaveValue('5')
+    await expect(reachSelect).toContainText('≤5 cm')
     await expect(footSelect).toHaveValue('0')
     await expect(page.getByTestId('dsx-a3-filled-reach'))
       .toHaveText('已填入 A2 伸手：DSX 建議 3cm → 落檔 5cm')
@@ -689,7 +689,7 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
     //    reach 維持剛才填入的值不變（沒有互斥）
     await page.getByTestId('dsx-a3-fill-foot').click()
     await expect(footSelect).toHaveValue('999')
-    await expect(reachSelect).toHaveValue('5')
+    await expect(reachSelect).toContainText('≤5 cm')
     await expect(page.getByTestId('dsx-a3-filled-reach'))
       .toHaveText('已填入 A2 伸手：DSX 建議 3cm → 落檔 5cm')
     await expect(page.getByTestId('dsx-a3-filled-foot'))

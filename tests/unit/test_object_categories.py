@@ -137,3 +137,20 @@ def test_similar_names(a, b, similar):
     from ddm_v2.services.v2.object_carry import similar_names
 
     assert similar_names(a, b) is similar
+
+
+def test_m3_needs_no_distance_for_non_ladder_verbs():
+    p = dist.Endpoint("person", point=(0, 0, 95), source="person_offset")
+    none = dist.Endpoint("to", reason="endpoint_missing")
+    s = dist.suggest_slot("m3", p, none, threshold_cm=70, ladder_components=0, m_components=1)
+    assert (s.status, s.reason) == ("not_needed", "m_not_ladder"), "按壓、鎖附：TMU 不看距離"
+    s = dist.suggest_slot("m3", p, p, threshold_cm=70, ladder_components=0, m_components=0)
+    assert (s.status, s.reason) == ("needs_ie", "m_component_missing"), "沒有 M 動作：仍交 IE"
+
+
+def test_cm_without_destination_returns_from_the_object():
+    f1 = _zone("F1", (0, 40, 90))
+    loc, part, *_ = _loc(f1)
+    e = dist.cm_destination(loc, "CM", None, part)
+    assert (e.role, e.source, e.zone_id) == ("to", "fixture_for_part", f1.id), "CM 的零件在產品上：A6 從治具區回來"
+    assert dist.cm_destination(loc, "GM", None, part).reason == "endpoint_missing", "GM 沒寫到哪裡仍要補"

@@ -577,3 +577,29 @@ async def test_kind_split_repoints_every_draft_reference_and_back(client, db_ses
     # 反方向：工具 → 零件（已核准版本仍用舊的零件 id；新工具 id 沒有被凍結版本用到 → 直接改）
     r = await client.patch(f"/api/v2/vocab/{new_id}", json={"kind": "part"})
     assert r.status_code == 200 and r.json()["id"] == str(new_id) and r.json()["kind"] == "part"
+
+
+async def test_human_values_on_uncomputable_slots_count_as_manual(client, db_session):
+    """2026-12-21 驗收：算不出來的格位人自己填了 → 距離狀態「手動」，確認時不再擋；CM 按壓不需要 M 距離、A6 從目標物回來。"""
+    from test_draft_distances import _as_parsed
+
+    s = await Station().build(db_session)
+    gm = s.gm(obj=s.part2, to=s.hand)  # 到手上：A3、A6 交 IE
+    (d,) = await _add(client, s.ws_id, [gm])
+    await _as_parsed(db_session, [d])
+    rows = {r["draft_id"]: r for r in (await _compute(client, s.ws_id)).json()["rows"]}
+    assert rows[d["id"]]["distance_status"] is None
+    # 人填 A3、A6
+    content = {**gm, "cycle": {**gm["cycle"], "a3": {"reach_cm": 10}, "a6": {"reach_cm": 10}}}
+    assert (await client.patch(f"/api/v2/worksheet-drafts/{d['id']}", json={"content": content})).status_code == 200
+    rows = {r["draft_id"]: r for r in (await _compute(client, s.ws_id)).json()["rows"]}
+    assert rows[d["id"]]["distance_status"] == "manual"
+    assert {x["slot"]: x["status"] for x in rows[d["id"]]["slots"]}["a3"] == "kept_manual"
+    # CM：按壓零件、沒寫到哪裡
+    cm = s.cm(obj=s.part2)
+    cm["cycle"]["m3"] = {"m_components": [{"verb_code": "m_press", "distance_cm": 0}]}
+    (c,) = await _add(client, s.ws_id, [cm])
+    rows = {r["draft_id"]: r for r in (await _compute(client, s.ws_id)).json()["rows"]}
+    st = {x["slot"]: x["status"] for x in rows[c["id"]]["slots"]}
+    assert st == {"a0": "suggested", "m3": "not_needed", "a6": "suggested"}, st
+    assert rows[c["id"]]["distance_status"] == "confirmed"

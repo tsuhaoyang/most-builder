@@ -257,7 +257,7 @@ class DraftEndpointOut(BaseModel):
 
 class DraftSlotOut(BaseModel):
     slot: Literal["a0", "a3", "m3", "a6"]
-    status: Literal["suggested", "needs_ie", "unavailable", "kept_manual"]
+    status: Literal["suggested", "needs_ie", "unavailable", "kept_manual", "not_needed"]  # not_needed：m3 非 ladder
     field: str | None
     distance_cm: float | None
     reason: str | None

@@ -150,6 +150,7 @@ const zhTW = {
       BH: '雙手',
     },
     aBand: {
+      measured: '實際 {{value}}（算出）',
       noneReach: '伸手：無',
       noneTwist: '手度：無',
       noneFoot: '腳步：無',
@@ -507,6 +508,7 @@ const zhTW = {
         fixture_ambiguous: '有多個治具區，請在步驟 3 指定預設治具（需 IE 裁決）',
         same_fixture_endpoints: '兩端都在產品上（同一個治具），需 IE 裁決',
         to_hand: '放到手上，需 IE 裁決',
+        m_not_ladder: '不需要距離（M 動作的 TMU 不看距離）',
         from_hand: '從手上拿，需 IE 裁決',
         no_suggestion: '這列還沒算距離',
         marked_not_applicable: '已標「此動作無距離」',
@@ -878,6 +880,7 @@ const zhTW = {
       confirm: '確認',
     },
     aDistance: {
+      measured: '實際 {{cm}} cm（系統依區域座標算出）',
       naturalReach: '自然伸手 {{cm}}cm',
       maxReach: '最大伸手 {{cm}}cm',
       naturalPosture: '自然姿勢',

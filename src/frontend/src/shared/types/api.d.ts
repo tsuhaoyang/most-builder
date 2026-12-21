@@ -3230,7 +3230,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "suggested" | "needs_ie" | "unavailable" | "kept_manual";
+            status: "suggested" | "needs_ie" | "unavailable" | "kept_manual" | "not_needed";
             /** Field */
             field: string | null;
             /** Distance Cm */

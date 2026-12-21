@@ -173,7 +173,8 @@ async def test_compute_records_fingerprint_and_worksheet_delete_cascades(client,
     assert r.status_code == 200, r.text
     comp = (await _stages(db_session, uuid.UUID(d["id"])))["compute"]
     assert comp.outcome == "done" and len(comp.fingerprint) == 32, "計算完成（算不出的格位記在 detail）"
-    assert comp.detail["slots"]["a0"] == "unavailable"
+    # 手填草稿的 A 有值＝人填的：算不出來也記「保留人填」（2026-12-21）
+    assert comp.detail["slots"]["a0"] in ("unavailable", "kept_manual")
     await db_session.execute(text("DELETE FROM most_worksheets WHERE id = :w"), {"w": ws_id})
     await db_session.commit()
     n = (await db_session.execute(text("SELECT count(*) FROM row_events WHERE worksheet_id = :w"), {"w": ws_id})).scalar_one()
