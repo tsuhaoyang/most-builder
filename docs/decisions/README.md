@@ -45,6 +45,7 @@
 | [ADR-041-six-step-flow-and-row-lifecycle.md](ADR-041-six-step-flow-and-row-lifecycle.md) | **六步流程、右側抽屜與每列的處理紀錄**：工作站→輸入→物件歸區→草稿與工時表（只確認一次）→工序關係→審核發布；編輯一律用右側抽屜；每列以終身 id 記處理紀錄（`row_stages`、`row_events`），檢查讀取時算；取代 ADR-039 步驟結構與 ADR-040 子步驟畫面，修訂 ADR-037 D4 | 🟢 accepted（2026-12-12，Howard） |
 | [ADR-042-multilingual-data-layer.md](ADR-042-multilingual-data-layer.md) | **資料面多語系**：原文留原表、譯文集中兩張表（有身分的欄位／自由文字）、覆核狀態併入；後端依使用者語系解析，退回 要求→英文→原文；繁簡用 OpenCC 轉換不存譯文；上線後不再新增語言欄位；上線後分批搬移 | 🟡 proposed（2026-12-18，待 Howard） |
 | [ADR-043-object-categories-and-roles.md](ADR-043-object-categories-and-roles.md) | **物件分三類、角色與物件分開**：零件／工具／地點，一個物件只歸一次區；零件當從哪裡或到哪裡用治具區座標；區域改四種（拿掉組裝區）；AI 推定的位置不採用、留空；同 SKU 新版本只處理新物件 | 🟢 accepted（2026-12-20） |
+| [ADR-044-lb-csv-v1-3-no-tool-split.md](ADR-044-lb-csv-v1-3-no-tool-split.md) | **LB CSV v1.3**：不再拆工具動作（一個 motion 一列）、拿掉 LB 已退役的 4 欄（20 欄）、匯出前檢查前置圖；數量欄等 LB C 批 | 🟢 accepted（2026-12-21） |
 
 ## 狀態說明
 
