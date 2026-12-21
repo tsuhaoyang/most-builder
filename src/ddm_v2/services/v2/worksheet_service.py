@@ -727,15 +727,31 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
     await session.flush()
 
     wrs = (await session.execute(select(WiRow).where(WiRow.worksheet_id == worksheet_id).order_by(WiRow.seq_no))).scalars().all()
+    # 來源版本指到的詞彙之後被合併或改類別另建（ADR-043）：新草稿改指保留者，格位放不下保留者的類別時沿用原值
+    from ddm_v2.services.v2 import vocab_candidate_service as cand
+    from ddm_v2.services.v2 import vocab_kinds as vk
+
+    used = {getattr(wr, f) for wr in wrs for f in vk.ROW_FIELDS if getattr(wr, f) is not None}
+    merged = await cand.merged_targets(session, used) if used else {}
+    keeper_kind = dict((await session.execute(
+        select(WorkVocabItem.id, WorkVocabItem.kind).where(WorkVocabItem.id.in_(set(merged.values())))
+    )).all()) if merged else {}
+
+    def _vid(f: str, v: uuid.UUID | None) -> uuid.UUID | None:
+        t = merged.get(v) if v is not None else None
+        return t if t is not None and vk.allowed(f, keeper_kind.get(t, "")) else v
+
     for wr in wrs:
         new_row_id = uuid.uuid4()
         await rr.record(session, row_id=new_row_id, worksheet_id=new_ws.id, stage="input", outcome="done",
                         actor=actor or "unknown", ref_id=wr.id, detail={"source": "clone", "from_worksheet": str(ws.id)})
         session.add(WiRow(id=new_row_id, worksheet_id=new_ws.id, seq_no=wr.seq_no,
                           sub_activity=wr.sub_activity, key_parts=wr.key_parts, hand=wr.hand,
-                          object_vocab_id=wr.object_vocab_id, from_vocab_id=wr.from_vocab_id,
-                          to_vocab_id=wr.to_vocab_id, tool_vocab_id=wr.tool_vocab_id,
-                          component_vocab_id=wr.component_vocab_id,
+                          object_vocab_id=_vid("object_vocab_id", wr.object_vocab_id),
+                          from_vocab_id=_vid("from_vocab_id", wr.from_vocab_id),
+                          to_vocab_id=_vid("to_vocab_id", wr.to_vocab_id),
+                          tool_vocab_id=_vid("tool_vocab_id", wr.tool_vocab_id),
+                          component_vocab_id=_vid("component_vocab_id", wr.component_vocab_id),
                           frequency=wr.frequency, simo_group_id=wr.simo_group_id,
                           wi_group=wr.wi_group, distance_status=wr.distance_status,
                           provenance=wr.provenance, source_row_id=wr.id))

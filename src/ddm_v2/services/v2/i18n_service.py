@@ -412,6 +412,8 @@ def _candidates_sql() -> str:
         FROM work_vocab_items v
         -- 名稱原本是英文的詞彙：英文名是原文、不是譯文，不進英文覆核（2026-12-17，ADR-040 D4 追記二）
         WHERE COALESCE(v.attributes->>'name_origin_lang', 'zh') <> 'en'
+          -- 已刪除（含被合併、改類別另建的舊筆）不進覆核：現行的那一筆才是要審的（2026-12-21，ADR-043）
+          AND v.deleted_at IS NULL
         """
     )
     parts.append(

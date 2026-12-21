@@ -121,6 +121,11 @@ async def create_vocab(payload: VocabItemIn, session: AsyncSession = Depends(get
 
 @router.patch("/vocab/{item_id}", response_model=VocabItemOut)
 async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncSession = Depends(get_db_session, scope="function"), user: CurrentUser = Depends(require_role("analyst"))) -> VocabItemOut:
+    if payload.kind is not None:
+        # 改類別可能改指草稿工時表的列（另建新物件，ADR-043）：鎖順序與存檔、核准、合併一致——先工時表、後詞彙
+        from ddm_v2.services.v2 import vocab_candidate_service as _cand
+
+        await _cand.lock_worksheets(session, await _cand.draft_worksheets_using(session, item_id))
     # 鎖列：attributes 會被整份寫回，不能蓋掉背景翻譯 worker 同時寫的鍵
     v = (await session.execute(select(WorkVocabItem).where(WorkVocabItem.id == item_id).with_for_update()
                                .execution_options(populate_existing=True))).scalar_one_or_none()
@@ -155,8 +160,13 @@ async def patch_vocab(item_id: uuid.UUID, payload: VocabPatchIn, session: AsyncS
         # 用「有沒有送這個鍵」而不是「值是不是 None」判斷——schema 把空白/空字串的英文名
         # 正規化成 None（清掉英文名是合法操作），若照 `is not None` 判會變成靜默不生效。
         v.name_en = payload.name_en
-    if payload.external_code is not None:
-        v.external_code = payload.external_code or None
+    if payload.external_code is not None and (payload.external_code or None) != v.external_code:
+        code = payload.external_code or None
+        if code and (await session.execute(select(WorkVocabItem.id).where(
+                WorkVocabItem.external_code == code, WorkVocabItem.id != v.id))).first():
+            raise ConflictError("這個外部碼已被別的詞彙使用",
+                                detail={"code": ErrorCode.CONFLICT, "field": "external_code", "id": str(v.id)})
+        v.external_code = code
     if payload.is_active is not None:
         v.is_active = payload.is_active
     await session.flush()
@@ -206,7 +216,7 @@ async def _change_kind(session: AsyncSession, v: WorkVocabItem, kind: str, clear
     if bad := sorted(f for f in used if not vk.allowed(f, kind)):
         raise ConflictError("草稿裡有格位不能放這個類別", detail={
             "code": ErrorCode.VOCAB_KIND_FIELD_CONFLICT, "id": str(v.id), "fields": bad})
-    if vk.tool_flip(v.kind, kind) and (frozen := await cand.frozen_row_refs(session, v.id)):
+    if v.status == "active" and vk.tool_flip(v.kind, kind) and (frozen := await cand.frozen_row_refs(session, v.id)):
         new, stats = await cand.split_for_kind(session, v, kind, actor=user.employee_no)
         await log_audit(session, entity_type="vocab_item", entity_id=v.id, action="kind_split", from_status=None,
                         to_status=None, actor=user.employee_no,

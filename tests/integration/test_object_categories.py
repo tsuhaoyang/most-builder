@@ -528,3 +528,52 @@ async def test_same_chinese_name_candidate_is_shared_even_if_machine(db_session)
     hit = await cand.resolve(db_session, sku_id=sku.id, kind="part", text=f"螺絲{tag}", source="ai")
     assert hit.id == c.id
 
+
+
+async def test_kind_split_repoints_every_draft_reference_and_back(client, db_session):
+    """另建新物件：草稿工時表的列（content_hash 重算）、未寫入草稿的 parse_snapshot、外部碼、別 SKU 的草稿都跟著走；
+    覆核清單只列現行那一筆；另存新檔改指保留者；工具 → 零件也一樣。"""
+    from ddm_v2.models.v2.wi_draft import WiDraftRow
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
+
+    s = await Station().build(db_session)
+    s.part.external_code = f"EXT-{uuid.uuid4().hex[:6]}"
+    pv0 = ProcessVersion(id=uuid.uuid4(), sku_id=s.sku_id, version_no="v0", status="approved", created_by="IEC141289")
+    db_session.add(pv0)
+    await db_session.flush()
+    ws0 = MostWorksheet(id=uuid.uuid4(), process_version_id=pv0.id, status="draft", revision_no=1)
+    db_session.add(ws0)
+    await db_session.flush()
+    db_session.add(WiRow(id=uuid.uuid4(), worksheet_id=ws0.id, seq_no=1, hand="RH", frequency=1, object_vocab_id=s.part.id))
+    draft_row = WiRow(id=uuid.uuid4(), worksheet_id=s.ws_id, seq_no=1, hand="RH", frequency=1, object_vocab_id=s.part.id)
+    db_session.add(draft_row)
+    await db_session.commit()
+    s2 = await Station().build(db_session)  # 別的 SKU 的草稿也用同一個正式詞彙
+    (d2,) = await _add(client, s2.ws_id, [s2.gm(obj=s.part, to=s2.place)])
+    dr2 = await db_session.get(WiDraftRow, uuid.UUID(d2["id"]))
+    dr2.parse_snapshot = {"complete": True, "objects": {"object_vocab_id": {"text": "x", "vocab_id": str(s.part.id)}}}
+    await db_session.commit()
+
+    r = await client.patch(f"/api/v2/vocab/{s.part.id}", json={"kind": "tool"})
+    assert r.status_code == 200, r.text
+    new_id = uuid.UUID(r.json()["id"])
+    for o in (draft_row, dr2):
+        await db_session.refresh(o)
+    assert draft_row.object_vocab_id == new_id
+    assert dr2.content["object_vocab_id"] == str(new_id)
+    assert dr2.parse_snapshot["objects"]["object_vocab_id"]["vocab_id"] == str(new_id)
+    new = await db_session.get(WorkVocabItem, new_id)
+    old = await db_session.get(WorkVocabItem, s.part.id)
+    await db_session.refresh(old)
+    assert new.external_code and old.external_code is None and old.attributes["external_code_was"] == new.external_code
+    names = [v["id"] for v in (await client.get("/api/v2/vocab", params={"q": s.part.name_zh})).json()]
+    assert names == [str(new_id)], "主數據只看到現行那一筆"
+    # 另存新檔（從已核准的 v0）：新草稿改指保留者
+    r = await client.post(f"/api/v2/worksheets/{ws0.id}/clone")
+    assert r.status_code in (200, 201), r.text
+    cloned = uuid.UUID(r.json()["new_worksheet_id"])
+    (crow,) = (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == cloned))).scalars().all()
+    assert crow.object_vocab_id == new_id
+    # 反方向：工具 → 零件（已核准版本仍用舊的零件 id；新工具 id 沒有被凍結版本用到 → 直接改）
+    r = await client.patch(f"/api/v2/vocab/{new_id}", json={"kind": "part"})
+    assert r.status_code == 200 and r.json()["id"] == str(new_id) and r.json()["kind"] == "part"
