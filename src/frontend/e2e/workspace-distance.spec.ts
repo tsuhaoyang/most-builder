@@ -711,3 +711,52 @@ test('步驟 3：一個物件只出現一次、零件只當到哪裡用治具區
   await expect(page.getByTestId('zoning-msg')).toContainText('已設定預設治具')
   expect(fixtures).toEqual(['z-fix2'])
 })
+
+test('步驟 3：新出現的先列、沿用上一版的收起；相似提示「是」合併、「不是」不再問（ADR-043 D5）', async ({ page }) => {
+  const fake = new FakeDistance()
+  fake.addVersion([{ code: 'PICK', name: '拿料區', center: { x: 30, y: 20, z: 90 } }])
+  let similar = true
+  const merges: unknown[] = []
+  const notSame: unknown[] = []
+  await install(page, fake)
+  await page.route(`**/api/v2/worksheets/${WS}/drafts`, (route) => route.fulfill({ json: { worksheet_id: WS, items: [] } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/compute-distances`, (route) => route.fulfill({ json: { worksheet_id: WS, rows: [] } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/objects`, (route) => route.fulfill({ json: {
+    worksheet_id: WS, sku_id: SKU, drafts_without_object: 0, fixture_zone_ids: [], default_fixture_zone_id: null,
+    objects: [
+      { vocab_item_id: 'c-card', kind: 'part', name_zh: 'K2X card', name_en: null, roles: ['object'], draft_count: 1,
+        zone_id: null, candidate: true, needs_zone: true, zone_ok: true, carried: false,
+        similar: similar ? [{ vocab_item_id: 'v-k2x', name_zh: 'K2X', name_en: null, kind: 'part', candidate: false, mergeable: true }] : [] },
+      { vocab_item_id: 'v-k2x', kind: 'part', name_zh: 'K2X', name_en: null, roles: ['object'], draft_count: 5,
+        zone_id: 'lv-1-PICK', candidate: false, needs_zone: true, zone_ok: true, carried: true, similar: [] },
+      { vocab_item_id: 'v-rail', kind: 'part', name_zh: '滑軌', name_en: null, roles: ['object'], draft_count: 3,
+        zone_id: 'lv-1-PICK', candidate: false, needs_zone: true, zone_ok: true, carried: true, similar: [] },
+    ] } }))
+  await page.route('**/api/v2/vocab/c-card/merge', (route) => { merges.push(JSON.parse(route.request().postData() ?? '{}'))
+    return route.fulfill({ json: { id: 'v-k2x' } }) })
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/objects/not-same`, (route) => {
+    const b = JSON.parse(route.request().postData() ?? '{}')
+    notSame.push(b); similar = false
+    return route.fulfill({ json: b }) })
+  await page.goto('/')
+  await page.waitForLoadState('networkidle')
+  await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
+  await page.getByText('距離測試').click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.getByTestId('ws-step-3').click()
+
+  await expect(page.getByTestId('zoning-new-title')).toHaveText('這版新出現（1）')
+  await expect(page.getByTestId('zoning-new').getByTestId('zoning-object')).toHaveCount(1)
+  const carried = page.getByTestId('zoning-carried')
+  await expect(carried).toContainText('沿用上一版（2，0 個要處理）')
+  await expect(carried).not.toHaveAttribute('open', '')  // 沒有要處理的：收起
+  const sim = page.getByTestId('zoning-similar')
+  await expect(sim).toContainText('是不是上一版的「K2X」？')
+  await sim.getByTestId('zoning-similar-yes').click()
+  await expect(page.getByTestId('zoning-msg')).toContainText('已合併')
+  expect(merges).toEqual([{ into_vocab_id: 'v-k2x' }])
+  await page.getByTestId('zoning-similar-no').click()
+  await expect(page.getByTestId('zoning-similar')).toHaveCount(0)
+  expect(notSame).toEqual([{ vocab_item_id: 'c-card', other_vocab_item_id: 'v-k2x' }])
+})
+

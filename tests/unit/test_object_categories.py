@@ -123,3 +123,17 @@ def test_migration_hand_names_match_the_service():
     import ddm_v2.services.v2.vocab_kinds as kinds
 
     assert _migration().HAND_NAMES == kinds._HAND_NAMES
+
+
+@pytest.mark.parametrize(("a", "b", "similar"), [
+    ("k2x card", "k2x", True), ("k2x", "finished k2x", True), ("slide rail", "completed slide rail", True),
+    ("m3", "m3 screw", False),        # 較短者不到 3 個英數字
+    ("rail", "guardrail", False),     # 不是完整單字
+    ("螺絲盒", "螺絲", True), ("手", "左手", False),  # 中文較短者至少 2 個字
+    ("k2x", "k2x", False),            # 相同＝同一個（比對時就對上），不是「相似」
+    ("fan", "fan bracket", True),
+])
+def test_similar_names(a, b, similar):
+    from ddm_v2.services.v2.object_carry import similar_names
+
+    assert similar_names(a, b) is similar

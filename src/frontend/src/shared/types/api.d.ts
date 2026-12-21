@@ -1895,6 +1895,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/worksheets/{worksheet_id}/drafts/objects/not-same": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Objects Not Same
+         * @description 相似提示按「不是同一個」：這個 SKU 不再提示這一對（ADR-043 D5）。兩個物件都必須存在。
+         */
+        post: operations["mark_objects_not_same_api_v2_worksheets__worksheet_id__drafts_objects_not_same_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/worksheets/{worksheet_id}/drafts/compute-distances": {
         parameters: {
             query?: never;
@@ -3135,8 +3155,11 @@ export interface components {
              * Format: uuid
              */
             vocab_item_id: string;
-            /** Kind */
-            kind: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "part" | "tool" | "place" | "hand";
             /** Name Zh */
             name_zh: string;
             /** Name En */
@@ -3159,6 +3182,16 @@ export interface components {
              * @default true
              */
             zone_ok: boolean;
+            /**
+             * Carried
+             * @default false
+             */
+            carried: boolean;
+            /**
+             * Similar
+             * @default []
+             */
+            similar: components["schemas"]["SimilarObjectOut"][];
         };
         /** DraftObjectsOut */
         DraftObjectsOut: {
@@ -4119,6 +4152,22 @@ export interface components {
             /** Hand */
             hand?: ("LH" | "RH" | "BH") | null;
         };
+        /**
+         * NotSameIn
+         * @description 「不是同一個」：同 SKU 不再提示這一對（ADR-043 D5）。
+         */
+        NotSameIn: {
+            /**
+             * Vocab Item Id
+             * Format: uuid
+             */
+            vocab_item_id: string;
+            /**
+             * Other Vocab Item Id
+             * Format: uuid
+             */
+            other_vocab_item_id: string;
+        };
         /** ObjectZoneItemIn */
         ObjectZoneItemIn: {
             /**
@@ -4531,6 +4580,27 @@ export interface components {
             n_rows: number;
             /** N Cols */
             n_cols: number;
+        };
+        /** SimilarObjectOut */
+        SimilarObjectOut: {
+            /**
+             * Vocab Item Id
+             * Format: uuid
+             */
+            vocab_item_id: string;
+            /** Name Zh */
+            name_zh: string;
+            /** Name En */
+            name_en: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "part" | "tool" | "place" | "hand";
+            /** Candidate */
+            candidate: boolean;
+            /** Mergeable */
+            mergeable: boolean;
         };
         /** SiteOut */
         SiteOut: {
@@ -9737,6 +9807,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftObjectsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_objects_not_same_api_v2_worksheets__worksheet_id__drafts_objects_not_same_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotSameIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotSameIn"];
                 };
             };
             /** @description Validation Error */

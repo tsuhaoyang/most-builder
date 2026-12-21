@@ -23,6 +23,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, require_role
@@ -37,6 +38,7 @@ from ddm_v2.schemas.v2.wi_draft import (
     DraftComputeRowOut,
     DraftObjectOut,
     DraftObjectsOut,
+    NotSameIn,
     RowEventsOut,
     RowReviewOut,
     WiDraftBlankFromImportIn,
@@ -348,6 +350,30 @@ async def draft_objects(
                            objects=[DraftObjectOut(**o) for o in r["objects"]],
                            drafts_without_object=r["drafts_without_object"],
                            fixture_zone_ids=r["fixture_zone_ids"], default_fixture_zone_id=r["default_fixture_zone_id"])
+
+
+@router.post("/worksheets/{worksheet_id}/drafts/objects/not-same", response_model=NotSameIn)
+async def mark_objects_not_same(
+    worksheet_id: uuid.UUID,
+    payload: NotSameIn,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    _: CurrentUser = Depends(require_role("analyst")),
+) -> NotSameIn:
+    """相似提示按「不是同一個」：這個 SKU 不再提示這一對（ADR-043 D5）。兩個物件都必須存在。"""
+    from ddm_v2.models.v2.vocab import WorkVocabItem
+    from ddm_v2.services.v2 import object_carry
+    from ddm_v2.services.v2.vocab_candidate_service import sku_of_worksheet
+
+    sku_id = await sku_of_worksheet(session, worksheet_id)
+    if sku_id is None:
+        raise _not_found_ws(worksheet_id)
+    ids = {payload.vocab_item_id, payload.other_vocab_item_id}
+    found = set((await session.execute(select(WorkVocabItem.id).where(WorkVocabItem.id.in_(ids)))).scalars())
+    if len(ids) != 2 or found != ids:
+        raise ValidationError("物件不存在或兩個相同", detail={"code": ErrorCode.VALIDATION_ERROR,
+                                                          "field": "other_vocab_item_id"})
+    await object_carry.mark_not_same(session, sku_id, payload.vocab_item_id, payload.other_vocab_item_id)
+    return payload
 
 
 @router.post("/worksheets/{worksheet_id}/drafts/compute-distances", response_model=DraftComputeOut)

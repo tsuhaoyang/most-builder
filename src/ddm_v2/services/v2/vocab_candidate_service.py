@@ -17,10 +17,9 @@
 名稱的補齊（翻譯）由 `vocab_translation_service` 做（V5，標「機器翻譯、待覆核」）；這裡只處理比對與建立，`name_en` 保留呼叫端給的值。
 名稱本身是英文時（Howard 2026-12-17，ADR-040 D4 追記二），翻譯會把原文移到 `name_en`、機器中文寫進 `name_zh`
 （`attributes.name_zh_machine`），並永久記 `attributes.name_origin_lang='en'`。
-- 辨識（候選對候選、升格對正式詞彙）用 `identity_names`：`names_of` 但不含還沒人看過的機器中文——機器中文碰巧等於
-  另一個詞彙的名稱時不能被當成同一個東西。
-- `names_of` 會把 `name_en` 納入比對，所以機器英文譯名在覆核前也能讓之後的文字命中這個詞彙（已知，見 ADR-040 V5）；
-  合併時機器譯名（英文或中文）不記成同義詞（`merge_into`）。
+- 辨識（文字對正式詞彙、候選對候選、升格對正式詞彙）用 `identity_names`：`names_of` 但不含還沒人看過的機器譯名
+  （機器中文看 `attributes.name_zh_machine`，機器英文看英文覆核狀態 `machine`；ADR-043 D5）——機器譯名碰巧等於
+  另一個詞彙的名稱時不能被當成同一個東西。合併時機器譯名（英文或中文）不記成同義詞（`merge_into`）。
 """
 from __future__ import annotations
 
@@ -83,12 +82,30 @@ def origin_is_en(v: WorkVocabItem) -> bool:
     return (v.attributes or {}).get(ORIGIN_KEY) == "en"
 
 
-def identity_names(v: WorkVocabItem) -> set[str]:
-    """辨識同一個詞彙用的名稱：`names_of`，但不含還沒人看過的機器中文。"""
+def identity_names(v: WorkVocabItem, *, en_is_machine: bool = False) -> set[str]:
+    """辨識同一個詞彙用的名稱：`names_of`，但不含還沒人看過的機器譯名（中文看 attributes；英文由呼叫端查覆核狀態）。"""
     out = names_of(v)
     if zh_is_machine(v):
         out.discard(normalize(v.name_zh))
+    if en_is_machine and v.name_en:
+        out.discard(normalize(v.name_en))
+        # 同義詞裡若有同字也是人記的，加回去
+        aliases = (v.attributes or {}).get("aliases") or []
+        out |= {normalize(a) for a in aliases if isinstance(a, str) and normalize(a) == normalize(v.name_en)}
     return out
+
+
+async def machine_en_ids(session: AsyncSession, items: list[WorkVocabItem]) -> set[uuid.UUID]:
+    """英文名是機器翻譯、還沒人覆核的詞彙（`name_en_state == 'machine'`）。"""
+    from ddm_v2.services.v2.vocab_translation_service import states_for
+
+    with_en = [v for v in items if v.name_en]
+    return {vid for vid, st in (await states_for(session, with_en)).items() if st == "machine"} if with_en else set()
+
+
+async def identities(session: AsyncSession, items: list[WorkVocabItem]) -> dict[uuid.UUID, set[str]]:
+    machine = await machine_en_ids(session, items)
+    return {v.id: identity_names(v, en_is_machine=v.id in machine) for v in items}
 
 
 async def sku_of_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> uuid.UUID | None:
@@ -100,12 +117,18 @@ async def sku_of_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> uu
 
 async def _active_match(session: AsyncSession, kinds: tuple[str, ...], key: str,
                         prefer: tuple[str, ...] = ()) -> WorkVocabItem | None:
-    """這幾類的正式詞彙中，中文或英文名正規化後相同者：先取 `prefer` 類別的，再依建立時間。詞彙量小，直接在 Python 端比。"""
-    hits = [r for r in (await session.execute(
+    """這幾類的正式詞彙中，名稱或同義詞正規化後相同者（不含未覆核的機器譯名；ADR-043 D5）：先取 `prefer` 類別的，
+    再依建立時間。詞彙量小，直接在 Python 端比。"""
+    rows = list((await session.execute(
         select(WorkVocabItem).where(WorkVocabItem.kind.in_(kinds), WorkVocabItem.status == "active",
                                     WorkVocabItem.deleted_at.is_(None), WorkVocabItem.is_active.is_(True))
         .order_by(WorkVocabItem.created_at, WorkVocabItem.id)
-    )).scalars() if key in names_of(r)]
+    )).scalars())
+    near = [r for r in rows if key in names_of(r)]
+    if not near:
+        return None
+    ids = await identities(session, near)
+    hits = [r for r in near if key in ids[r.id]]
     if not hits:
         return None
     return next((r for r in hits if r.kind in prefer), hits[0])
@@ -465,11 +488,13 @@ async def resolve(
     hit = await _active_match(session, group, key, prefer)
     if hit is not None:
         return hit
-    same = [c for c in (await session.execute(
+    pool = [c for c in (await session.execute(
         select(WorkVocabItem).where(WorkVocabItem.kind.in_(group), WorkVocabItem.status == "candidate",
                                     WorkVocabItem.candidate_sku_id == sku_id, WorkVocabItem.deleted_at.is_(None))
         .order_by(WorkVocabItem.created_at, WorkVocabItem.id)
-    )).scalars() if key in identity_names(c)]
+    )).scalars() if key in names_of(c)]
+    ids = await identities(session, pool) if pool else {}
+    same = [c for c in pool if key in ids[c.id] or normalize(c.name_zh) == key]  # 同中文名一定共用（唯一索引）
     if same:
         c = next((x for x in same if x.kind in prefer), same[0])
         # AI 推定的候選之後在句子裡被明寫：來源升級成明寫（推定只在完全沒有明寫來源時保留）
@@ -526,7 +551,7 @@ async def promote_for_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, 
     promoted = merged = 0
     for c in cands:
         hit = None
-        for key in sorted(identity_names(c)):  # 機器中文不參與：碰巧同名不能被併到別的詞彙
+        for key in sorted((await identities(session, [c]))[c.id]):  # 機器譯名不參與：碰巧同名不能被併到別的詞彙
             # 升格時不跨工具／非工具合併：會悄悄改變這一版 LB 匯出的工具持有判定
             same = (vk.TOOL,) if c.kind == vk.TOOL else tuple(k for k in _group(c.kind) if k != vk.TOOL)
             hit = await _active_match(session, same, key, (c.kind,))

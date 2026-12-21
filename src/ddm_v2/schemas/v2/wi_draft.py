@@ -193,6 +193,23 @@ class WiDraftBlankFromImportIn(BaseModel):
 # ════════ 步驟 1 子步驟：物件歸區與計算（ADR-040 D1，V3）════════
 
 
+class SimilarObjectOut(BaseModel):
+    vocab_item_id: uuid.UUID
+    name_zh: str
+    name_en: str | None
+    kind: VocabKindOut
+    candidate: bool
+    mergeable: bool  # 新的是候選、這個是正式詞彙：可以在步驟 3 合併
+
+
+class NotSameIn(BaseModel):
+    """「不是同一個」：同 SKU 不再提示這一對（ADR-043 D5）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    vocab_item_id: uuid.UUID
+    other_vocab_item_id: uuid.UUID
+
+
 class DraftObjectOut(BaseModel):
     vocab_item_id: uuid.UUID
     kind: VocabKindOut
@@ -205,6 +222,9 @@ class DraftObjectOut(BaseModel):
     # ADR-043 D1：要不要歸區（零件只在當 GM 目標物時要；其他角色用治具區座標）、目前的歸區是否符合類別
     needs_zone: bool = True
     zone_ok: bool = True
+    # ADR-043 D5：這個 SKU 其他版本的工時表用過（沿用上一版）；新出現的物件附名稱相似的上一版物件
+    carried: bool = False
+    similar: list[SimilarObjectOut] = []
 
 
 class DraftObjectsOut(BaseModel):

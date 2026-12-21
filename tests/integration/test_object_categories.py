@@ -372,3 +372,68 @@ async def test_saving_a_merged_candidate_id_repoints_it(client, db_session):
     (row,) = (await db_session.execute(
         select(WiRow).where(WiRow.worksheet_id == s.ws_id))).scalars().all()
     assert row.object_vocab_id == s.part.id
+
+
+async def test_carry_over_similar_hints_and_not_same(client, db_session):
+    """ADR-043 D5：上一版用過的物件標沿用；新出現的附相似的上一版物件；按「不是」就不再提示；候選可合併到上一版的。"""
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
+
+    s = await Station().build(db_session)
+    tag = uuid.uuid4().hex[:4]
+    k2x = WorkVocabItem(id=uuid.uuid4(), kind="part", name_zh=f"K2X{tag}")
+    db_session.add(k2x)
+    await db_session.flush()
+    pv0 = ProcessVersion(id=uuid.uuid4(), sku_id=s.sku_id, version_no="v0", status="approved", created_by="IEC141289")
+    db_session.add(pv0)
+    await db_session.flush()
+    ws0 = MostWorksheet(id=uuid.uuid4(), process_version_id=pv0.id, status="draft", revision_no=1)
+    db_session.add(ws0)
+    await db_session.flush()
+    db_session.add_all([WiRow(id=uuid.uuid4(), worksheet_id=ws0.id, seq_no=1, hand="RH", frequency=1, object_vocab_id=k2x.id),
+                        WiRow(id=uuid.uuid4(), worksheet_id=ws0.id, seq_no=2, hand="RH", frequency=1,
+                              object_vocab_id=s.part.id)])
+    await db_session.commit()
+    card = (await client.post("/api/v2/vocab", json={"kind": "part", "name_zh": f"K2X{tag} card",
+                                                     "candidate_sku_id": str(s.sku_id)})).json()
+    hand_like = (await client.post("/api/v2/vocab", json={"kind": "part", "name_zh": "M3",
+                                                          "candidate_sku_id": str(s.sku_id)})).json()
+    await _add(client, s.ws_id, [s.gm(obj=s.part, to=s.place),
+                                 s.gm(obj=WorkVocabItem(id=uuid.UUID(card["id"])), to=s.place),
+                                 s.gm(obj=WorkVocabItem(id=uuid.UUID(hand_like["id"])), to=s.place)])
+    url = f"/api/v2/worksheets/{s.ws_id}/drafts/objects"
+    objs = {o["vocab_item_id"]: o for o in (await client.get(url)).json()["objects"]}
+    assert objs[str(s.part.id)]["carried"] is True and objs[card["id"]]["carried"] is False
+    sim = objs[card["id"]]["similar"]
+    assert [(x["vocab_item_id"], x["mergeable"]) for x in sim] == [(str(k2x.id), True)]
+    assert objs[hand_like["id"]]["similar"] == []
+    # 不是同一個 → 不再提示
+    r = await client.post(f"{url}/not-same", json={"vocab_item_id": card["id"], "other_vocab_item_id": str(k2x.id)})
+    assert r.status_code == 200, r.text
+    objs = {o["vocab_item_id"]: o for o in (await client.get(url)).json()["objects"]}
+    assert objs[card["id"]]["similar"] == []
+    bad = await client.post(f"{url}/not-same", json={"vocab_item_id": card["id"], "other_vocab_item_id": card["id"]})
+    assert bad.status_code == 422
+    assert (await client.post(f"{url}/not-same", json={"vocab_item_id": card["id"], "other_vocab_item_id": str(k2x.id)},
+                              headers=await _viewer(client))).status_code == 403
+
+
+async def test_unreviewed_machine_english_does_not_identify(db_session):
+    """ADR-043 D5：機器翻的英文名（還沒覆核）不能讓別的文字對到這個詞彙。"""
+    from test_vocab_candidates import _seed_ws
+
+    from ddm_v2.services.v2 import i18n_service
+    from ddm_v2.services.v2 import vocab_candidate_service as cand
+
+    ws, _rs, sku = await _seed_ws(db_session)
+    tag = uuid.uuid4().hex[:6]
+    v = WorkVocabItem(id=uuid.uuid4(), kind="part", name_zh=f"滑軌{tag}", name_en=f"Slide rail {tag}")
+    db_session.add(v)
+    await db_session.flush()
+    await i18n_service.upsert_review_state(db_session, entity_type="vocab_item", scope_key=str(v.id), field="name",
+                                           source="machine", source_text=v.name_zh, translated_by="t",
+                                           target_text=v.name_en, note=None)
+    await db_session.commit()
+    hit = await cand.resolve(db_session, sku_id=sku.id, kind="part", text=f"slide rail {tag}", source="ai")
+    assert hit is not None and hit.id != v.id and hit.status == "candidate", "機器英文不算同一個"
+    hit2 = await cand.resolve(db_session, sku_id=sku.id, kind="part", text=f"滑軌{tag}", source="ai")
+    assert hit2.id == v.id

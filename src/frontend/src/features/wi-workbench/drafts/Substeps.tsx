@@ -11,7 +11,7 @@ import { LayoutBlock } from '../distance/LayoutBlock'
 import { MsgLine, dynKey, type Msg } from '../distance/DistancePanel'
 import { useRowNarr } from '../useRowNarr'
 import { useEnsureVocab } from '../api'
-import { useComputeDraftDistances, useDraftObjects, useDrafts, type DraftComputeOut, type WiDraft } from './api'
+import { useComputeDraftDistances, useDraftObjects, useDrafts, useMergeCandidate, useNotSame, type DraftComputeOut, type WiDraft } from './api'
 import { draftAsRow } from './logic'
 
 /** 步驟 1：工作站——內嵌 DSX 調整畫面、擷取目前設置存成新版本、歷史版本唯讀（ADR-041 §2.3、§3.5 修訂）。 */
@@ -150,6 +150,74 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
     }
   }
   const toggle = (id: string) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
+  const fresh = list.filter(o => !o.carried)
+  const carried = list.filter(o => o.carried)
+  // 沿用區預設收起；有要處理的（例：需重新歸區）就展開
+  const [carriedOpenState, setCarriedOpen] = useState<boolean | null>(null)
+  const carriedOpen = carriedOpenState ?? carried.some(todo)
+  const merge = useMergeCandidate(worksheetId)
+  const notSame = useNotSame(worksheetId)
+  async function sameAs(candidateId: string, intoId: string) {
+    setMsg(null)
+    try {
+      await merge.mutateAsync({ id: candidateId, into: intoId })
+      await compute.mutateAsync(undefined).catch(() => undefined)
+      setMsg({ kind: 'ok', text: t('workbench.substep.similarMerged') })
+    } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }) }
+  }
+  async function markNotSame(a: string, b: string) {
+    setMsg(null)
+    try { await notSame.mutateAsync({ vocab_item_id: a, other_vocab_item_id: b }) } catch (e) {
+      setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) })
+    }
+  }
+  // 一列物件（ADR-043 D1、D5）
+  const objectRow = (o: (typeof all)[number]) => (
+    <li key={o.vocab_item_id} className="px-2 py-1 flex flex-wrap items-center gap-2" data-testid="zoning-object" data-carried={o.carried ? 'true' : undefined}>
+      {editable && <input type="checkbox" checked={picked.has(o.vocab_item_id)} onChange={() => toggle(o.vocab_item_id)}
+        data-testid="zoning-pick" aria-label={i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh} />}
+      <span className="flex-1">
+        {i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh}
+        {o.candidate && <span className="ml-1 text-xs text-slate-500">{t('workbench.slot.candidateTag')}</span>}
+      </span>
+      {/* 類別（ADR-043 D1）：候選可在這裡改；正式詞彙在主數據頁改（approver） */}
+      {editable && o.candidate
+        ? <select className="text-xs border rounded px-1" value={o.kind} data-testid="zoning-kind"
+            aria-label={t('workbench.substep.kindLabel')} disabled={m.setKind.isPending}
+            onChange={e => void changeKind(o.vocab_item_id, e.target.value)}>
+            {(['part', 'tool', 'place'] as const).map(k => <option key={k} value={k}>{t(`workbench.substep.kind.${k}`)}</option>)}
+          </select>
+        : <span className="text-xs px-1 rounded bg-slate-100 text-slate-600" data-testid="zoning-kind">
+            {t(dynKey(i18n, 'workbench.substep.kind', o.kind))}</span>}
+      <span className="text-xs text-slate-400">
+        {t('workbench.substep.usage', { roles: o.roles.map(r => t(`workbench.substep.role.${r}`)).join('/'), count: o.draft_count })}
+      </span>
+      <span className={`text-xs ${o.zone_ok === false ? 'text-red-700' : o.zone_id || o.needs_zone === false ? 'text-slate-600' : 'text-amber-700'}`}
+        data-testid="zoning-zone-name" title={o.needs_zone === false ? t('workbench.substep.usesFixtureHint') : undefined}>
+        {o.zone_id ? (zoneList.find(z => z.id === o.zone_id)?.name ?? '—')
+          : o.needs_zone === false ? t('workbench.substep.usesFixture') : t('workbench.substep.notAssigned')}
+        {o.zone_ok === false && ` · ${t('workbench.substep.rezone')}`}
+      </span>
+      {o.similar && o.similar.length > 0 && (
+        <span className="basis-full pl-6 text-xs text-sky-800 flex flex-wrap items-center gap-2" data-testid="zoning-similar">
+          {o.similar.map(sm => (
+            <span key={sm.vocab_item_id} className="flex items-center gap-1">
+              {t('workbench.substep.similarAsk', { name: i18n.resolvedLanguage === 'en' && sm.name_en ? sm.name_en : sm.name_zh })}
+              {editable && sm.mergeable && (
+                <button type="button" className="px-1.5 border rounded" data-testid="zoning-similar-yes"
+                  disabled={merge.isPending} onClick={() => void sameAs(o.vocab_item_id, sm.vocab_item_id)}>
+                  {t('workbench.substep.similarYes')}</button>)}
+              {editable && !sm.mergeable && <span className="text-slate-500">{t('workbench.substep.similarMasterData')}</span>}
+              {editable && (
+                <button type="button" className="px-1.5 border rounded" data-testid="zoning-similar-no"
+                  disabled={notSame.isPending} onClick={() => void markNotSame(o.vocab_item_id, sm.vocab_item_id)}>
+                  {t('workbench.substep.similarNo')}</button>)}
+            </span>
+          ))}
+        </span>
+      )}
+    </li>
+  )
 
   return (
     <section className="bg-white rounded-xl border p-4 space-y-4" data-testid="substep-zoning-panel">
@@ -213,37 +281,22 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
             </button>
           </div>
         )}
-        <ul className="text-sm divide-y border rounded">
-          {list.map(o => (
-            <li key={o.vocab_item_id} className="px-2 py-1 flex items-center gap-2" data-testid="zoning-object">
-              {editable && <input type="checkbox" checked={picked.has(o.vocab_item_id)} onChange={() => toggle(o.vocab_item_id)}
-                data-testid="zoning-pick" aria-label={i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh} />}
-              <span className="flex-1">
-                {i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh}
-                {o.candidate && <span className="ml-1 text-xs text-slate-500">{t('workbench.slot.candidateTag')}</span>}
-              </span>
-              {/* 類別（ADR-043 D1）：候選可在這裡改；正式詞彙在主數據頁改（approver） */}
-              {editable && o.candidate
-                ? <select className="text-xs border rounded px-1" value={o.kind} data-testid="zoning-kind"
-                    aria-label={t('workbench.substep.kindLabel')} disabled={m.setKind.isPending}
-                    onChange={e => void changeKind(o.vocab_item_id, e.target.value)}>
-                    {(['part', 'tool', 'place'] as const).map(k => <option key={k} value={k}>{t(`workbench.substep.kind.${k}`)}</option>)}
-                  </select>
-                : <span className="text-xs px-1 rounded bg-slate-100 text-slate-600" data-testid="zoning-kind">
-                    {t(dynKey(i18n, 'workbench.substep.kind', o.kind))}</span>}
-              <span className="text-xs text-slate-400">
-                {t('workbench.substep.usage', { roles: o.roles.map(r => t(`workbench.substep.role.${r}`)).join('/'), count: o.draft_count })}
-              </span>
-              <span className={`text-xs ${o.zone_ok === false ? 'text-red-700' : o.zone_id || o.needs_zone === false ? 'text-slate-600' : 'text-amber-700'}`}
-                data-testid="zoning-zone-name" title={o.needs_zone === false ? t('workbench.substep.usesFixtureHint') : undefined}>
-                {o.zone_id ? (zoneList.find(z => z.id === o.zone_id)?.name ?? '—')
-                  : o.needs_zone === false ? t('workbench.substep.usesFixture') : t('workbench.substep.notAssigned')}
-                {o.zone_ok === false && ` · ${t('workbench.substep.rezone')}`}
-              </span>
-            </li>
-          ))}
-          {list.length === 0 && <li className="px-2 py-1 text-xs text-slate-400">{t('workbench.substep.noObjects')}</li>}
+        {/* ADR-043 D5：這版新出現的先處理；上一版用過的（沿用）收起來，要改再展開 */}
+        <h3 className="text-sm font-medium" data-testid="zoning-new-title">{t('workbench.substep.newObjects', { count: fresh.length })}</h3>
+        <ul className="text-sm divide-y border rounded" data-testid="zoning-new">
+          {fresh.map(objectRow)}
+          {fresh.length === 0 && <li className="px-2 py-1 text-xs text-slate-400">{t('workbench.substep.noNewObjects')}</li>}
         </ul>
+        {carried.length > 0 && (
+          <details className="text-sm" data-testid="zoning-carried" open={carriedOpen}
+            onToggle={e => setCarriedOpen((e.target as HTMLDetailsElement).open)}>
+            <summary className="cursor-pointer select-none font-medium">
+              {t('workbench.substep.carriedObjects', { count: carried.length, todo: carried.filter(todo).length })}
+            </summary>
+            <ul className="divide-y border rounded mt-1">{carried.map(objectRow)}</ul>
+          </details>
+        )}
+        {list.length === 0 && <p className="px-2 py-1 text-xs text-slate-400">{t('workbench.substep.noObjects')}</p>}
       </div>
     </section>
   )
