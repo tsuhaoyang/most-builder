@@ -1,5 +1,6 @@
 // 編輯區的純邏輯（無 React）：分組、計數、與工時表列的對應。e2e 直接 import 測。
 import type { WiDraft, WiDraftContent } from './api'
+import type { WorkRow } from './workRowsApi'
 import type { Row } from '../store'
 
 export interface DraftGroup {
@@ -175,4 +176,35 @@ export function resetDistanceRows(
   return after
     .filter(r => prev.get(r.wi_row_id) === 'confirmed' && (r.distance_status ?? null) === null)
     .map(r => r.wi_row_id)
+}
+
+/** 步驟 4 的一組：同一句原話拆出的連續列（沒有分組鍵的列各自成一組）。`rows` 只含目前看得到的列。 */
+export interface WorkGroup {
+  /** 分組鍵；沒有分組鍵的單列組用該列 id */
+  key: string
+  sourceText: string | null
+  sourceRowNo: number | null
+  rows: WorkRow[]
+}
+
+/**
+ * 依 `source_group_key` 把**連續**的列歸成一組（順序維持列序）。分組以全部列計算，再只留看得到的列：
+ * 篩選掉組內部分列時組仍在（只列看得到的列），整組都看不到才不出現。
+ */
+export function groupWorkRows(items: WorkRow[], visible: Set<string>): WorkGroup[] {
+  const groups: WorkGroup[] = []
+  let prevKey: string | null = null
+  for (const r of items) {
+    const k = r.source_group_key ?? null
+    let g = groups[groups.length - 1]
+    if (!(k !== null && k === prevKey && g)) {
+      g = { key: k ?? r.id, sourceText: null, sourceRowNo: null, rows: [] }
+      groups.push(g)
+    }
+    prevKey = k
+    if (g.sourceText == null && r.source_text) g.sourceText = r.source_text
+    if (g.sourceRowNo == null && r.source_row_no != null) g.sourceRowNo = r.source_row_no
+    if (visible.has(r.id)) g.rows.push(r)
+  }
+  return groups.filter(g => g.rows.length > 0)
 }

@@ -11,6 +11,7 @@ import { sameCycle } from '../drafts/logic'
 import { CycleEditor } from '../editor/CycleEditor'
 import { useWiStore, type Row } from '../store'
 import { RowDrawer } from './RowDrawer'
+import { SourceText } from './SourceText'
 import { RowHistory } from './RowHistory'
 
 type DistanceChoice = '' | 'manual' | 'not_applicable' | 'confirmed'
@@ -104,6 +105,7 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
   }
   const content = (
     <div className="space-y-3">
+      <SourceText text={row.sourceText} rowNo={row.sourceRowNo} />
       <CycleEditor cur={cur} setCur={setCur} opts={opts} vocab={vocab} editable={editable} onTmu={v => setTmu(v)} />
       <div className="flex flex-wrap items-center gap-3 border-t pt-2 text-sm">
         <label className="flex items-center gap-1">

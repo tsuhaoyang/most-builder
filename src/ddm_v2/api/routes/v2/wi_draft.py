@@ -82,6 +82,17 @@ def _not_found_draft(ids: str) -> NotFoundError:
 MAX_REPORTED_DRAFTS = 200
 
 
+async def _draft_outs(session: AsyncSession, drafts: list) -> list[WiDraftOut]:
+    """草稿 → 回應，帶上原話與上傳檔列號（v2_0064）。"""
+    sources = await svc.draft_source_texts(session, drafts)
+    out = []
+    for d in drafts:
+        o = WiDraftOut.model_validate(d, from_attributes=True)
+        o.source_text, o.source_row_no = sources[d.id].text, sources[d.id].row_no
+        out.append(o)
+    return out
+
+
 def _degrade_reason(provenance: dict) -> WiDraftDegradeReason | None:
     err = provenance.get("ai_error")
     if not isinstance(err, dict) or not isinstance(err.get("error_kind"), str):
@@ -177,7 +188,7 @@ async def list_drafts(
         drafts = await svc.list_drafts(session, worksheet_id)
     except WorksheetNotFound:
         raise _not_found_ws(worksheet_id) from None
-    return WiDraftListOut(worksheet_id=worksheet_id, items=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts])
+    return WiDraftListOut(worksheet_id=worksheet_id, items=await _draft_outs(session, drafts))
 
 
 @router.post("/worksheets/{worksheet_id}/drafts", response_model=WiDraftListOut, status_code=201)
@@ -196,7 +207,7 @@ async def create_drafts(
             str(exc), detail={"code": ErrorCode.VALIDATION_ERROR, "field": "items",
                               "max": svc.MAX_DRAFTS_PER_WORKSHEET}
         ) from None
-    return WiDraftListOut(worksheet_id=worksheet_id, items=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts])
+    return WiDraftListOut(worksheet_id=worksheet_id, items=await _draft_outs(session, drafts))
 
 
 @router.patch("/worksheet-drafts/{draft_id}", response_model=WiDraftOut)
@@ -210,7 +221,7 @@ async def patch_draft(
         draft = await svc.patch_draft(session, draft_id, payload.content, actor=user.employee_no)
     except (WorksheetNotFound, svc.DraftNotFound, NotEditable, svc.DraftStateConflict) as exc:
         raise _map_common(exc) from None
-    return WiDraftOut.model_validate(draft, from_attributes=True)
+    return (await _draft_outs(session, [draft]))[0]
 
 
 @router.delete("/worksheet-drafts/{draft_id}", status_code=204)
@@ -297,7 +308,7 @@ async def drafts_from_sentence(
     return WiDraftFromSentenceOut(
         worksheet_id=worksheet_id,
         group_key=drafts[0].group_key,
-        items=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts],
+        items=await _draft_outs(session, drafts),
         ai=WiDraftParseInfo(
             run_id=uuid.UUID(result.run_id) if result.run_id else None,
             status=status,  # type: ignore[arg-type]
@@ -330,7 +341,7 @@ async def blank_drafts_from_import(
         raise ValidationError(
             str(exc), detail={"code": ErrorCode.VALIDATION_ERROR, "field": "items", "max": svc.MAX_DRAFTS_PER_WORKSHEET}
         ) from None
-    return WiDraftListOut(worksheet_id=worksheet_id, items=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts])
+    return WiDraftListOut(worksheet_id=worksheet_id, items=await _draft_outs(session, drafts))
 
 
 # ════════ 步驟 1 子步驟：物件歸區與計算（ADR-040 D1，V3）════════
@@ -449,7 +460,7 @@ async def confirm_work_rows(
     return WiDraftCommitOut(
         worksheet_id=worksheet_id,
         revision_no=int(out["revision_no"]),
-        committed=[WiDraftOut.model_validate(d, from_attributes=True) for d in drafts],
+        committed=await _draft_outs(session, drafts),
     )
 
 

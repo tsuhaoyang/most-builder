@@ -280,6 +280,7 @@ async def save_worksheet(
                     WiRow.id, WiRow.provenance, WiRow.source_import_id,
                     WiRow.source_module_id, WiRow.source_module_version, WiRow.distance_status,
                     WiRow.object_vocab_id, WiRow.from_vocab_id, WiRow.to_vocab_id,
+                    WiRow.source_text, WiRow.source_group_key, WiRow.source_row_no,
                 ).where(WiRow.worksheet_id == worksheet_id)
             )
         ).all()
@@ -378,6 +379,10 @@ class RowOrigin:
     source_import_id: uuid.UUID | None = None
     source_module_id: uuid.UUID | None = None
     source_module_version: int | None = None
+    # v2_0064：原話三欄。整份存檔沿用既有列的值（前端不能改）；新列為空
+    source_text: str | None = None
+    source_group_key: str | None = None
+    source_row_no: int | None = None
 
 
 def _origin_from_prior(prior: Any) -> RowOrigin:
@@ -388,6 +393,9 @@ def _origin_from_prior(prior: Any) -> RowOrigin:
         source_import_id=prior.source_import_id,
         source_module_id=prior.source_module_id,
         source_module_version=prior.source_module_version,
+        source_text=prior.source_text,
+        source_group_key=prior.source_group_key,
+        source_row_no=prior.source_row_no,
     )
 
 
@@ -459,6 +467,9 @@ def persist_computed_rows(
             source_import_id=origin.source_import_id,
             source_module_id=origin.source_module_id,
             source_module_version=origin.source_module_version,
+            source_text=origin.source_text,
+            source_group_key=origin.source_group_key,
+            source_row_no=origin.source_row_no,
         ))
         session.add(MostCycle(
             id=uuid.uuid4(), wi_row_id=r.id, seq_kind=result.seq, rule_set_id=rs_row.id,
@@ -534,6 +545,8 @@ async def read_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
             "simo_group_id": wr.simo_group_id,
             "wi_group": wr.wi_group,
             "distance_status": wr.distance_status,  # ADR-038 D6
+            # v2_0064：原話（顯示用，不計入 content_hash）
+            "source_text": wr.source_text, "source_group_key": wr.source_group_key, "source_row_no": wr.source_row_no,
             # F-03b §2 provenance（軟參考，非 FK）
             "source_module_id": str(wr.source_module_id) if wr.source_module_id else None,
             "source_module_version": wr.source_module_version,
@@ -754,7 +767,9 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
                           component_vocab_id=_vid("component_vocab_id", wr.component_vocab_id),
                           frequency=wr.frequency, simo_group_id=wr.simo_group_id,
                           wi_group=wr.wi_group, distance_status=wr.distance_status,
-                          provenance=wr.provenance, source_row_id=wr.id))
+                          provenance=wr.provenance, source_row_id=wr.id,
+                          source_text=wr.source_text, source_group_key=wr.source_group_key,
+                          source_row_no=wr.source_row_no))
         cyc = (await session.execute(select(MostCycle).where(MostCycle.wi_row_id == wr.id))).scalar_one_or_none()
         if cyc:
             session.add(MostCycle(id=uuid.uuid4(), wi_row_id=new_row_id, seq_kind=cyc.seq_kind,

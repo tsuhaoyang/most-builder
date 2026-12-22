@@ -5162,6 +5162,10 @@ export interface components {
             } | null;
             /** Stale Reason */
             stale_reason?: ("rule_set_changed" | "import_row_changed") | null;
+            /** Source Text */
+            source_text?: string | null;
+            /** Source Row No */
+            source_row_no?: number | null;
         };
         /** WiDraftParseInfo */
         WiDraftParseInfo: {
@@ -5487,6 +5491,12 @@ export interface components {
             };
             /** Stale Reason */
             stale_reason?: string | null;
+            /** Source Text */
+            source_text?: string | null;
+            /** Source Group Key */
+            source_group_key?: string | null;
+            /** Source Row No */
+            source_row_no?: number | null;
             /** Issues */
             issues: components["schemas"]["RowIssueOut"][];
         };

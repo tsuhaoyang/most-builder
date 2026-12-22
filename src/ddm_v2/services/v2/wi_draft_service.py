@@ -124,6 +124,49 @@ def _provenance_for(d: WiDraftRow) -> str:
     return _PROVENANCE_BY_SOURCE[d.source]
 
 
+MAX_SOURCE_TEXT = 2000
+
+
+def import_row_text(row: ImportRow) -> str | None:
+    """Excel 列的原話：正規化後的 description；沒有就找原始資料的 description。空白視為沒有。"""
+    for src in (row.normalized_data, row.raw_data):
+        v = (src or {}).get("description")
+        if v is not None and str(v).strip():
+            return str(v).strip()[:MAX_SOURCE_TEXT]
+    return None
+
+
+@dataclass(frozen=True)
+class DraftSourceText:
+    """一列草稿的原話。`text`：建草稿（解析）當下存在 parse_snapshot 的輸入句，沒有才用 Excel 列的 description；人工新增為空。"""
+
+    text: str | None = None
+    row_no: int | None = None
+
+
+async def load_import_rows(session: AsyncSession, drafts: Sequence[WiDraftRow]) -> dict[uuid.UUID, ImportRow]:
+    """草稿用到的匯入列（一次查完）。"""
+    ids = {d.import_row_id for d in drafts if d.import_row_id is not None}
+    if not ids:
+        return {}
+    return {r.id: r for r in (await session.execute(select(ImportRow).where(ImportRow.id.in_(ids)))).scalars()}
+
+
+async def draft_source_texts(
+    session: AsyncSession, drafts: Sequence[WiDraftRow], import_rows: dict[uuid.UUID, ImportRow] | None = None
+) -> dict[uuid.UUID, DraftSourceText]:
+    """草稿 id → 原話。原話以解析當下存在 parse_snapshot.source_text 的句子為準（匯入列事後被改也不變）；
+    沒有 snapshot 句子才讀匯入列的 description。列號只有匯入列有（匯入列已刪＝SET NULL，列號為空）。"""
+    rows = import_rows if import_rows is not None else await load_import_rows(session, drafts)
+    out: dict[uuid.UUID, DraftSourceText] = {}
+    for d in drafts:
+        row = rows.get(d.import_row_id) if d.import_row_id is not None else None
+        snap_text = ((d.parse_snapshot or {}).get("source_text") or "").strip()[:MAX_SOURCE_TEXT] or None
+        text = snap_text or (import_row_text(row) if row is not None else None)
+        out[d.id] = DraftSourceText(text=text, row_no=row.source_row_no if row is not None else None)
+    return out
+
+
 def cycle_hash(cycle: dict[str, Any]) -> str:
     """草稿 cycle 的雜湊（不含 rule_set_code：寫入時一律換成工時表的版本）。判斷人有沒有補過解析結果。"""
     return sha256_hex(canonical_json({k: v for k, v in (cycle or {}).items() if k != "rule_set_code"}))
@@ -527,9 +570,11 @@ async def commit_drafts(
     # 匯入列的出處：import_row → excel_imports.id
     import_ids: dict[uuid.UUID, uuid.UUID] = {}
     row_ids = [d.import_row_id for d in drafts if d.import_row_id is not None]
-    if row_ids:
-        for row in (await session.execute(select(ImportRow.id, ImportRow.import_id).where(ImportRow.id.in_(row_ids)))).all():
-            import_ids[row.id] = row.import_id
+    import_rows = await load_import_rows(session, drafts)
+    sources = await draft_source_texts(session, drafts, import_rows)  # v2_0064：原話隨列寫入
+    for rid in row_ids:
+        if rid in import_rows:
+            import_ids[rid] = import_rows[rid].import_id
 
     new_rows: list[WiRowSaveIn] = []
     origin_by_row: dict[uuid.UUID, RowOrigin] = {}
@@ -565,6 +610,10 @@ async def commit_drafts(
         origin_by_row[row_id] = RowOrigin(
             provenance=_provenance_for(d),
             source_import_id=import_ids.get(d.import_row_id) if d.import_row_id else None,
+            source_text=sources[d.id].text,
+            # 人工新增沒有原話，也就不成「一句」：不帶分組鍵（同組的人工列不會被歸成一句）
+            source_group_key=d.group_key if sources[d.id].text else None,
+            source_row_no=sources[d.id].row_no,
         )
         draft_by_row[row_id] = d.id
         d.committed_wi_row_id = row_id
@@ -737,8 +786,11 @@ async def add_parsed_drafts(
     if import_row is not None:
         parsed = apply_excel_quantity(parsed, result, excel_quantity)
     parsed = await link_parsed_objects(session, worksheet_id, parsed, result, ai_status=ai_status)
+    # v2_0064：記下原話（單句輸入沒有匯入列，只能存在這裡；Excel 列以匯入列的 description 為準）
+    src_text = ((import_row_text(import_row) if import_row is not None else None) or (text or "").strip())[:MAX_SOURCE_TEXT]
     snapshots = [
-        {**p.snapshot, "import_input_hash": import_row.input_hash} if import_row is not None else p.snapshot
+        {**p.snapshot, "source_text": src_text or None,
+         **({"import_input_hash": import_row.input_hash} if import_row is not None else {})}
         for p in parsed
     ]
     return await add_drafts(
@@ -945,6 +997,7 @@ async def add_blank_import_drafts(
             "routing_status": None,
             "wi_group_truncated": len(group) > WI_GROUP_MAX,
             "import_input_hash": r.input_hash,
+            "source_text": desc[:MAX_SOURCE_TEXT] or None,
         })
     return await add_drafts(
         session, worksheet_id, items, source="imported", actor=actor,

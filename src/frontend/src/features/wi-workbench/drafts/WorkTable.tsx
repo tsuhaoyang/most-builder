@@ -17,7 +17,8 @@ import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, usePatchDraft, type WiDraft } from './api'
 import {
-  contentOf, draftAsRow, kindMismatches, parseIssues, parsedIncomplete, quantityNote, wiGroupTruncated,
+  contentOf, draftAsRow, groupWorkRows, kindMismatches, parseIssues, parsedIncomplete, quantityNote, wiGroupTruncated,
+  type WorkGroup,
 } from './logic'
 import { useConfirmAll, useWorkRows, workRowsKey, type WorkRow } from './workRowsApi'
 
@@ -85,6 +86,8 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   // 剛從表上移除、還沒存檔的列：後端清單還有它，畫面先藏起來；表重新載入後它回到 store 就不再藏
   const [removed, setRemoved] = useState<Set<string>>(new Set())
   const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' | 'warn' } | null>(null)
+  // 收起的組（分組鍵）；預設全部展開
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const dirty = useWiStore(s => s.dirty)
   // 存檔後（store 回到乾淨）或清單重新載入且沒有未存修改時，清掉暫時隱藏的名單
   useEffect(() => { if (!dirty) setRemoved(p => (p.size ? new Set() : p)) }, [dirty, wr.data])
@@ -115,6 +118,10 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   // 批量只作用在畫面上看得到的列（切了篩選，看不到的勾選不算）
   const visibleIds = new Set(visible.map(r => r.id))
   const pickedDrafts = [...picked].filter(id => draftById.has(id) && visibleIds.has(id))
+
+  const groups = groupWorkRows(items, visibleIds)
+  const multiKeys = groups.filter(g => g.rows.length > 1).map(g => `${g.key}:${g.rows[0].id}`)
+  const toggleGroup = (key: string) => setCollapsed(p => { const n = new Set(p); if (n.has(key)) n.delete(key); else n.add(key); return n })
 
   const toggle = (id: string) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
 
@@ -216,6 +223,107 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
       when: Number.isNaN(d.getTime()) ? s.occurred_at : fmt.format(d), actor: s.actor })
   }
 
+  const renderRow = (r: WorkRow, single: boolean) => {
+    const d = r.kind === 'draft' ? draftById.get(r.id) : undefined
+    const wi = r.kind === 'row' ? wiById.get(r.id) : undefined
+    const narr = d ? rowNarr(draftAsRow(d)) : wi ? rowNarr(wi) : (r.narrative ?? '')
+    const tmu = wi ? wi.tmu : r.total_tmu
+    const issues = d ? parseIssues(d) : []
+    const otherIssues = issues.filter(i => i !== 'ai_unknown_code')
+    const qty = d ? quantityNote(d) : null
+    const mism = d ? kindMismatches(d) : []
+    return (
+      <li key={r.id} data-testid={r.kind === 'draft' ? 'draft-row' : 'work-row'} data-kind={r.kind}
+        data-status={r.kind === 'draft' ? r.status : 'written'} data-source={d?.source}
+        data-flagged={blocked.has(r.id) ? 'true' : undefined}
+        className={`px-2 py-1.5 text-sm ${editingId === r.id ? 'bg-blue-50' : ''} ${blocked.has(r.id) ? 'ring-2 ring-red-400' : ''}`}>
+        <div className="flex flex-wrap items-center gap-2">
+          {r.kind === 'draft' && editable
+            ? <input type="checkbox" checked={picked.has(r.id)} onChange={() => toggle(r.id)} data-testid="work-pick"
+              aria-label={t('workbench.workRows.pick', { n: r.position })} />
+            : <span className="w-[13px]" />}
+          <span className="w-8 text-right text-xs text-slate-400">{r.position}</span>
+          <span className={`text-[11px] px-1.5 rounded ${r.kind === 'row' ? 'bg-slate-200 text-slate-600' : r.status === 'confirmed' ? 'bg-emerald-100 text-emerald-800' : 'bg-white border text-slate-600'}`}>
+            {t(`workbench.workRows.status.${r.kind === 'row' ? 'written' : r.status}`)}
+          </span>
+          <span className="flex gap-0.5" data-testid="work-dots">
+            {DOT_STAGES.map(st => {
+              const s = r.stages[st]
+              return <span key={st} title={dotTitle(st, s)} data-stage={st} data-outcome={s?.outcome ?? 'none'}
+                className={`inline-block h-2.5 w-2.5 rounded-full ${s ? DOT_CLS[s.outcome] ?? 'bg-slate-300' : 'bg-slate-200'}`} />
+            })}
+          </span>
+          {d && <span className="text-[11px] px-1.5 rounded bg-slate-100 text-slate-700">{t(`workbench.drafts.source.${d.source}`)}</span>}
+          <span className="flex-1 min-w-[12rem]" data-testid="draft-narr">{narr || t('workbench.drafts.noNarr')}</span>
+          <span className="text-xs text-slate-500 w-16 text-right" data-testid="work-tmu"
+            title={tmu != null ? t('workbench.workRows.tmuTitle', { seconds: (Number(tmu) * TMU_SEC).toFixed(2) }) : undefined}>
+            {tmu != null ? `${tmu} TMU` : '—'}</span>
+          {r.issues.map(i => (
+            <span key={i.code} className={`text-[11px] px-1.5 rounded border ${SEVERITY_CLS[i.severity] ?? ''}`}
+              data-testid={`work-issue-${i.code}`} data-field={i.field ?? undefined}
+              title={t(dynKey(i18n, 'workbench.workRows.issueTip',
+                i.code === 'distance_missing' && i.field === 'to_vocab_id' ? 'distance_missing_to' : i.code))}>
+              {/* ADR-043 D4：GM 沒有「到哪裡」（句子沒寫、AI 推定的不採用）→ 待補：到哪裡 */}
+              {i.code === 'distance_missing' && i.field === 'to_vocab_id'
+                ? t('workbench.workRows.issue.distance_missing_to')
+                : t(dynKey(i18n, 'workbench.workRows.issue', i.code))}</span>
+          ))}
+          {d && (
+            <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={busy}
+              data-testid="draft-edit" onClick={() => onEdit(d, draftOrder)}>{t('workbench.drafts.edit')}</button>
+          )}
+          {wi && (
+            <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={busy}
+              data-testid="work-edit" onClick={() => onEditRow(wi.id, rowOrder)}>{t('workbench.drafts.edit')}</button>
+          )}
+          {editable && (d || wi) && (
+            <button type="button" className="text-xs px-2 py-0.5 border rounded text-red-600 disabled:opacity-40" disabled={busy}
+              data-testid="row-delete" title={t('workbench.workRows.rowDeleteTitle')}
+              onClick={() => void deleteOne(r, narr)}>{t('workbench.workRows.rowDelete')}</button>
+          )}
+        </div>
+        {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty || mism.length > 0) && (
+          <div className="mt-1 space-y-0.5 text-xs pl-12">
+            {mism.map(m => (
+              <div key={m.role} className="text-amber-700" data-testid="draft-kind-mismatch">
+                {t('workbench.drafts.kindMismatch', { text: m.text, role: t(`workbench.substep.role.${m.role}`),
+                  kind: t(dynKey(i18n, 'workbench.substep.kind', m.kind)) })}
+              </div>
+            ))}
+            {d.stale_reason && <div className="text-amber-700" data-testid="draft-stale">{t(`workbench.drafts.stale.${d.stale_reason}`)}</div>}
+            {parsedIncomplete(d) && <div className="text-red-600" data-testid="draft-incomplete">{t('workbench.drafts.incomplete')}</div>}
+            {r.issues.some(i => i.code === 'ai_unknown_code') && (  // 後端讀取時算的檢查：人核對或改過就不再顯示
+              <div className="text-amber-700" data-testid="draft-unknown-code">{t('workbench.drafts.unknownCode')}</div>
+            )}
+            {wiGroupTruncated(d) && <div className="text-slate-500">{t('workbench.drafts.wiGroupTruncated')}</div>}
+            {qty && (
+              <div className={qty.applied ? 'text-sky-700' : 'text-amber-700'} data-testid="draft-quantity">
+                {qty.applied
+                  ? t('workbench.drafts.quantity.applied', { n: String(qty.excel), rule: qty.rule })
+                  : t('workbench.drafts.quantity.notApplied', {
+                    n: String(qty.excel), rule: qty.rule,
+                    reason: i18n.exists(`workbench.drafts.quantity.reason.${qty.reason}`)
+                      ? t(`workbench.drafts.quantity.reason.${qty.reason}`) : (qty.reason ?? ''),
+                  })}
+              </div>
+            )}
+            {otherIssues.length > 0 && (
+              <div className="text-slate-500" data-testid="draft-issues">{t('workbench.drafts.issues', { list: otherIssues.join(', ') })}</div>
+            )}
+          </div>
+        )}
+        {single && (
+          <div className="mt-0.5 pl-12 text-xs text-slate-500" data-testid="work-row-source">
+            {r.source_text
+              ? <>{t('workbench.workRows.group.source', { text: r.source_text })}
+                {r.source_row_no != null && <span className="ml-2" data-testid="work-row-rowno">{t('workbench.workRows.group.rowNo', { n: r.source_row_no })}</span>}</>
+              : t('workbench.workRows.group.noSource')}
+          </div>
+        )}
+      </li>
+    )
+  }
+
   return (
     <section className="border rounded-lg p-3 space-y-2 bg-slate-50" data-testid="draft-area">
       <div className="flex flex-wrap items-center gap-2">
@@ -262,6 +370,14 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
             {t(`workbench.workRows.filter.${f}`)} ({count(f)})
           </button>
         ))}
+        {multiKeys.length > 0 && (
+          <span className="flex items-center gap-1">
+            <button type="button" className="px-2 py-0.5 border rounded bg-white" data-testid="work-expand-all"
+              onClick={() => setCollapsed(new Set())}>{t('workbench.workRows.group.expandAll')}</button>
+            <button type="button" className="px-2 py-0.5 border rounded bg-white" data-testid="work-collapse-all"
+              onClick={() => setCollapsed(new Set(multiKeys))}>{t('workbench.workRows.group.collapseAll')}</button>
+          </span>
+        )}
         {editable && (
           <span className="ml-auto flex items-center gap-1">
             <span className="text-slate-500">{t('workbench.substep.picked', { count: pickedDrafts.length })}</span>
@@ -279,95 +395,56 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
         </div>
       )}
       {items.length === 0 && <div className="text-sm text-slate-400">{t('workbench.drafts.empty')}</div>}
-      <ul className="divide-y bg-white border rounded">
-        {visible.map(r => {
-          const d = r.kind === 'draft' ? draftById.get(r.id) : undefined
-          const wi = r.kind === 'row' ? wiById.get(r.id) : undefined
-          const narr = d ? rowNarr(draftAsRow(d)) : wi ? rowNarr(wi) : (r.narrative ?? '')
-          const tmu = wi ? wi.tmu : r.total_tmu
-          const issues = d ? parseIssues(d) : []
-          const otherIssues = issues.filter(i => i !== 'ai_unknown_code')
-          const qty = d ? quantityNote(d) : null
-          const mism = d ? kindMismatches(d) : []
+      <ul className="divide-y bg-white border rounded" data-testid="work-groups">
+        {groups.map(g => {
+          const multi = g.rows.length > 1
+          const ckey = `${g.key}:${g.rows[0].id}`  // 收合鍵含首列 id：同一分組鍵在不連續處分成兩組時不會一起收
+          const pending = g.rows.filter(r => blocked.has(r.id) || r.issues.some(i => i.severity !== 'hint')).length
+          const forceOpen = g.rows.some(r => blocked.has(r.id))  // 有被擋下的列：強制展開，不讓人收起來看不到
+          const isCollapsed = multi && !forceOpen && collapsed.has(ckey)
+          const known = g.rows.every(r => (r.kind === 'row' ? wiById.get(r.id)?.tmu : r.total_tmu) != null)
+          const sum = g.rows.reduce((a, r) => a + Number((r.kind === 'row' ? wiById.get(r.id)?.tmu : r.total_tmu) ?? 0), 0)
+          const groupDrafts = g.rows.filter(r => r.kind === 'draft').map(r => r.id)
+          const allPicked = groupDrafts.length > 0 && groupDrafts.every(id => picked.has(id))
           return (
-            <li key={r.id} data-testid={r.kind === 'draft' ? 'draft-row' : 'work-row'} data-kind={r.kind}
-              data-status={r.kind === 'draft' ? r.status : 'written'} data-source={d?.source}
-              data-flagged={blocked.has(r.id) ? 'true' : undefined}
-              className={`px-2 py-1.5 text-sm ${editingId === r.id ? 'bg-blue-50' : ''} ${blocked.has(r.id) ? 'ring-2 ring-red-400' : ''}`}>
-              <div className="flex flex-wrap items-center gap-2">
-                {r.kind === 'draft' && editable
-                  ? <input type="checkbox" checked={picked.has(r.id)} onChange={() => toggle(r.id)} data-testid="work-pick"
-                    aria-label={t('workbench.workRows.pick', { n: r.position })} />
-                  : <span className="w-[13px]" />}
-                <span className="w-8 text-right text-xs text-slate-400">{r.position}</span>
-                <span className={`text-[11px] px-1.5 rounded ${r.kind === 'row' ? 'bg-slate-200 text-slate-600' : r.status === 'confirmed' ? 'bg-emerald-100 text-emerald-800' : 'bg-white border text-slate-600'}`}>
-                  {t(`workbench.workRows.status.${r.kind === 'row' ? 'written' : r.status}`)}
-                </span>
-                <span className="flex gap-0.5" data-testid="work-dots">
-                  {DOT_STAGES.map(st => {
-                    const s = r.stages[st]
-                    return <span key={st} title={dotTitle(st, s)} data-stage={st} data-outcome={s?.outcome ?? 'none'}
-                      className={`inline-block h-2.5 w-2.5 rounded-full ${s ? DOT_CLS[s.outcome] ?? 'bg-slate-300' : 'bg-slate-200'}`} />
-                  })}
-                </span>
-                {d && <span className="text-[11px] px-1.5 rounded bg-slate-100 text-slate-700">{t(`workbench.drafts.source.${d.source}`)}</span>}
-                <span className="flex-1 min-w-[12rem]" data-testid="draft-narr">{narr || t('workbench.drafts.noNarr')}</span>
-                <span className="text-xs text-slate-500 w-16 text-right" data-testid="work-tmu"
-                  title={tmu != null ? t('workbench.workRows.tmuTitle', { seconds: (Number(tmu) * TMU_SEC).toFixed(2) }) : undefined}>
-                  {tmu != null ? `${tmu} TMU` : '—'}</span>
-                {r.issues.map(i => (
-                  <span key={i.code} className={`text-[11px] px-1.5 rounded border ${SEVERITY_CLS[i.severity] ?? ''}`}
-                    data-testid={`work-issue-${i.code}`} data-field={i.field ?? undefined}
-                    title={t(dynKey(i18n, 'workbench.workRows.issueTip',
-                      i.code === 'distance_missing' && i.field === 'to_vocab_id' ? 'distance_missing_to' : i.code))}>
-                    {/* ADR-043 D4：GM 沒有「到哪裡」（句子沒寫、AI 推定的不採用）→ 待補：到哪裡 */}
-                    {i.code === 'distance_missing' && i.field === 'to_vocab_id'
-                      ? t('workbench.workRows.issue.distance_missing_to')
-                      : t(dynKey(i18n, 'workbench.workRows.issue', i.code))}</span>
-                ))}
-                {d && (
-                  <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={busy}
-                    data-testid="draft-edit" onClick={() => onEdit(d, draftOrder)}>{t('workbench.drafts.edit')}</button>
-                )}
-                {wi && (
-                  <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={busy}
-                    data-testid="work-edit" onClick={() => onEditRow(wi.id, rowOrder)}>{t('workbench.drafts.edit')}</button>
-                )}
-                {editable && (d || wi) && (
-                  <button type="button" className="text-xs px-2 py-0.5 border rounded text-red-600 disabled:opacity-40" disabled={busy}
-                    data-testid="row-delete" title={t('workbench.workRows.rowDeleteTitle')}
-                    onClick={() => void deleteOne(r, narr)}>{t('workbench.workRows.rowDelete')}</button>
-                )}
-              </div>
-              {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty || mism.length > 0) && (
-                <div className="mt-1 space-y-0.5 text-xs pl-12">
-                  {mism.map(m => (
-                    <div key={m.role} className="text-amber-700" data-testid="draft-kind-mismatch">
-                      {t('workbench.drafts.kindMismatch', { text: m.text, role: t(`workbench.substep.role.${m.role}`),
-                        kind: t(dynKey(i18n, 'workbench.substep.kind', m.kind)) })}
-                    </div>
-                  ))}
-                  {d.stale_reason && <div className="text-amber-700" data-testid="draft-stale">{t(`workbench.drafts.stale.${d.stale_reason}`)}</div>}
-                  {parsedIncomplete(d) && <div className="text-red-600" data-testid="draft-incomplete">{t('workbench.drafts.incomplete')}</div>}
-                  {r.issues.some(i => i.code === 'ai_unknown_code') && (  // 後端讀取時算的檢查：人核對或改過就不再顯示
-                    <div className="text-amber-700" data-testid="draft-unknown-code">{t('workbench.drafts.unknownCode')}</div>
+            <li key={ckey} data-testid="work-group" data-group-key={g.key} data-multi={multi ? 'true' : undefined}
+              data-collapsed={isCollapsed ? 'true' : undefined}>
+              {multi && (
+                <div className="flex flex-wrap items-center gap-2 bg-slate-100 px-2 py-1 text-sm" data-testid="work-group-head">
+                  {editable && groupDrafts.length > 0
+                    ? <input type="checkbox" checked={allPicked} data-testid="work-group-pick"
+                      aria-label={t('workbench.workRows.group.pick')}
+                      onChange={() => setPicked(p => {
+                        const n = new Set(p)
+                        for (const id of groupDrafts) { if (allPicked) n.delete(id); else n.add(id) }
+                        return n
+                      })} />
+                    : <span className="w-[13px]" />}
+                  <button type="button" className="w-5 text-slate-600" data-testid="work-group-toggle" aria-expanded={!isCollapsed}
+                    title={isCollapsed ? t('workbench.workRows.group.expand') : t('workbench.workRows.group.collapse')}
+                    aria-label={isCollapsed ? t('workbench.workRows.group.expand') : t('workbench.workRows.group.collapse')}
+                    onClick={() => toggleGroup(ckey)}>{isCollapsed ? '▸' : '▾'}</button>
+                  <span className="flex-1 min-w-[12rem] font-medium" data-testid="work-group-source">
+                    {g.sourceText ? t('workbench.workRows.group.source', { text: g.sourceText }) : t('workbench.workRows.group.noSource')}
+                  </span>
+                  {g.sourceRowNo != null && (
+                    <span className="text-xs text-slate-500" data-testid="work-group-rowno">{t('workbench.workRows.group.rowNo', { n: g.sourceRowNo })}</span>
                   )}
-                  {wiGroupTruncated(d) && <div className="text-slate-500">{t('workbench.drafts.wiGroupTruncated')}</div>}
-                  {qty && (
-                    <div className={qty.applied ? 'text-sky-700' : 'text-amber-700'} data-testid="draft-quantity">
-                      {qty.applied
-                        ? t('workbench.drafts.quantity.applied', { n: String(qty.excel), rule: qty.rule })
-                        : t('workbench.drafts.quantity.notApplied', {
-                          n: String(qty.excel), rule: qty.rule,
-                          reason: i18n.exists(`workbench.drafts.quantity.reason.${qty.reason}`)
-                            ? t(`workbench.drafts.quantity.reason.${qty.reason}`) : (qty.reason ?? ''),
-                        })}
-                    </div>
+                  {pending > 0 && (
+                    <span className="text-[11px] px-1.5 rounded border bg-red-50 text-red-700 border-red-200" data-testid="work-group-pending">
+                      {t('workbench.workRows.group.pending', { count: pending })}</span>
                   )}
-                  {otherIssues.length > 0 && (
-                    <div className="text-slate-500" data-testid="draft-issues">{t('workbench.drafts.issues', { list: otherIssues.join(', ') })}</div>
-                  )}
+                  <span className="text-xs text-slate-500" data-testid="work-group-count">{t('workbench.workRows.group.actions', { count: g.rows.length })}</span>
+                  <span className="text-xs text-slate-500" data-testid="work-group-total">
+                    {known ? t('workbench.workRows.group.total', { tmu: Math.round(sum * 1000) / 1000, seconds: (sum * TMU_SEC).toFixed(2) })
+                      : t('workbench.workRows.group.totalNone')}
+                  </span>
                 </div>
+              )}
+              {!isCollapsed && (
+                <ul className="divide-y">
+                  {g.rows.map(r => renderRow(r, !multi))}
+                </ul>
               )}
             </li>
           )

@@ -177,6 +177,7 @@ erDiagram
 | `frequency` | numeric | 次數（≥1，允許分數） |
 | `simo_group_id` | text | 同組＝雙手同時（SIMO；指派 UX 待 C5） |
 | `distance_status` | text NULL | 距離狀態（ADR-038 D6，CHECK `ck_wi_rows_distance_status`）：`confirmed`（建議或 DSX 結果經人確認）｜`manual`（人工填）｜`not_applicable`（此動作無距離）；空＝未標示。檢查只看狀態、不看數值（A0 是合法值），也不驗證標示是否正確。整份存檔沒帶此欄＝保留同 id 既有值，帶 null＝清除；clone 複製。**不入 `content_hash`**，下游不得以雜湊相同當作沒變 |
+| `source_text` / `source_group_key` / `source_row_no` | text NULL ／ text NULL ／ integer NULL | 原話（上傳或輸入的那一句）、同一句的分組鍵（取自草稿 `group_key`）、上傳檔列號（ADR-038 追記 2026-12-22，migration `v2_0064`）。顯示資訊：**不入 `content_hash`**；整份存檔不能改（既有列保留、新列為空，`WiRowSaveIn` 沒有這三欄）；草稿寫入時帶入、clone 複製；人工新增三欄皆空。既有列由 `scripts/backfill_wi_row_source_text.py` 回填 |
 | `provenance` | text | `manual` / `bom_draft`（Q3：BOM 產生的草稿標記）；**規劃中（尚未實作）**：加 `ai_external`（外部 ai_service 建議經人工採用的列），由伺服器依 `review_item_id` 設定、前端不得傳值；採用路徑見 [ADR-037](../decisions/ADR-037-ai-service-integration.md) D5 |
 | `created_at`/`updated_at` | timestamptz | |
 

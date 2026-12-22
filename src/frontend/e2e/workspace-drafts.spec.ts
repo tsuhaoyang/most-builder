@@ -49,6 +49,8 @@ interface Draft {
   confirmed_by: string | null; confirmed_at: string | null; committed_by: string | null
   committed_at: string | null; committed_wi_row_id: string | null
   source_rule_set_id: null; parse_snapshot: Record<string, unknown> | null; stale_reason: string | null
+  /** 原話與上傳檔列號（後端讀取時帶出；v2_0064） */
+  source_text?: string | null; source_row_no?: number | null
 }
 
 class FakeDrafts {
@@ -100,12 +102,15 @@ class FakeDrafts {
     const items = [
       ...this.rows.map((r, i) => ({ id: r.wi_row_id, kind: 'row', status: 'written', position: i + 1, hand: r.hand,
         wi_group: r.wi_group, narrative: (r.cycle as { narrative?: string }).narrative ?? null, narrative_en: null,
-        total_tmu: 10, frequency: 1, distance_status: r.distance_status, source: null, stages: {}, stale_reason: null, issues: [] })),
+        total_tmu: 10, frequency: 1, distance_status: r.distance_status, source: null, stages: {}, stale_reason: null, issues: [],
+        source_text: r.source_text ?? null, source_group_key: r.source_group_key ?? null, source_row_no: r.source_row_no ?? null })),
       ...open.map((d, i) => ({ id: d.id, kind: 'draft', status: d.status, position: this.rows.length + i + 1,
         hand: null, wi_group: d.content.wi_group ?? null, narrative: d.content.narrative ?? null, narrative_en: null,
         total_tmu: null, frequency: 1, distance_status: d.content.distance_status ?? null, source: d.source,
         stages: this.stages[d.id] ?? { input: { outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-16T01:00:00Z' } },
-        stale_reason: d.stale_reason, issues: this.issuesOf(d) })),
+        stale_reason: d.stale_reason, issues: this.issuesOf(d),
+        source_text: d.source_text ?? null, source_group_key: d.source_text ? d.group_key : null,
+        source_row_no: d.source_row_no ?? null })),
     ]
     const blocked = open.filter(d => this.issuesOf(d).some(i => i.severity === 'block')).length
     return { worksheet_id: WS, revision_no: this.revision, layout_version_id: null, items,
@@ -926,3 +931,131 @@ test('從哪裡空著：預覽句不寫「從…」，格下提示起點用目�
   await expect(page.getByTestId('row-drawer').getByTestId('flow-from-implicit')).toHaveText('空著＝從目標物所在處拿')
 })
 
+
+const writtenRow = (id: string, seq: number, narr: string, src: Record<string, unknown> = {}) => ({
+  wi_row_id: id, seq_no: seq, hand: 'RH', sub_activity: null, key_parts: null,
+  object_vocab_id: null, from_vocab_id: null, to_vocab_id: null, tool_vocab_id: null, frequency: 1,
+  simo_group_id: null, wi_group: null, distance_status: null, source_module_id: null, source_module_version: null,
+  cycle: { seq_kind: 'GM', total_tmu: 10, total_seconds: 0.36, narrative: narr, narrative_en: null,
+    slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] }, level: null, lb_tags: null, ...src,
+})
+
+test('一句話拆成多個動作：依原話分組，組標題有原話、列號、動作數；可收起展開；篩選與勾選整組（Howard 驗收 1）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const src = { source_text: 'Scan Sled SN*6', source_row_no: 3 }
+  const a = fake.add({ cycle: GM, narrative: '拿起掃描槍' }, { group_key: 'g-scan', source: 'rule_based', ...src })
+  fake.add({ cycle: GM, narrative: '掃描序號' }, { group_key: 'g-scan', source: 'rule_based', ...src })
+  fake.add({ cycle: GM, narrative: '放回掃描槍' }, { group_key: 'g-scan', source: 'rule_based', ...src })
+  fake.add({ cycle: GM, narrative: '蓋上上蓋' }, { source: 'rule_based', source_text: 'Top cover', source_row_no: 24 })
+  fake.add({ cycle: GM, narrative: '手動加的動作' })
+  fake.extraIssues[a.id] = [{ code: 'distance_missing', severity: 'block', field: 'a0', detail: {} }]
+  fake.rows.push(writtenRow('w1', 1, '已寫甲', { source_text: 'Pick up Rear Backplane', source_group_key: 'g-w', source_row_no: 41 }))
+  fake.rows.push(writtenRow('w2', 2, '已寫乙', { source_text: 'Pick up Rear Backplane', source_group_key: 'g-w', source_row_no: 41 }))
+  await install(page, fake)
+  await enterWorkspace(page)
+
+  // 三組多列的：已寫入的兩列一組、草稿三列一組；單列與人工新增不做標題
+  const heads = page.getByTestId('work-group-head')
+  await expect(heads).toHaveCount(2)
+  const scan = page.locator('[data-testid="work-group"][data-group-key="g-scan"]')
+  await expect(scan.getByTestId('work-group-source')).toHaveText('原話：Scan Sled SN*6')
+  await expect(scan.getByTestId('work-group-rowno')).toHaveText('第 3 列')
+  await expect(scan.getByTestId('work-group-count')).toHaveText('3 個動作')
+  await expect(scan.getByTestId('work-group-total')).toHaveText('合計 —')  // 草稿還沒算 TMU
+  const written = page.locator('[data-testid="work-group"][data-group-key="g-w"]')
+  await expect(written.getByTestId('work-group-total')).toContainText('合計 20 TMU')
+  await expect(page.getByTestId('draft-row')).toHaveCount(5)
+
+  // 單列的組：原話在列下方；人工新增標沒有原話
+  const single = page.getByTestId('draft-row').filter({ hasText: '蓋上上蓋' })
+  await expect(single.getByTestId('work-row-source')).toContainText('原話：Top cover')
+  await expect(single.getByTestId('work-row-rowno')).toHaveText('第 24 列')
+  await expect(page.getByTestId('draft-row').filter({ hasText: '手動加的動作' }).getByTestId('work-row-source'))
+    .toHaveText('（人工新增，沒有原話）')
+
+  // 收起／展開
+  await scan.getByTestId('work-group-toggle').click()
+  await expect(scan.getByTestId('draft-row')).toHaveCount(0)
+  await expect(scan.getByTestId('work-group-head')).toBeVisible()
+  await expect(scan.getByTestId('work-group-pending')).toHaveText('1 列待處理')  // 收起後仍看得到有待處理的列
+  await expect(written.getByTestId('work-group-pending')).toHaveCount(0)
+  await scan.getByTestId('work-group-toggle').click()
+  await expect(scan.getByTestId('draft-row')).toHaveCount(3)
+  await page.getByTestId('work-collapse-all').click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(2)  // 只剩單列的草稿
+  await expect(page.getByTestId('work-row')).toHaveCount(0)
+  await page.getByTestId('work-expand-all').click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(5)
+
+  // 勾整組草稿：批量作用到三列；已寫入的組沒有勾選框
+  await expect(written.getByTestId('work-group-pick')).toHaveCount(0)
+  await scan.getByTestId('work-group-pick').check()
+  await expect(scan.getByTestId('work-pick').first()).toBeChecked()
+  await expect(page.getByTestId('work-batch-delete')).toBeEnabled()
+  await expect(page.getByText('已選 3 個')).toBeVisible()
+  await scan.getByTestId('work-group-pick').uncheck()
+  await expect(page.getByText('已選 0 個')).toBeVisible()
+
+  // 篩選：組內只有一列有待處理的問題 → 組標題還在，只列看得到的那一列
+  await page.getByTestId('work-filter-todo').click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(1)
+  await expect(page.getByTestId('work-group-head')).toHaveCount(0)  // 只剩一列：改成列下方小字
+  await expect(page.getByTestId('draft-row').getByTestId('work-row-source')).toContainText('原話：Scan Sled SN*6')
+})
+
+test('組收起後按「確認全部」被擋下：有被擋下列的組強制展開，組頭顯示待處理徽章', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const src = { source_text: 'Scan Sled SN*6', source_row_no: 3 }
+  const a = fake.add({ cycle: GM, narrative: '拿起掃描槍' }, { group_key: 'g-scan', source: 'rule_based', ...src })
+  fake.add({ cycle: GM, narrative: '掃描序號' }, { group_key: 'g-scan', source: 'rule_based', ...src })
+  fake.extraIssues[a.id] = [{ code: 'distance_missing', severity: 'block', field: 'a0', detail: {} }]
+  await install(page, fake)
+  await enterWorkspace(page)
+  const grp = page.locator('[data-testid="work-group"][data-group-key="g-scan"]')
+  await grp.getByTestId('work-group-toggle').click()
+  await expect(grp.getByTestId('draft-row')).toHaveCount(0)
+  await expect(grp.getByTestId('work-group-pending')).toHaveText('1 列待處理')
+  await page.getByTestId('draft-confirm-all').click()
+  await expect(page.getByTestId('draft-msg')).toBeVisible()
+  await page.getByTestId('work-filter-all').click()
+  await expect(grp.getByTestId('draft-row')).toHaveCount(2)  // 被擋下的列所在的組強制展開
+  await expect(grp.getByTestId('work-group-pending')).toHaveText('1 列待處理')
+})
+
+test('篩掉組內部分列時，組標題仍顯示並只算看得到的列', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const src = { source_text: 'Tighten Plastic cover screws x 6', source_row_no: 20 }
+  const rows = [1, 2, 3].map(n => fake.add({ cycle: GM, narrative: `鎖第${n}顆` }, { group_key: 'g-t', source: 'rule_based', ...src }))
+  fake.extraIssues[rows[0].id] = [{ code: 'distance_missing', severity: 'block', field: 'a0', detail: {} }]
+  fake.extraIssues[rows[1].id] = [{ code: 'distance_missing', severity: 'block', field: 'a0', detail: {} }]
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('work-filter-todo').click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(2)
+  await expect(page.getByTestId('work-group-source')).toHaveText('原話：Tighten Plastic cover screws x 6')
+  await expect(page.getByTestId('work-group-count')).toHaveText('2 個動作')
+})
+
+test('抽屜最上方唯讀顯示原話與列號（草稿與已寫入的列）；人工新增沒有這一塊', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '拿起掃描槍' }, { group_key: 'g-scan', source: 'rule_based', source_text: 'Scan Sled SN*6', source_row_no: 3 })
+  fake.add({ cycle: GM, narrative: '手動加的動作' })
+  fake.rows.push(writtenRow('w1', 1, '已寫甲', { source_text: 'Pick up Rear Backplane', source_group_key: 'g-w', source_row_no: 41 }))
+  await install(page, fake)
+  await enterWorkspace(page)
+
+  await page.getByTestId('draft-row').filter({ hasText: '拿起掃描槍' }).getByTestId('draft-edit').click()
+  await expect(page.getByTestId('drawer-source-text')).toHaveText('Scan Sled SN*6')
+  await expect(page.getByTestId('drawer-source-rowno')).toHaveText('第 3 列')
+  await expect(page.getByTestId('drawer-source').locator('input, textarea')).toHaveCount(0)  // 唯讀
+  await page.getByTestId('row-drawer-close').click()
+
+  await page.getByTestId('draft-row').filter({ hasText: '手動加的動作' }).getByTestId('draft-edit').click()
+  await expect(page.getByTestId('row-drawer')).toBeVisible()
+  await expect(page.getByTestId('drawer-source')).toHaveCount(0)
+  await page.getByTestId('row-drawer-close').click()
+
+  await page.getByTestId('work-row').getByTestId('work-edit').click()
+  await expect(page.getByTestId('drawer-source-text')).toHaveText('Pick up Rear Backplane')
+  await expect(page.getByTestId('drawer-source-rowno')).toHaveText('第 41 列')
+})

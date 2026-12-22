@@ -20,6 +20,7 @@ from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
 from ddm_v2.services.v2 import row_checks as rc
 from ddm_v2.services.v2 import row_records as rr
+from ddm_v2.services.v2.wi_draft_service import draft_source_texts
 from ddm_v2.services.v2.worksheet_service import WorksheetNotFound, read_worksheet
 
 OPEN_STATUSES = ("pending", "confirmed")
@@ -83,6 +84,7 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
     ids = [uuid.UUID(r["wi_row_id"]) for r in read["rows"]] + [d.id for d in drafts]
     stages = await rr.stages_of(session, worksheet_id, ids)
     edited = await rc.substantive_edits(session, worksheet_id, [d.id for d in drafts])
+    sources = await draft_source_texts(session, drafts)
     items: list[dict[str, Any]] = []
     by_code: dict[str, int] = {}
     blocked = 0  # 只數草稿：確認時只檢查未寫入的列
@@ -105,11 +107,14 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
             "distance_status": r.get("distance_status"), "source": None,
             "stages": _stages_json(stages.get(rid, {})),
             "stale_reason": None,
+            "source_text": r.get("source_text"), "source_group_key": r.get("source_group_key"),
+            "source_row_no": r.get("source_row_no"),
             "issues": tally(rc.checks(_row_view(r), ctx), draft=False),
         })
     for n, d in enumerate(drafts, start=1):
         c = d.content or {}
         view = rc.draft_view(d, stages.get(d.id), edited)
+        src = sources[d.id]
         items.append({
             "id": d.id, "kind": "draft", "status": d.status, "position": len(read["rows"]) + n, "hand": c.get("hand"),
             "wi_group": c.get("wi_group"), "narrative": c.get("narrative"), "narrative_en": None,
@@ -117,6 +122,9 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
             "distance_status": c.get("distance_status"), "source": d.source,
             "stages": _stages_json(stages.get(d.id, {})),
             "stale_reason": d.stale_reason,  # 退回待確認的原因（規則版本或 Excel 列變了；ADR-037 D5）
+            # v2_0064：寫入後這三欄原樣進 wi_rows；人工新增沒有原話，也不帶分組鍵
+            "source_text": src.text, "source_group_key": d.group_key if src.text else None,
+            "source_row_no": src.row_no,
             "issues": tally(rc.checks(view, ctx), draft=True),
         })
     return {
