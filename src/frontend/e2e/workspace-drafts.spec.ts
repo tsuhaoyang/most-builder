@@ -325,10 +325,10 @@ test('單句 → 一組草稿 → 確認全部（確認並寫入）；AI 降級�
   await enterWorkspace(page)
   await toInput(page)
   await page.getByTestId('input-mode-sentence').click()
-  await expect(page.getByTestId('ai-status')).toContainText('AI 解析未開啟')
+  await expect(page.getByTestId('ai-status')).toContainText('AI 拆解未開啟')
   await page.getByTestId('sentence-text').fill('左手拿起螺絲放到治具')
   await page.getByTestId('sentence-submit').click()
-  await expect(page.getByTestId('sentence-result')).toContainText('AI 判定這句沒有可建模的動作，已改用規則解析')
+  await expect(page.getByTestId('sentence-result')).toContainText('AI 判定這句沒有可建模的動作，已改用規則拆解')
   await toDrafts(page)
   await expect(page.getByTestId('draft-row')).toHaveCount(2)
   await expect(page.getByTestId('draft-row').first()).toHaveAttribute('data-source', 'rule_based')
@@ -363,7 +363,7 @@ test('不完整與過期的標示；一次確認被擋 → 篩出那一列；編
   await expect(incomplete.getByTestId('draft-incomplete')).toBeVisible()
   await expect(incomplete.getByTestId('draft-issues')).toContainText('missing_core_g')
   await expect(incomplete).toContainText('已截斷')
-  await expect(stale.getByTestId('draft-stale')).toContainText('刪除這列後重新解析')
+  await expect(stale.getByTestId('draft-stale')).toContainText('刪除這列後重新拆解')
 
   await expect(incomplete.getByTestId('work-issue-parse_incomplete')).toBeVisible()
   await page.getByTestId('draft-confirm-all').click()
@@ -500,7 +500,7 @@ test('篩選與批量：待處理／人改過；勾選後標「此動作無距�
   await expect(page.getByTestId('work-filter-todo')).toContainText('(1)')
   await page.getByTestId('work-filter-todo').click()
   await expect(page.getByTestId('draft-row')).toHaveCount(1)
-  await expect(page.getByTestId('draft-row').first()).toContainText('距離缺')
+  await expect(page.getByTestId('draft-row').first()).toContainText('缺移動距離')
   await expect(page.getByTestId('work-filter-inferred')).toHaveCount(0)  // ADR-043 D4：推定的位置不再進草稿
   await page.getByTestId('work-filter-edited').click()
   await expect(page.getByTestId('draft-row').first().locator('[data-stage=human_edit]')).toHaveAttribute('data-outcome', 'done')
@@ -521,7 +521,7 @@ test('降級原因不認得或沒給時，顯示通用說明', async ({ page }) 
   await page.getByTestId('input-mode-sentence').click()
   await page.getByTestId('sentence-text').fill('右手拿起螺絲')
   await page.getByTestId('sentence-submit').click()
-  await expect(page.getByTestId('sentence-result')).toContainText('AI 服務暫時無法使用，已改用規則解析')
+  await expect(page.getByTestId('sentence-result')).toContainText('AI 服務暫時無法使用，已改用規則拆解')
 })
 
 
@@ -547,7 +547,7 @@ test('AI 回了不認得的代碼：草稿列顯示要逐格核對的提示', as
   await install(page, fake)
   await enterWorkspace(page)
   const rows = page.getByTestId('draft-row')
-  await expect(rows.nth(0).getByTestId('draft-unknown-code')).toContainText('不認得的代碼')
+  await expect(rows.nth(0).getByTestId('draft-unknown-code')).toContainText('不認得的值')
   await expect(rows.nth(1).getByTestId('draft-unknown-code')).toHaveCount(0)
   await expect(rows.nth(0).getByTestId('draft-issues')).toHaveText(/ai_candidate_preview/)
   await expect(rows.nth(0).getByTestId('draft-issues')).not.toContainText('ai_unknown_code')
@@ -567,7 +567,7 @@ test('抽屜的「已核對，沒問題」：不改內容就放行不認得的�
   await expect(page.getByTestId('drawer-unknown-code')).toHaveCount(0)
   await page.getByTestId('row-drawer-prev').click()
   const box = page.getByTestId('drawer-unknown-code')
-  await expect(box).toContainText('不認得的代碼')
+  await expect(box).toContainText('不認得的值')
   await box.getByTestId('drawer-review').click()
   await expect(page.getByTestId('drawer-msg')).toContainText('已核對')
   expect(fake.reviewedCalls).toHaveLength(1)
@@ -705,6 +705,56 @@ test('被擋下 → 處理好 → 再確認成功：篩選回到全部、表不�
   await expect(page.getByTestId('work-row')).toHaveCount(2)
 })
 
+
+test('每列的刪除鈕：草稿問一次後刪掉；已寫入的列只從表上移除，按儲存才生效；五點說明可展開（Howard 2026-12-22）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '甲動作' })
+  fake.add({ cycle: GM, narrative: '乙動作' })
+  fake.rows.push({ wi_row_id: 'r0', seq_no: 1, hand: 'RH', sub_activity: null, key_parts: null,
+    object_vocab_id: null, from_vocab_id: null, to_vocab_id: null, tool_vocab_id: null, frequency: 1,
+    simo_group_id: null, wi_group: '上料', distance_status: null, source_module_id: null, source_module_version: null,
+    cycle: { seq_kind: 'GM', total_tmu: 10, total_seconds: 0.36, narrative: '既有列', narrative_en: null,
+      slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] }, level: null, lb_tags: null })
+  fake.rows.push({ wi_row_id: 'r1', seq_no: 2, hand: 'RH', sub_activity: null, key_parts: null,
+    object_vocab_id: null, from_vocab_id: null, to_vocab_id: null, tool_vocab_id: null, frequency: 1,
+    simo_group_id: null, wi_group: '上料', distance_status: null, source_module_id: null, source_module_version: null,
+    cycle: { seq_kind: 'GM', total_tmu: 10, total_seconds: 0.36, narrative: '第二列', narrative_en: null,
+      slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] }, level: null, lb_tags: null })
+  await install(page, fake)
+  await enterWorkspace(page)
+
+  // 五點說明：預設收起，點開後看得到五個步驟與五種顏色
+  const help = page.getByTestId('dots-help')
+  await expect(help).not.toHaveAttribute('open', '')
+  await help.getByText('這五個點是什麼？').click()
+  await expect(help).toHaveAttribute('open', '')
+  await expect(help).toContainText('AI 拆解')
+  await expect(help).toContainText('對應物件名稱')
+  await expect(help).toContainText('改用備援方式完成')
+
+  // 草稿列：先問，取消就不刪；確認後少一列
+  await expect(page.getByTestId('draft-row')).toHaveCount(2)
+  const asked: string[] = []
+  page.once('dialog', d => { asked.push(d.message()); void d.dismiss() })
+  await page.getByTestId('draft-row').first().getByTestId('row-delete').click()
+  await expect.poll(() => asked.length).toBe(1)
+  expect(asked[0]).toContain('甲動作')
+  await expect(page.getByTestId('draft-row')).toHaveCount(2)
+  page.once('dialog', d => { asked.push(d.message()); void d.accept() })
+  await page.getByTestId('draft-row').first().getByTestId('row-delete').click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(1)
+  await expect(page.getByTestId('draft-msg')).toContainText('已刪除這列草稿')
+
+  // 已寫入的列：只在表上移除，按「儲存」才送出
+  page.once('dialog', d => void d.accept())
+  await page.getByTestId('work-row').first().getByTestId('row-delete').click()
+  await expect(page.getByTestId('work-row')).toHaveCount(1)
+  await expect(page.getByTestId('draft-msg')).toContainText('按「儲存」才生效')
+  expect(fake.saves).toHaveLength(0)
+  await page.getByRole('button', { name: '儲存', exact: true }).click()
+  await expect.poll(() => fake.saves.length).toBe(1)
+  expect(fake.saves[0].rows as unknown[]).toHaveLength(1)
+})
 
 test('已寫入的列在右側抽屜改：套用只改表上（未存檔），按儲存才送出（ADR-041 F4c）', async ({ page }) => {
   const fake = new FakeDrafts()

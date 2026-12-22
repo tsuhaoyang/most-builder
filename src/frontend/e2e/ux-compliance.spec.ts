@@ -1195,7 +1195,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await page.getByTestId('case-row').first().click()
     await page.getByRole('button', { name: '編輯工時表' }).click()
     const tabs = page.getByRole('tablist', { name: '工時表步驟' }).getByRole('tab')
-    await expect(tabs).toHaveText([/^1\. 工作站/, /^2\. 輸入/, /^3\. 物件歸區/, /^4\. 草稿與工時表/, /^5\. 工序關係/, /^6\. 審核發布/])
+    await expect(tabs).toHaveText([/^1\. 工作站/, /^2\. 輸入/, /^3\. 物件放哪個區域/, /^4\. 草稿與工時表/, /^5\. 工序關係/, /^6\. 審核發布/])
     await expect(page.getByTestId('ws-step-1')).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByTestId('step-station-panel')).toBeVisible()   // 步驟 1：工作站
     await page.getByTestId('ws-next').click()                            // 下一步 → 步驟 2

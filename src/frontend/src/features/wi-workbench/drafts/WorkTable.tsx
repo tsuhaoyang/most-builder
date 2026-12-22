@@ -1,14 +1,15 @@
 // 步驟 4「草稿與工時表」（ADR-041 §2.6，F4b）：未確認的草稿與已寫入的工時表列放在同一張表。
-// - 每列：狀態、處理紀錄五格（解析、連詞彙、計算、人工修改、確認）、動作、TMU、問題（後端讀取時算的檢查）。
+// - 每列：狀態、處理紀錄五格（AI 拆解、對應物件名稱、計算工時、人工修改、確認）、動作、TMU、問題（後端讀取時算的檢查）。
 // - 篩選：全部、待處理、未確認、AI 推定、人改過、計算過期。
 // - 勾選草稿後批量：刪除、標「此動作無距離」。
 // - 「確認全部未確認的列」：確認＋寫入一次做完；有擋下的列時不執行，改成篩出那些列（後端 409 ROWS_BLOCKED）。
 // - 「編輯」打開右側抽屜：草稿（F3，套用＝PATCH）；已寫入的列（F4c，套用＝改表上的列，按「儲存」才落盤）。
 import { useQueryClient } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../../shared/api/client'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
+import { TMU_SEC } from '../../../shared/config'
 import { useWorkspace } from '../../../shared/workspace'
 import { useEnsureVocab } from '../api'
 import { dynKey } from '../distance/DistancePanel'
@@ -58,12 +59,14 @@ function matches(f: Filter, r: WorkRow, blocked: Set<string>): boolean {
   }
 }
 
-export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow, onCommitted }: {
+export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow, onCloseEdit, onCommitted }: {
   worksheetId: string
   editable: boolean
   editingId: string | null
   onEdit: (d: WiDraft, order: string[]) => void
   onEditRow: (rowId: string, order: string[]) => void
+  /** 刪掉正在抽屜編輯的列時，關掉抽屜 */
+  onCloseEdit: () => void
   onCommitted: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -79,7 +82,12 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   const [filter, setFilter] = useState<Filter>('all')
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [blocked, setBlocked] = useState<Set<string>>(new Set())
+  // 剛從表上移除、還沒存檔的列：後端清單還有它，畫面先藏起來；表重新載入後它回到 store 就不再藏
+  const [removed, setRemoved] = useState<Set<string>>(new Set())
   const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' | 'warn' } | null>(null)
+  const dirty = useWiStore(s => s.dirty)
+  // 存檔後（store 回到乾淨）或清單重新載入且沒有未存修改時，清掉暫時隱藏的名單
+  useEffect(() => { if (!dirty) setRemoved(p => (p.size ? new Set() : p)) }, [dirty, wr.data])
 
   const draftById = useMemo(() => new Map((drafts.data?.items ?? []).map(d => [d.id, d])), [drafts.data])
   const wiById = useMemo(() => new Map(wiRows.map(r => [r.id, r])), [wiRows])
@@ -94,7 +102,8 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   if (wr.isLoading || drafts.isLoading) return <div className="text-sm text-slate-500">{t('workbench.drafts.loading')}</div>
   if (wr.error) return <div className="text-sm text-red-600">{resolveErrorMessage(wr.error, i18n)}</div>
 
-  const items = Array.isArray(wr.data?.items) ? wr.data!.items : []
+  const items = (Array.isArray(wr.data?.items) ? wr.data!.items : [])
+    .filter(r => !(r.kind === 'row' && removed.has(r.id) && !wiById.has(r.id)))
   const summary = wr.data?.summary
   const visible = items.filter(r => matches(filter, r, blocked))
   const draftOrder = visible.filter(r => r.kind === 'draft').map(r => r.id)
@@ -121,6 +130,27 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
       setPicked(new Set(pickedDrafts.slice(done)))
       setMsg({ text: t('workbench.workRows.batchPartial', { done, total: pickedDrafts.length, message: resolveErrorMessage(e, i18n) }), kind: 'err' })
     }
+  }
+
+  /** 每列的刪除：草稿＝確認後直接刪（既有 useDeleteDraft）；已寫入的列＝改表上的列（同工時表的刪列，按「儲存」才落盤）。 */
+  async function deleteOne(r: WorkRow, narr: string) {
+    const label = narr || t('workbench.drafts.noNarr')
+    if (r.kind === 'draft') {
+      if (!window.confirm(t('workbench.workRows.rowDeleteDraftConfirm', { narr: label }))) return
+      setMsg(null)
+      try {
+        await del.mutateAsync(r.id)
+        if (editingId === r.id) onCloseEdit()
+        setPicked(p => { const n = new Set(p); n.delete(r.id); return n })
+        setMsg({ text: t('workbench.workRows.rowDeleted'), kind: 'ok' })
+      } catch (e) { setMsg({ text: resolveErrorMessage(e, i18n), kind: 'err' }) }
+      return
+    }
+    if (!window.confirm(t('workbench.workRows.rowDeleteRowConfirm', { narr: label }))) return
+    useWiStore.getState().delRow(r.id)
+    if (editingId === r.id) onCloseEdit()
+    setRemoved(p => new Set(p).add(r.id))
+    setMsg({ text: t('workbench.workRows.rowRemoved'), kind: 'warn' })
   }
 
   async function batchNoDistance() {
@@ -201,6 +231,23 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
         </button>
       </div>
       <p className="text-xs text-slate-500">{t('workbench.workRows.hint')}</p>
+      <details className="text-xs text-slate-600" data-testid="dots-help">
+        <summary className="cursor-pointer select-none underline decoration-dotted">{t('workbench.workRows.dotsHelp.summary')}</summary>
+        <div className="mt-1 space-y-1 rounded border bg-white p-2">
+          <p>{t('workbench.workRows.dotsHelp.intro')}</p>
+          <ol className="list-decimal pl-5">
+            {DOT_STAGES.map(st => <li key={st}>{t(`workbench.workRows.dotsHelp.stage.${st}`)}</li>)}
+          </ol>
+          <ul className="flex flex-wrap gap-x-4 gap-y-1">
+            {(['done', 'failed', 'degraded', 'stale', 'skipped'] as const).map(o => (
+              <li key={o} className="flex items-center gap-1">
+                <span className={`inline-block h-2.5 w-2.5 rounded-full ${DOT_CLS[o]}`} />
+                {t(`workbench.workRows.dotsHelp.color.${o}`)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </details>
       {unzoned > 0 && (
         <p className="text-xs text-amber-700" data-testid="work-unzoned">
           {t('workbench.workRows.unzoned', { count: unzoned })}{' '}
@@ -210,7 +257,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
       <div className="flex flex-wrap items-center gap-1 text-xs" role="tablist" data-testid="work-filters">
         {[...FILTERS, ...(blocked.size ? ['blocked' as const] : [])].map(f => (
           <button key={f} type="button" role="tab" aria-selected={filter === f} data-testid={`work-filter-${f}`}
-            onClick={() => setFilter(f)}
+            onClick={() => setFilter(f)} title={t(`workbench.workRows.filterTip.${f}`)}
             className={`px-2 py-0.5 rounded-full border ${filter === f ? 'bg-slate-800 text-white' : 'bg-white'}`}>
             {t(`workbench.workRows.filter.${f}`)} ({count(f)})
           </button>
@@ -265,10 +312,14 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                 </span>
                 {d && <span className="text-[11px] px-1.5 rounded bg-slate-100 text-slate-700">{t(`workbench.drafts.source.${d.source}`)}</span>}
                 <span className="flex-1 min-w-[12rem]" data-testid="draft-narr">{narr || t('workbench.drafts.noNarr')}</span>
-                <span className="text-xs text-slate-500 w-16 text-right" data-testid="work-tmu">{tmu != null ? `${tmu} TMU` : '—'}</span>
+                <span className="text-xs text-slate-500 w-16 text-right" data-testid="work-tmu"
+                  title={tmu != null ? t('workbench.workRows.tmuTitle', { seconds: (Number(tmu) * TMU_SEC).toFixed(2) }) : undefined}>
+                  {tmu != null ? `${tmu} TMU` : '—'}</span>
                 {r.issues.map(i => (
                   <span key={i.code} className={`text-[11px] px-1.5 rounded border ${SEVERITY_CLS[i.severity] ?? ''}`}
-                    data-testid={`work-issue-${i.code}`} data-field={i.field ?? undefined}>
+                    data-testid={`work-issue-${i.code}`} data-field={i.field ?? undefined}
+                    title={t(dynKey(i18n, 'workbench.workRows.issueTip',
+                      i.code === 'distance_missing' && i.field === 'to_vocab_id' ? 'distance_missing_to' : i.code))}>
                     {/* ADR-043 D4：GM 沒有「到哪裡」（句子沒寫、AI 推定的不採用）→ 待補：到哪裡 */}
                     {i.code === 'distance_missing' && i.field === 'to_vocab_id'
                       ? t('workbench.workRows.issue.distance_missing_to')
@@ -281,6 +332,11 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                 {wi && (
                   <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={busy}
                     data-testid="work-edit" onClick={() => onEditRow(wi.id, rowOrder)}>{t('workbench.drafts.edit')}</button>
+                )}
+                {editable && (d || wi) && (
+                  <button type="button" className="text-xs px-2 py-0.5 border rounded text-red-600 disabled:opacity-40" disabled={busy}
+                    data-testid="row-delete" title={t('workbench.workRows.rowDeleteTitle')}
+                    onClick={() => void deleteOne(r, narr)}>{t('workbench.workRows.rowDelete')}</button>
                 )}
               </div>
               {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty || mism.length > 0) && (
