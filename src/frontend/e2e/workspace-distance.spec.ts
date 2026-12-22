@@ -760,3 +760,198 @@ test('步驟 3：新出現的先列、沿用上一版的收起；相似提示「
   expect(notSame).toEqual([{ vocab_item_id: 'c-card', other_vocab_item_id: 'v-k2x' }])
 })
 
+
+test('步驟 3：篩類別／只看未指定／搜尋、Shift 連選、拖拉框選、全選後放到區域', async ({ page }) => {
+  const fake = new FakeDistance()
+  const cats = [CAT, { ...CAT, id: 'cat-tool', code: 'tool', name_zh: '工具區' }]
+  fake.versions.push({ id: 'lv-1', version_no: 1, base: null, zones: [
+    { id: 'z-pick', layout_version_id: 'lv-1', category_id: 'cat-pick', name: '拿料區', dsx_zone_code: 'PICK', center: { x: 30, y: 20, z: 90 }, dsx_objects: [] },
+    { id: 'z-tool', layout_version_id: 'lv-1', category_id: 'cat-tool', name: '工具區', dsx_zone_code: 'TOOL', center: { x: -30, y: 20, z: 100 }, dsx_objects: [] },
+  ] })
+  const obj = (id: string, kind: string, zh: string, en: string, extra: Record<string, unknown> = {}) => ({
+    vocab_item_id: id, kind, name_zh: zh, name_en: en, roles: ['object'], draft_count: 1, zone_id: null,
+    candidate: false, needs_zone: kind !== 'hand', zone_ok: true, ...extra })
+  const objects = [
+    obj('v-screw', 'part', '螺絲', 'Screw'), obj('v-rail', 'part', '滑軌', 'Rail'), obj('v-bat', 'part', '電池', 'Battery', { zone_id: 'z-pick' }),
+    obj('v-driver', 'tool', '電動起子', 'Driver'), obj('v-bin', 'place', '料盒', 'Bin'), obj('v-lh', 'hand', '左手', 'Left hand'),
+    obj('v-wire', 'part', '線材', 'Wire', { carried: true }), obj('v-jig', 'place', '治具', 'Jig', { carried: true, zone_id: 'z-pick' }),
+  ]
+  await install(page, fake)
+  await page.route('**/api/v2/zone-categories', (route) => route.fulfill({ json: cats }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts`, (route) => route.fulfill({ json: { worksheet_id: WS, items: [] } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/compute-distances`, (route) => route.fulfill({ json: { worksheet_id: WS, rows: [] } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/objects`, (route) => route.fulfill({ json: {
+    worksheet_id: WS, sku_id: SKU, drafts_without_object: 0, fixture_zone_ids: [], default_fixture_zone_id: null, objects } }))
+  await page.goto('/')
+  await page.waitForLoadState('networkidle')
+  await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
+  await page.getByText('距離測試').click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.getByTestId('ws-step-3').click()
+
+  const rows = page.getByTestId('zoning-object')
+  const count = page.getByTestId('zoning-picked-count')
+  await expect(rows).toHaveCount(8)
+  await expect(page.getByTestId('zoning-select-hint')).toContainText('Shift')
+
+  // 篩類別：按鈕上有數量；兩段（新出現／沿用）都套用
+  await expect(page.getByTestId('zoning-kind-part')).toHaveText('零件 (4)')
+  await expect(page.getByTestId('zoning-kind-tool')).toHaveText('工具 (1)')
+  await expect(page.getByTestId('zoning-kind-place')).toHaveText('地點 (2)')
+  await expect(page.getByTestId('zoning-kind-hand')).toHaveText('手 (1)')
+  await expect(page.getByTestId('zoning-kind-other')).toHaveCount(0)  // 沒有「其他」類別的物件就不顯示
+  await page.getByTestId('zoning-kind-hand').click()
+  await expect(rows).toHaveCount(7)
+  await page.getByTestId('zoning-kind-place').click()
+  await expect(rows).toHaveCount(5)  // 治具（沿用）也被篩掉
+  await expect(page.getByTestId('zoning-carried').getByTestId('zoning-object')).toHaveCount(1)
+  await page.getByTestId('zoning-kind-hand').click()
+  await page.getByTestId('zoning-kind-place').click()
+  await expect(rows).toHaveCount(8)
+
+  // 只看還沒指定區域的；類別數量跟著變
+  await page.getByTestId('zoning-filter-unassigned').click()
+  await expect(rows).toHaveCount(5)  // 螺絲、滑軌、起子、料盒、線材（手不用歸區、電池與治具已指定）
+  await expect(page.getByTestId('zoning-kind-part')).toHaveText('零件 (3)')
+  await expect(page.getByTestId('zoning-kind-hand')).toHaveText('手 (0)')
+  await page.getByTestId('zoning-filter-all').click()
+
+  // 搜尋：中文與英文
+  await page.getByTestId('zoning-search').fill('螺')
+  await expect(rows).toHaveCount(1)
+  await page.getByTestId('zoning-search').fill('wire')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('線材')
+  await page.getByTestId('zoning-search').fill('')
+  await expect(rows).toHaveCount(8)
+
+  // Shift 連選：第 1 列點一下，再 Shift+點第 3 列 → 1~3 列
+  const picks = page.getByTestId('zoning-pick')
+  await picks.nth(0).click()
+  await expect(count).toHaveText('已勾選 1 個')
+  await picks.nth(2).click({ modifiers: ['Shift'] })
+  await expect(count).toHaveText('已勾選 3 個')
+  await expect(page.locator('[data-testid=zoning-object][data-picked=true]')).toHaveCount(3)
+  await page.getByTestId('zoning-pick-clear').click()
+  await expect(count).toHaveText('已勾選 0 個')
+  // 點列上的空白處也能勾（不是只有方框）
+  await rows.nth(1).locator('span.flex-1').click()
+  await expect(count).toHaveText('已勾選 1 個')
+  await page.getByTestId('zoning-pick-clear').click()
+
+  // 拖拉框選：從第 2 列（滑軌，從物件上開始）拖到第 4 列（起子）→ 2~4 列
+  const center = async (i: number) => {
+    const b = (await rows.nth(i).locator('span.flex-1').boundingBox())!
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 }
+  }
+  const p2 = await center(1)
+  const p4 = await center(3)
+  await page.mouse.move(p2.x, p2.y)
+  await page.mouse.down()
+  await page.mouse.move(p2.x + 2, p2.y + 1)  // 沒超過 4px 不算拖拉
+  await expect(page.getByTestId('zoning-marquee')).toHaveCount(0)
+  await page.mouse.move(p4.x, p4.y, { steps: 8 })
+  await expect(page.getByTestId('zoning-marquee')).toBeVisible()
+  await page.mouse.up()
+  await expect(page.getByTestId('zoning-marquee')).toHaveCount(0)
+  await expect(count).toHaveText('已勾選 3 個')
+  await expect(rows.nth(0)).not.toHaveAttribute('data-picked', 'true')
+  for (const i of [1, 2, 3]) await expect(rows.nth(i)).toHaveAttribute('data-picked', 'true')
+  // 勾到零件＋工具：沒有一個區域放得下，會說明原因
+  await expect(page.getByTestId('zoning-no-common-zone')).toContainText('零件 2、工具 1')
+  // 下拉只列放得下全部勾選的區域：零件＋工具沒有交集，所以選不到任何區，也不會送出 assign。
+  // （cannotPlace 預檢在下拉已先過濾時無法從畫面觸發，它是下拉之外的第二道防線，這裡不測。）
+  await expect(page.getByTestId('zoning-zone').locator('option')).toHaveText(['未指定區域'])
+  await expect(page.getByTestId('zoning-assign')).toBeDisabled()
+  expect(fake.assignments).toEqual({})
+  // Ctrl 拖拉＝取消勾選：只框第 3 列（電池）
+  const p3 = await center(2)
+  await page.keyboard.down('Control')
+  await page.mouse.move(p3.x - 20, p3.y)
+  await page.mouse.down()
+  await page.mouse.move(p3.x + 20, p3.y, { steps: 5 })
+  await page.mouse.up()
+  await page.keyboard.up('Control')
+  await expect(count).toHaveText('已勾選 2 個')
+  await expect(rows.nth(2)).not.toHaveAttribute('data-picked', 'true')
+  // Ctrl 反向拖拉（從下往上、從右往左）也是取消：從第 4 列（起子）往上框到第 3 列
+  const p4b = await center(3)
+  await page.keyboard.down('Control')
+  await page.mouse.move(p4b.x + 20, p4b.y)
+  await page.mouse.down()
+  await page.mouse.move(p3.x - 20, p3.y, { steps: 5 })
+  await page.mouse.up()
+  await page.keyboard.up('Control')
+  await expect(count).toHaveText('已勾選 1 個')
+  await expect(rows.nth(3)).not.toHaveAttribute('data-picked', 'true')
+  await expect(rows.nth(1)).toHaveAttribute('data-picked', 'true')
+  // 內部有按鈕／下拉的地方不啟動框選：在類別下拉上按下去拖，不會有框
+  await page.getByTestId('zoning-pick-clear').click()
+  const sel = (await rows.nth(0).getByTestId('zoning-kind').boundingBox())
+  if (sel) {
+    await page.mouse.move(sel.x + 2, sel.y + 2)
+    await page.mouse.down()
+    await page.mouse.move(p4.x, p4.y, { steps: 5 })
+    await expect(page.getByTestId('zoning-marquee')).toHaveCount(0)
+    await page.mouse.up()
+  }
+  await expect(count).toHaveText('已勾選 0 個')
+
+  // 全選後篩掉一部分：看不到的勾選保留，放區只對看得到的生效，按鈕上顯示實際數量
+  await page.getByTestId('zoning-pick-all').click()
+  await expect(count).toHaveText('已勾選 7 個')  // 手不能指定區域，全選不含手
+  for (const k of ['hand', 'tool', 'place']) await page.getByTestId(`zoning-kind-${k}`).click()
+  await expect(rows).toHaveCount(4)  // 4 個零件
+  await expect(page.getByTestId('zoning-picked-hidden')).toContainText('3 個被篩掉')
+  await expect(page.getByTestId('zoning-assign')).toContainText('(4)')
+  await expect(page.getByTestId('zoning-zone').locator('option')).toHaveText(['未指定區域', '拿料區 · PICK'])
+  await page.getByTestId('zoning-zone').selectOption('z-pick')
+  await page.getByTestId('zoning-assign').click()
+  await expect(page.getByTestId('zoning-msg')).toContainText('已設定 4 個物件的區域')
+  expect(Object.keys(fake.assignments).sort()).toEqual(['v-bat', 'v-rail', 'v-screw', 'v-wire'])
+  expect(Object.values(fake.assignments).every(z => z === 'z-pick')).toBe(true)
+  await expect(count).toHaveText('已勾選 3 個')  // 看不到的 3 個勾選還在
+})
+
+test('步驟 3：全選只選看得到的（不含收起的沿用段、不含手）；未知類別歸「其他」', async ({ page }) => {
+  const fake = new FakeDistance()
+  fake.versions.push({ id: 'lv-1', version_no: 1, base: null, zones: [
+    { id: 'z-pick', layout_version_id: 'lv-1', category_id: 'cat-pick', name: '拿料區', dsx_zone_code: 'PICK', center: { x: 30, y: 20, z: 90 }, dsx_objects: [] },
+  ] })
+  const obj = (id: string, kind: string, zh: string, en: string, extra: Record<string, unknown> = {}) => ({
+    vocab_item_id: id, kind, name_zh: zh, name_en: en, roles: ['object'], draft_count: 1, zone_id: null,
+    candidate: false, needs_zone: kind !== 'hand', zone_ok: true, ...extra })
+  const objects = [
+    obj('v-screw', 'part', '螺絲', 'Screw'), obj('v-lh', 'hand', '左手', 'Left hand'), obj('v-odd', 'gadget', '怪東西', 'Odd'),
+    obj('v-wire', 'part', '線材', 'Wire', { carried: true, zone_id: 'z-pick' }),  // 已歸區的沿用物件：沿用段預設收起
+  ]
+  await install(page, fake)
+  await page.route(`**/api/v2/worksheets/${WS}/drafts`, (route) => route.fulfill({ json: { worksheet_id: WS, items: [] } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/objects`, (route) => route.fulfill({ json: {
+    worksheet_id: WS, sku_id: SKU, drafts_without_object: 0, fixture_zone_ids: [], default_fixture_zone_id: null, objects } }))
+  await page.goto('/')
+  await page.waitForLoadState('networkidle')
+  await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
+  await page.getByText('距離測試').click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.getByTestId('ws-step-3').click()
+
+  const count = page.getByTestId('zoning-picked-count')
+  await expect(page.getByTestId('zoning-carried')).not.toHaveAttribute('open', '')
+  await expect(page.getByTestId('zoning-kind-other')).toHaveText('其他 (1)')
+  await page.getByTestId('zoning-pick-all').click()
+  await expect(count).toHaveText('已勾選 2 個')  // 螺絲、怪東西；不含手、不含收起的線材
+  await expect(page.locator('[data-testid=zoning-object][data-picked=true]')).toHaveCount(2)
+  // 展開沿用段後再全選：多了線材，仍然沒有手
+  await page.getByTestId('zoning-carried').locator('summary').click()
+  await page.getByTestId('zoning-pick-all').click()
+  await expect(count).toHaveText('已勾選 3 個')
+  // 收起後，沿用段裡的勾選不算「看得到」：放區只對螺絲與怪東西
+  await page.getByTestId('zoning-carried').locator('summary').click()
+  await expect(page.getByTestId('zoning-assign')).toContainText('(2)')
+  await expect(page.getByTestId('zoning-picked-hidden')).toContainText('1 個被篩掉')
+  // 「其他」鈕可以篩掉
+  await page.getByTestId('zoning-kind-other').click()
+  await expect(page.getByTestId('zoning-object')).toHaveCount(3)  // 螺絲、左手、線材（收起的列仍在 DOM）；怪東西被篩掉
+  await expect(page.getByTestId('zoning-assign')).toContainText('(1)')
+})
