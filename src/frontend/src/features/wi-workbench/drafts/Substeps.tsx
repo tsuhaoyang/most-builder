@@ -1,7 +1,7 @@
 // 工時表頁的步驟畫面（ADR-041 §1；原 ADR-040 V3 的子步驟）：步驟 1 工作站、步驟 2 下方的解析結果、
 // 步驟 3 物件歸區與計算。輸入（三種輸入＋編輯器）與步驟 4 的表沿用 WiWorkbench 既有的區塊。
 // 計算只由 MOST 做（不呼叫 AI）：A 用區域座標、B 用高度門檻；TMU 一律在寫入工時表時由引擎算。
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { useCategories, useWorksheetLayout, useZoneMutations } from '../distance/api'
@@ -14,6 +14,22 @@ import { useRowNarr } from '../useRowNarr'
 import { useEnsureVocab } from '../api'
 import { useComputeDraftDistances, useDraftObjects, useDrafts, useMergeCandidate, useNotSame, type DraftComputeOut, type WiDraft } from './api'
 import { draftAsRow } from './logic'
+import {
+  applyMarquee, applyZoningFilter, blockedForZone, countByKind, KIND_BUCKETS, passedDragThreshold, rangeBetween, rectFromPoints,
+  rectsIntersect, selectAllIds, type Rect,
+} from './zoningSelect'
+
+/** 這些元素裡按下滑鼠不啟動框選（有自己的操作）。 */
+const NO_MARQUEE = 'button, select, input, textarea, a, summary, label, [data-no-marquee]'
+
+/** 最近的、真的有捲動條的上層容器；沒有就回 null（改捲視窗）。 */
+function scrollParent(el: HTMLElement | null): HTMLElement | null {
+  for (let n = el?.parentElement ?? null; n; n = n.parentElement) {
+    const oy = getComputedStyle(n).overflowY
+    if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight > n.clientHeight + 1) return n
+  }
+  return null
+}
 
 /** 步驟 1：工作站——內嵌 DSX 調整畫面、擷取目前設置存成新版本、歷史版本唯讀（ADR-041 §2.3、§3.5 修訂）。 */
 export function StationStep({ worksheetId, editable }: { worksheetId: string; editable: boolean }) {
@@ -92,24 +108,46 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
   const compute = useComputeDraftDistances(worksheetId)
   const zoneList = layout.data?.layout?.zones ?? []
   const m = useZoneMutations(worksheetId)
-  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [pickedRaw, setPicked] = useState<Set<string>>(new Set())
   const [zone, setZone] = useState('')
   const [msg, setMsg] = useState<Msg>(null)
   const all = objects.data?.objects ?? []
+  // 勾選只算目前還存在的物件（資料重載後消失的 id 不留著）
+  const picked = useMemo(() => {
+    const ids = new Set(all.map(o => o.vocab_item_id))
+    return new Set([...pickedRaw].filter(id => ids.has(id)))
+  }, [pickedRaw, all])
+  const objName = (o: { name_zh: string; name_en?: string | null }) => (i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh)
   // 要處理的：要歸區卻沒歸、歸到類別不符的區域（ADR-043 D1；零件只當到哪裡等時用治具區，不必歸區）
   const todo = (o: (typeof all)[number]) => (o.needs_zone !== false && !o.zone_id) || o.zone_ok === false
   const unassigned = all.filter(todo).length
   // 篩選（ADR-041 §2.5）：全部、待處理（「AI 推定」已移除：推定的位置不再進草稿，ADR-043 D4）
   const [filter, setFilter] = useState<'all' | 'unassigned'>('all')
-  const list = all.filter(o => filter === 'all' || todo(o))
-  // 只對看得到的物件動作（切了篩選，看不到的勾選不算）
-  const shown = new Set(list.map(o => o.vocab_item_id))
+  // 類別、搜尋（名稱中英）；兩段（這版新出現／沿用）都套用
+  const [kinds, setKinds] = useState<ReadonlySet<string>>(new Set(KIND_BUCKETS))
+  const [query, setQuery] = useState('')
+  const list = applyZoningFilter(all, { kinds, onlyTodo: filter === 'unassigned', query }, todo)
+  const kindCounts = countByKind(all, { onlyTodo: filter === 'unassigned', query }, todo)
+  const toggleKind = (k: string) => setKinds(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n })
+  const fresh = list.filter(o => !o.carried)
+  const carried = list.filter(o => o.carried)
+  // 沿用區預設收起；有要處理的（例：需重新歸區）就展開
+  const [carriedOpenState, setCarriedOpen] = useState<boolean | null>(null)
+  const carriedOpen = carriedOpenState ?? carried.some(todo)
+  const displayRows = [...fresh, ...(carriedOpen ? carried : [])]
+  const displayOrder = displayRows.map(o => o.vocab_item_id)
+  // 只對「看得到」的物件動作：被篩掉、或在收起的沿用段裡的勾選都不算
+  const shown = new Set(displayOrder)
   const pickedShown = [...picked].filter(id => shown.has(id))
+  const pickedKinds = displayRows.filter(o => picked.has(o.vocab_item_id)).map(o => o.kind)
   // 區域選單只列勾選的物件都能歸的區域（零件只能拿料區、工具只能工具區）
   const categories = useCategories()
   const catCode = new Map((categories.data ?? []).map(c => [c.id, c.code]))
-  const pickedKinds = all.filter(o => pickedShown.includes(o.vocab_item_id)).map(o => o.kind)
-  const zoneChoices = zoneList.filter(z => pickedKinds.every(k => zoneAllowed(k, catCode.get(z.category_id) ?? '')))
+  const catsReady = categories.data !== undefined  // 沒載入就不知道區域類型，不能預檢也不能放區
+  const zoneChoices = catsReady ? zoneList.filter(z => pickedKinds.every(k => zoneAllowed(k, catCode.get(z.category_id) ?? ''))) : zoneList
+  // 勾選改了、原本選的區域放不下時，視同沒選
+  const zoneSel = zoneChoices.some(z => z.id === zone) ? zone : ''
+  const noCommonZone = catsReady && pickedKinds.length > 0 && zoneList.length > 0 && zoneChoices.length === 0
   const fixtures = objects.data?.fixture_zone_ids ?? []
 
   async function changeKind(id: string, kind: string) {
@@ -143,9 +181,18 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
 
   async function assign(zoneId: string | null, ids: string[]) {
     setMsg(null)
+    // 先檢查：勾選裡有放不進這個區域的，指出是哪幾個（後端也會擋，ZONE_KIND_MISMATCH）
+    if (zoneId && catsReady) {
+      const z = zoneList.find(x => x.id === zoneId)
+      const bad = blockedForZone(all.filter(o => ids.includes(o.vocab_item_id)), catCode.get(z?.category_id ?? '') ?? '')
+      if (bad.length) {
+        setMsg({ kind: 'err', text: t('workbench.substep.cannotPlace', { zone: z?.name ?? '', names: bad.map(o => objName(o)).join('、') }) })
+        return
+      }
+    }
     try {
       await m.assign.mutateAsync(ids.map(id => ({ vocab_item_id: id, zone_id: zoneId })))
-      setPicked(new Set())
+      setPicked(p => { const n = new Set(p); ids.forEach(id => n.delete(id)); return n })  // 只清掉剛處理的；篩掉看不到的勾選保留
     } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }); return }
     // 歸區或取消後自動重算待確認的草稿（ADR-041 §2.5）；只由 MOST 算，不呼叫 AI。人填的格位保留
     try {
@@ -155,12 +202,78 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
       setMsg({ kind: 'warn', text: t('workbench.substep.assignedNotComputed', { count: ids.length, message: resolveErrorMessage(e, i18n) }) })
     }
   }
-  const toggle = (id: string) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
-  const fresh = list.filter(o => !o.carried)
-  const carried = list.filter(o => o.carried)
-  // 沿用區預設收起；有要處理的（例：需重新歸區）就展開
-  const [carriedOpenState, setCarriedOpen] = useState<boolean | null>(null)
-  const carriedOpen = carriedOpenState ?? carried.some(todo)
+  // 點一下切換勾選；Shift+點＝上次點的到這次之間「畫面上看得到的」全部勾起來
+  const lastClicked = useRef<string | null>(null)
+  const pick = (id: string, shift: boolean) => {
+    if (shift && lastClicked.current && lastClicked.current !== id && displayOrder.includes(lastClicked.current)) {
+      const ids = rangeBetween(displayOrder, lastClicked.current, id)
+      setPicked(p => { const n = new Set(p); ids.forEach(x => n.add(x)); return n })
+    } else {
+      setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
+    }
+    lastClicked.current = id
+  }
+  // 拖拉框選
+  const listRef = useRef<HTMLDivElement>(null)
+  const stopDrag = useRef<(() => void) | null>(null)
+  const suppressClick = useRef(false)
+  const [box, setBox] = useState<Rect | null>(null)
+  const [dragging, setDragging] = useState(false)
+  useEffect(() => () => stopDrag.current?.(), [])
+  function onListMouseDown(e: ReactMouseEvent<HTMLDivElement>) {
+    const root = listRef.current
+    if (!editable || e.button !== 0 || !root || (e.target as HTMLElement).closest(NO_MARQUEE)) return
+    e.preventDefault()  // 不選到文字
+    const r0 = root.getBoundingClientRect()
+    const start = { x: e.clientX - r0.left, y: e.clientY - r0.top, cx: e.clientX, cy: e.clientY }
+    const cur = { x: e.clientX, y: e.clientY, remove: e.ctrlKey || e.metaKey }
+    let active = false
+    let raf = 0
+    const boxNow = (): Rect => {
+      const r = root.getBoundingClientRect()  // 捲動後容器位置會變，起點用容器座標才不會漂
+      return rectFromPoints(start.x, start.y, cur.x - r.left, cur.y - r.top)
+    }
+    const sp = scrollParent(root)  // 拖拉開始時算一次（每個 frame 都量 computed style 太貴）
+    const tick = () => {
+      const top = sp ? sp.getBoundingClientRect().top : 0
+      const bottom = sp ? sp.getBoundingClientRect().bottom : window.innerHeight
+      const edge = 40
+      const dy = cur.y < top + edge ? -Math.ceil((top + edge - cur.y) / 3) : cur.y > bottom - edge ? Math.ceil((cur.y - (bottom - edge)) / 3) : 0
+      if (dy) { if (sp) sp.scrollTop += dy; else window.scrollBy(0, dy); setBox(boxNow()) }
+      raf = requestAnimationFrame(tick)
+    }
+    const onMove = (ev: MouseEvent) => {
+      cur.x = ev.clientX; cur.y = ev.clientY; cur.remove = ev.ctrlKey || ev.metaKey
+      if (!active && passedDragThreshold(cur.x - start.cx, cur.y - start.cy)) {
+        active = true; setDragging(true); raf = requestAnimationFrame(tick)
+      }
+      if (active) setBox(boxNow())
+    }
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp)
+      cancelAnimationFrame(raf); stopDrag.current = null
+    }
+    const onUp = (ev: MouseEvent) => {
+      cur.x = ev.clientX; cur.y = ev.clientY; cur.remove = ev.ctrlKey || ev.metaKey
+      cleanup()
+      if (!active) return  // 沒超過 4px：當成點擊，交給原本的 click
+      const b = boxNow()
+      const r = root.getBoundingClientRect()
+      const hit: string[] = []
+      root.querySelectorAll<HTMLElement>('[data-zoning-id]').forEach(el => {
+        const q = el.getBoundingClientRect()
+        const rel: Rect = { left: q.left - r.left, top: q.top - r.top, right: q.right - r.left, bottom: q.bottom - r.top }
+        if (rectsIntersect(b, rel)) hit.push(el.dataset.zoningId!)
+      })
+      setPicked(p => applyMarquee(p, hit, cur.remove ? 'remove' : 'add'))
+      suppressClick.current = true  // 放開後瀏覽器還會補一個 click；由 onClickCapture 吃掉一次後重設
+      setTimeout(() => { suppressClick.current = false }, 300)  // 保險：沒有 click 補上來（例如放開在別處）時也要重設
+      setBox(null); setDragging(false)
+    }
+    stopDrag.current = () => { cleanup(); setBox(null); setDragging(false) }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
   const merge = useMergeCandidate(worksheetId)
   const notSame = useNotSame(worksheetId)
   async function sameAs(candidateId: string, intoId: string) {
@@ -184,11 +297,16 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
   }
   // 一列物件（ADR-043 D1、D5）
   const objectRow = (o: (typeof all)[number]) => (
-    <li key={o.vocab_item_id} className="px-2 py-1 flex flex-wrap items-center gap-2" data-testid="zoning-object" data-carried={o.carried ? 'true' : undefined}>
-      {editable && <input type="checkbox" checked={picked.has(o.vocab_item_id)} onChange={() => toggle(o.vocab_item_id)}
-        data-testid="zoning-pick" aria-label={i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh} />}
+    <li key={o.vocab_item_id} data-zoning-id={o.vocab_item_id} data-picked={picked.has(o.vocab_item_id) ? 'true' : undefined}
+      className={`px-2 py-1 flex flex-wrap items-center gap-2 ${editable ? 'cursor-pointer' : ''} ${picked.has(o.vocab_item_id) ? 'bg-blue-50' : ''}`}
+      data-testid="zoning-object" data-carried={o.carried ? 'true' : undefined}
+      onClick={e => { if (editable && !(e.target as HTMLElement).closest(NO_MARQUEE)) pick(o.vocab_item_id, e.shiftKey) }}>
+      {/* 勾選由 onClick 處理（要讀 shiftKey）；onChange 空函式只為了讓 React 把它當受控元件、不報警告 */}
+      {editable && <input type="checkbox" checked={picked.has(o.vocab_item_id)} onChange={() => undefined}
+        onClick={e => pick(o.vocab_item_id, e.shiftKey)}
+        data-testid="zoning-pick" aria-label={objName(o)} />}
       <span className="flex-1">
-        {i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh}
+        {objName(o)}
         {o.candidate && <span className="ml-1 text-xs text-slate-500">{t('workbench.slot.candidateTag')}</span>}
       </span>
       {/* 類別（ADR-043 D1）：候選 analyst 可改；正式詞彙 approver 以上（跨 SKU 共用） */}
@@ -255,6 +373,20 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
           </span>
         </div>
         <p className="text-xs text-slate-500">{t('workbench.substep.zoningHint')}</p>
+        {editable && <p className="text-xs text-slate-500" data-testid="zoning-select-hint">{t('workbench.substep.selectHint')}</p>}
+        <div className="flex flex-wrap items-center gap-2 text-xs" data-testid="zoning-filterbar">
+          <span className="flex flex-wrap gap-1" role="group" aria-label={t('workbench.substep.kindLabel')}>
+            {KIND_BUCKETS.filter(k => k !== 'other' || kindCounts.other > 0).map(k => (
+              <button key={k} type="button" aria-pressed={kinds.has(k)} data-testid={`zoning-kind-${k}`} onClick={() => toggleKind(k)}
+                className={`px-2 py-0.5 rounded-full border ${kinds.has(k) ? 'bg-slate-800 text-white' : 'bg-white text-slate-500'}`}>
+                {t(`workbench.substep.kind.${k}`)} ({kindCounts[k]})
+              </button>
+            ))}
+          </span>
+          <input type="search" value={query} onChange={e => setQuery(e.target.value)} data-testid="zoning-search"
+            placeholder={t('workbench.substep.searchPlaceholder')} aria-label={t('workbench.substep.searchPlaceholder')}
+            className="border rounded px-2 py-0.5 w-48" />
+        </div>
         {(objects.data?.drafts_without_object ?? 0) > 0 && (
           <p className="text-xs text-slate-500" data-testid="zoning-no-object">
             {t('workbench.substep.noObjectDrafts', { count: objects.data!.drafts_without_object })}
@@ -276,23 +408,43 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
         )}
         {editable && list.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span>{t('workbench.substep.picked', { count: pickedShown.length })}</span>
-            <select className="border rounded px-1 py-0.5" value={zone} onChange={e => setZone(e.target.value)} data-testid="zoning-zone">
+            <span data-testid="zoning-picked-count">{t('workbench.substep.pickedZoning', { count: picked.size })}</span>
+            {picked.size > pickedShown.length && (
+              <span className="text-xs text-slate-500" data-testid="zoning-picked-hidden">
+                {t('workbench.substep.pickedHidden', { count: picked.size - pickedShown.length })}</span>)}
+            <button type="button" className="px-2 py-1 border rounded disabled:opacity-40" data-testid="zoning-pick-all"
+              disabled={!selectAllIds(displayRows).length} onClick={() => setPicked(p => { const n = new Set(p); selectAllIds(displayRows).forEach(id => n.add(id)); return n })}>
+              {t('workbench.substep.pickAll')}
+            </button>
+            <button type="button" className="px-2 py-1 border rounded disabled:opacity-40" data-testid="zoning-pick-clear"
+              disabled={!picked.size} onClick={() => setPicked(new Set())}>
+              {t('workbench.substep.pickClear')}
+            </button>
+            <select className="border rounded px-1 py-0.5" value={zoneSel} onChange={e => setZone(e.target.value)} data-testid="zoning-zone">
               <option value="">{t('workbench.distance.objects.noZone')}</option>
               {/* 只列這份工時表釘住的設置版本的區域（ADR-041 §3.5 修訂）；選項附 DSX 編號，同名也分得出來 */}
               {zoneChoices.map(z => <option key={z.id} value={z.id}>{`${z.name} · ${z.dsx_zone_code}`}</option>)}
             </select>
             <button type="button" className="px-2 py-1 bg-blue-600 text-white rounded disabled:opacity-40" data-testid="zoning-assign"
-              disabled={!pickedShown.length || !zone || m.assign.isPending || compute.isPending} onClick={() => void assign(zone, pickedShown)}>
-              {t('workbench.substep.assign')}
+              disabled={!catsReady || !pickedShown.length || !zoneSel || m.assign.isPending || compute.isPending} onClick={() => void assign(zoneSel, pickedShown)}>
+              {t('workbench.substep.assign')} ({pickedShown.length})
             </button>
             <button type="button" className="px-2 py-1 border rounded disabled:opacity-40" data-testid="zoning-unassign"
               disabled={!pickedShown.length || m.assign.isPending || compute.isPending} onClick={() => void assign(null, pickedShown)}>
-              {t('workbench.substep.unassign')}
+              {t('workbench.substep.unassign')} ({pickedShown.length})
             </button>
           </div>
         )}
+        {editable && noCommonZone && (
+          <p className="text-xs text-amber-700" data-testid="zoning-no-common-zone">
+            {t('workbench.substep.noCommonZone', {
+              kinds: [...new Set(pickedKinds)].map(k => `${t(dynKey(i18n, 'workbench.substep.kind', k))} ${pickedKinds.filter(x => x === k).length}`).join('、') })}
+          </p>
+        )}
         {/* ADR-043 D5：這版新出現的先處理；上一版用過的（沿用）收起來，要改再展開 */}
+        <div ref={listRef} className={`relative space-y-2 ${dragging ? 'select-none cursor-crosshair' : ''}`} data-testid="zoning-list"
+          onMouseDown={onListMouseDown}
+          onClickCapture={e => { if (suppressClick.current) { suppressClick.current = false; e.stopPropagation(); e.preventDefault() } }}>
         <h3 className="text-sm font-medium" data-testid="zoning-new-title">{t('workbench.substep.newObjects', { count: fresh.length })}</h3>
         <ul className="text-sm divide-y border rounded" data-testid="zoning-new">
           {fresh.map(objectRow)}
@@ -308,6 +460,9 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
           </details>
         )}
         {list.length === 0 && <p className="px-2 py-1 text-xs text-slate-400">{t('workbench.substep.noObjects')}</p>}
+        {box && <div className="absolute pointer-events-none border border-blue-500 bg-blue-500/20" data-testid="zoning-marquee"
+          style={{ left: box.left, top: box.top, width: box.right - box.left, height: box.bottom - box.top }} />}
+        </div>
       </div>
     </section>
   )
