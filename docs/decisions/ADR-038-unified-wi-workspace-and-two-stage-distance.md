@@ -5,6 +5,13 @@
 🟢 **accepted**（2026-11-23，Howard 核可）。方向與待定參數 P1–P6 由 Howard 於 2026-11-23 逐項裁決（見 §7）。
 欄位與 migration 細節於實作計畫展開；§10 的既有文件回寫隨本次核可一併進行。
 
+- **追記（2026-12-22，wi_rows 加原話三欄、工作區依原話分組，migration `v2_0064`，依審查建議，Howard 授權）**：使用者上傳或輸入的一句話會被拆成多個動作，原本寫入工時表後原話就不見，步驟 4 的表也只能攤平顯示。修訂如下，其餘決定不變：
+  - **資料（加法，ADR-011）**：`wi_rows` 加三個可空欄位：`source_text`（原話）、`source_group_key`（同一句的分組鍵，取自草稿 `group_key`）、`source_row_no`（上傳檔列號）。既有列為空，由 `scripts/backfill_wi_row_source_text.py` 依 `wi_draft_rows.committed_wi_row_id` 與 `wi_rows.source_row_id` 血緣回填（預設 dry-run，`--apply` 才寫入；只填 NULL，草稿血緣只動 `source_row_no IS NULL` 的列）。回填會寫入已凍結（已發布）版本的列、不 bump revision：三欄不入 hash，不影響工時與匯出。草稿的原話以解析當下存在 `parse_snapshot.source_text` 的句子為準，沒有才讀匯入列 description。
+  - **原話的來源**：有 `import_row_id` 取 `import_rows.normalized_data.description`（空白則取 `raw_data.description`），列號取 `import_rows.source_row_no`；單句輸入沒有匯入列，從現在起建草稿時把輸入句存進 `parse_snapshot.source_text`（上限 2000 字）；人工新增沒有原話，三欄皆空（也不帶分組鍵，免得手動列被歸成一句）。匯入列被刪（`import_row_id` 變 NULL）時退回看 `parse_snapshot.source_text`，列號就沒有了。
+  - **不計入 `content_hash`**：原話是顯示資訊、不影響工時；`content_hash_from_read` 本來就是欄位白名單，不加這三欄，既有工時表的雜湊不變（同 `distance_status` 的處理）。
+  - **原話不得改寫**：`WiRowSaveIn` 沒有這三欄，整份存檔（PUT）時前端夾帶的值被忽略；既有列（同 id）保留原值，新列為空。草稿寫入工時表與另存新版（clone）原樣複製。
+  - **API（加法）**：`work-rows` 每列（草稿與已寫入）、草稿列表 `WiDraftOut` 帶 `source_text`、`source_row_no`（`WiDraftOut` 另有 `parse_snapshot`）；`work-rows` 另帶 `source_group_key`；`GET /worksheets/{id}` 的 rows 帶三欄。草稿的值讀取時由匯入列或 `parse_snapshot` 算出，不另存在 `wi_draft_rows`。
+  - **畫面**：步驟 4 依 `source_group_key` 把連續的列歸成一組（沒有分組鍵的列各自一組），組標題顯示原話、上傳檔列號、動作數與合計工時，組內多於一列時可收起或展開（預設展開，表頭有全部展開／全部收起）；只有一列的組在列下方以小字顯示原話；篩選掉部分列時組標題仍在、只列看得到的列；組標題的勾選框勾整組草稿。右側抽屜（草稿與已寫入列）最上方唯讀顯示原話與列號。順序仍照列序（position），分組只是顯示。
 - **追記（2026-12-12，ADR-041）**：D5（區域）改由 DSX 同步（DSX 編號、類型固定五種、中心座標），不再由使用者建立；人的位置改用 DSX 提供的作業員身體中心座標，DSX 沒提供才用建模政策的人端偏移。見 [ADR-041](ADR-041-six-step-flow-and-row-lifecycle.md)。
 - **追記（2026-12-10，ADR-040，Howard 核可）**：D5 距離時機由「寫入工時表後」改為「審核前」（套用規則、逐列距離狀態、核准檢查規則不變）；D7 人端量測高度由肩高 140 cm 改為身體中心 95 cm（可調）。皆由 [ADR-040](ADR-040-zone-first-parse-candidate-objects-bilingual.md) 修訂。
 - **追記（2026-12-08，ADR-039，Howard 核可）**：規則不變。工作區畫面依 [ADR-039](ADR-039-worksheet-centered-flow.md) D5 改為步驟 1（輸入與審核）、步驟 2（動作與距離）。
