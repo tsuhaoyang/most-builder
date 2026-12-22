@@ -13,6 +13,7 @@ import { useReviewRow, useWorkRows } from '../drafts/workRowsApi'
 import { contentOf, editorContent, editorWouldSimplify } from '../drafts/logic'
 import { CycleEditor } from '../editor/CycleEditor'
 import { RowDrawer } from './RowDrawer'
+import { SourceText } from './SourceText'
 import { RowHistory, rowEventsKey } from './RowHistory'
 
 type DistanceChoice = '' | 'manual' | 'not_applicable' | 'confirmed'
@@ -150,6 +151,7 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   const canApply = editable && !committed && tmu != null && dirty && !patch.isPending
   const content = (
     <div className="space-y-3">
+      <SourceText text={draft.source_text} rowNo={draft.source_row_no} />
       <div>
         <div className="text-xs text-slate-500">{t('workbench.drawer.original')}</div>
         <div className="text-sm" data-testid="drawer-original">{base?.narrative || '—'}</div>

@@ -46,6 +46,8 @@ export function useWorksheetWorkspace(worksheetId: string) {
       seconds: row.cycle?.total_seconds ?? 0,
       payload: row.cycle?.slot_inputs ?? null,
       distanceStatus: row.distance_status ?? null,
+      sourceText: row.source_text ?? null,
+      sourceRowNo: row.source_row_no ?? null,
     })))
     setRevisionMeta({
       revisionNo: worksheet.revision_no ?? 1,

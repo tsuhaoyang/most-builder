@@ -111,6 +111,10 @@ export interface WsReadRow {
   wi_group: string | null
   /** ADR-038 D6：距離狀態（confirmed｜manual｜not_applicable｜null） */
   distance_status?: 'confirmed' | 'manual' | 'not_applicable' | null
+  /** v2_0064：原話（唯讀；存檔不帶） */
+  source_text?: string | null
+  source_group_key?: string | null
+  source_row_no?: number | null
   /** F-03b §2 provenance — nullable 軟參考（非 FK） */
   source_module_id: string | null
   source_module_version: number | null

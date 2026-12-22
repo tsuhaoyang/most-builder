@@ -130,6 +130,9 @@ class WiDraftOut(BaseModel):
     source_rule_set_id: uuid.UUID | None = None
     parse_snapshot: dict[str, Any] | None = None  # 解析當下的 complete／issues 等；人工草稿為 null
     stale_reason: StaleReason | None = None
+    # v2_0064：原話與上傳檔列號（讀取時由匯入列／parse_snapshot 帶出，不是草稿的欄位）
+    source_text: str | None = None
+    source_row_no: int | None = None
 
 
 class WiDraftListOut(BaseModel):
@@ -327,6 +330,10 @@ class WorkRowOut(BaseModel):
     source: str | None = None
     stages: dict[str, RowStageOut]
     stale_reason: str | None = None  # 草稿被退回待確認的原因（ADR-037 D5）
+    # v2_0064：原話（上傳或輸入的那一句）。同一句拆出的列 `source_group_key` 相同；人工新增三欄皆空。唯讀，不可由前端改
+    source_text: str | None = None
+    source_group_key: str | None = None
+    source_row_no: int | None = None  # 上傳檔的列號
     issues: list[RowIssueOut]
 
 

@@ -136,6 +136,10 @@ class WiRow(Base, TimestampMixin):
     distance_status: Mapped[str | None] = mapped_column(Text)
     provenance: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'manual'"))
     source_row_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))  # clone 血緣
+    # v2_0064：原話（ADR-038 追記 2026-12-22）。顯示資訊，不計入 content_hash；寫入後不可由存檔改寫
+    source_text: Mapped[str | None] = mapped_column(Text)
+    source_group_key: Mapped[str | None] = mapped_column(Text)
+    source_row_no: Mapped[int | None] = mapped_column(Integer)
     # impl-04：模組實體化追溯（同 NULL 或同非 NULL）
     source_module_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),

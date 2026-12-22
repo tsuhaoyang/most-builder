@@ -515,7 +515,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                     </td>
                     <td className="p-1">{i + 1}</td>
                     <td className="p-1">{r.handCode}</td>
-                    <td className="p-1 max-w-xs truncate">{rowNarr(r)}</td>
+                    <td className="p-1 max-w-xs truncate"
+                      title={r.sourceText ? t('workbench.workRows.group.source', { text: r.sourceText }) : undefined}>{rowNarr(r)}</td>
                     {/* ADR-035 D10 F7：作業（wi_group）欄——可直接編輯，共用同一 datalist */}
                     <td className="p-1">
                       <input className="border rounded w-36 px-1 py-0.5 text-xs" value={r.wiGroup ?? ''}

@@ -39,6 +39,9 @@ export interface Row {
   distanceStatus?: 'confirmed' | 'manual' | 'not_applicable' | null
   /** 使用者在畫面上改了距離狀態（W8）；只有這些列存檔時才帶 distance_status，其餘讓後端保留 */
   distanceStatusChanged?: boolean
+  /** 原話（唯讀；`wi_rows.source_text`）。存檔不帶：後端以既有值為準 */
+  sourceText?: string | null
+  sourceRowNo?: number | null
 }
 
 interface WiState {
