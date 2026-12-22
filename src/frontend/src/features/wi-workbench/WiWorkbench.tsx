@@ -409,6 +409,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           editingId={drawer?.id ?? null}
           onEdit={(d, order) => openDrawer({ kind: 'draft', id: d.id, order })}
           onEditRow={(id, order) => openDrawer({ kind: 'row', id, order })}
+          onCloseEdit={() => setDrawer(null)}
           onCommitted={() => setDrawer(s => (s?.kind === 'draft' ? null : s))}
         />
       )}

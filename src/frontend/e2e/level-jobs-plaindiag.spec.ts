@@ -119,6 +119,6 @@ test('plainDiag: fixed_station 兩碼帶站號清單；W 無 wi_row_id 時句首
   expect(e).toContain('第 r1 步')
   expect(e).toContain('1')
   const w = plainDiag(t, { code: 'W_FIXED_STATION_NEEDS_FIXED_COUNT', message: 'm', wi_row_id: null, params: { stations: [2] } } as unknown as LbReportDiag, id => id)
-  expect(w).toContain('LB 只有在求解時')
+  expect(w).toContain('產線平衡只有在求解時')
   expect(w).toContain('2')
 })

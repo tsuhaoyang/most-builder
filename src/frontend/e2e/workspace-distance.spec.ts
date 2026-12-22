@@ -620,7 +620,7 @@ test('步驟 2 解析結果 → 步驟 3 物件複選歸區、自動算 A、B �
   for (const cb of await page.getByTestId('zoning-pick').all()) await cb.check()
   await page.getByTestId('zoning-zone').selectOption('lv-1-Z-PICK-1')
   await page.getByTestId('zoning-assign').click()
-  await expect(page.getByTestId('zoning-msg')).toContainText('已設定 2 個物件的區域，並重算待確認的列')
+  await expect(page.getByTestId('zoning-msg')).toContainText('已設定 2 個物件的區域，並重新計算待確認的列')
   expect(fake.assignments).toMatchObject({ 'v-bin': 'lv-1-Z-PICK-1', [VOCAB]: 'lv-1-Z-PICK-1' })
 
   expect(computes).toEqual([{}])  // 歸區後自動重算（ADR-041 §2.5）
@@ -629,9 +629,9 @@ test('步驟 2 解析結果 → 步驟 3 物件複選歸區、自動算 A、B �
   await expect(page.getByTestId('compute-msg')).toContainText('已計算 2 列，其中 1 列距離全部算出')
   const rows = page.getByTestId('compute-row')
   await expect(rows.nth(0).getByTestId('compute-a0')).toContainText('117 cm（走動）')
-  await expect(rows.nth(0).getByTestId('compute-b1')).toContainText('彎腰（b_bend）')
+  await expect(rows.nth(0).getByTestId('compute-b1')).toContainText('彎腰 (z=30 cm)')
   await expect(rows.nth(0).getByTestId('compute-b4')).toContainText('需 IE 裁決')
-  await expect(rows.nth(1).getByTestId('compute-a0')).toContainText('物件還沒歸區')
+  await expect(rows.nth(1).getByTestId('compute-a0')).toContainText('物件還沒指定區域')
   await expect(rows.nth(0)).toHaveAttribute('data-status', 'confirmed')
   expect(computes).toEqual([{}, {}])
   await page.getByTestId('compute-to-review').click()
@@ -693,13 +693,13 @@ test('步驟 3：一個物件只出現一次、零件只當到哪裡用治具區
   await expect(page.getByTestId('zoning-counts')).toContainText('1 個要處理')  // 只有歸錯區的螺絲
   await expect(objs.filter({ hasText: '滑軌' })).toContainText('目標物/到哪裡')
   await expect(objs.filter({ hasText: '主板' }).getByTestId('zoning-zone-name')).toHaveText('用治具區座標')
-  await expect(objs.filter({ hasText: '螺絲' }).getByTestId('zoning-zone-name')).toContainText('需重新歸區')
+  await expect(objs.filter({ hasText: '螺絲' }).getByTestId('zoning-zone-name')).toContainText('要重新指定區域')
   await page.getByTestId('zoning-filter-unassigned').click()
   await expect(objs).toHaveCount(1)
   await page.getByTestId('zoning-filter-all').click()
   // 勾了零件：區域只剩拿料區
   await objs.filter({ hasText: '螺絲' }).getByTestId('zoning-pick').check()
-  await expect(page.getByTestId('zoning-zone').locator('option')).toHaveText(['未歸區', '拿料區 · PICK'])
+  await expect(page.getByTestId('zoning-zone').locator('option')).toHaveText(['未指定區域', '拿料區 · PICK'])
   // 候選 analyst 可改；正式詞彙 approver 以上也能在這裡改（測試身分是 admin）
   await expect(objs.filter({ hasText: '滑軌' }).locator('select[data-testid=zoning-kind]')).toHaveCount(1)
   page.once('dialog', (d) => void d.accept())
