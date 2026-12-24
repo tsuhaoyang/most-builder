@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
 import { useWiStore } from '../wi-workbench/store'
 import { useLevelStore } from '../level-system/store'
+import { usePrecedenceStore } from '../level-system/precedenceStore'
 import { useWorksheet } from '../wi-workbench/api'
 import { useDraftObjects, useDrafts } from '../wi-workbench/drafts/api'
 import { useLayouts } from '../wi-workbench/distance/api'
@@ -127,10 +128,12 @@ export function WorksheetPage() {
   useWiStore((s) => s.dirty)
   useWiStore((s) => s.levelBaseline)
   useLevelStore((s) => s.levelMap)
+  usePrecedenceStore((s) => s.model)
+  usePrecedenceStore((s) => s.baseline)
   const unsaved = useWiStore.getState().hasUnsaved()
   // 離開工時表頁（使用者已確認放棄修改）→ 下次打開一定從伺服器重讀，不讓放棄的修改復活。
   // 切步驟不會卸載本頁，所以不影響「切步驟不遺失未存檔修改」。
-  useEffect(() => () => { useWiStore.setState({ loadedWsId: null }) }, [])
+  useEffect(() => () => { useWiStore.setState({ loadedWsId: null }); usePrecedenceStore.getState().reset() }, [])
   const p = useProgress(ws)
   const guide = nextAction(step, p, unsaved)
 

@@ -21,6 +21,7 @@ from ddm_v2.models.v2.audit import WorkflowAuditLog
 from ddm_v2.models.v2.org import Product, Site, Sku
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
 from ddm_v2.most_engine.rule_set_data import TMU_TO_SEC
+from ddm_v2.services.v2 import precedence_service as precedence
 from ddm_v2.services.v2.worksheet_service import WorksheetNotFound, read_worksheet
 
 
@@ -186,8 +187,17 @@ async def lb_preview_report(
     ws = await session.get(MostWorksheet, ws_id)
     if ws is None:
         raise WorksheetNotFound(str(ws_id))
+    # ADR-046：explicit 模式下 group／atomic 與前置線都不在存檔 payload 裡，預覽沿用 DB 現值（同整份存檔的規則）
+    explicit = ws.precedence_mode == precedence.MODE_EXPLICIT
+    if explicit:
+        # 注意：apply_explicit_level 會就地改 payload.rows 的 level（只影響這次預覽的 payload，不寫 DB）
+        precedence.apply_explicit_level(payload.rows, await precedence.explicit_group_keys(session, ws_id))
     computed, _ctx = await compute_rows_for_save(session, ws, payload)  # 純計算，不寫 DB
-    proj_rows = rows_from_save_payload(computed)
+    proj_rows = rows_from_save_payload(
+        computed, precedence_mode=ws.precedence_mode,
+        edges=[{"wi_row_id": str(a), "pred_wi_row_id": str(b)} for a, b in await precedence.load_edges(session, ws_id)]
+        if explicit else None,
+    )
     slot_inputs_by_row = {pr.wi_row_id: pr.cycle.slot_inputs for pr in proj_rows if pr.cycle.slot_inputs}
     result = project_rows(proj_rows, slot_inputs_by_row=slot_inputs_by_row)
     report = build_report(result, proj_rows, include_tasks=include_tasks)

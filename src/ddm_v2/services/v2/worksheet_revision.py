@@ -75,11 +75,17 @@ async def _resync_worksheet(
 def content_hash_from_read(payload: dict[str, Any]) -> str:
     """自 read_worksheet 形狀（或等價）計算 content_hash。
 
+    explicit 模式（ADR-046）另計入 `precedence`＝模式＋排序後的前置線；其 group／atomic 在各列的 `level` 內。
     刻意不含 `distance_status`（ADR-038 D6）：它是審核標記，不是 LB 消費的內容；納入會讓既有工時表下次存檔時雜湊無故改變。
     下游不得以「雜湊相同」判斷沒有變更而略過事件（純改距離狀態時 revision 會變、雜湊不變）。
     """
     slim = {
         "allowance_percent": payload.get("allowance_percent"),
+        # ADR-046：explicit 模式的前置線影響 LB 匯出，計入雜湊；level 模式不加鍵，既有工時表的雜湊不變。
+        # 畫面位置（precedence_layout）不計入。
+        **({"precedence": {"mode": "explicit", "edges": sorted(
+            [e["wi_row_id"], e["pred_wi_row_id"]] for e in (payload.get("precedence_edges") or []))}}
+           if payload.get("precedence_mode") == "explicit" else {}),
         "rows": [
             {
                 "wi_row_id": r.get("wi_row_id"),

@@ -59,6 +59,7 @@ from ddm_v2.models.v2.worksheet import (
     MostWorksheet,
     ProcessVersion,
     WiRow,
+    WiRowPredecessor,
 )
 from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone, ZoneCategory
 
@@ -81,6 +82,7 @@ __all__ = [
     "ProcessVersion",
     "MostWorksheet",
     "WiRow",
+    "WiRowPredecessor",
     "MostCycle",
     "LevelEntry",
     "WorkVocabItem",

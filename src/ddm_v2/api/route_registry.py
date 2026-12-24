@@ -75,6 +75,7 @@ from ddm_v2.api.routes.v2.motion_module import router as v2_motion_module_router
 from ddm_v2.api.routes.v2.motion_template import router as v2_motion_template_router
 from ddm_v2.api.routes.v2.nl_draft import router as v2_nl_draft_router
 from ddm_v2.api.routes.v2.parse_jobs import router as v2_parse_jobs_router
+from ddm_v2.api.routes.v2.precedence import router as v2_precedence_router
 from ddm_v2.api.routes.v2.rule_set import router as v2_ruleset_router
 from ddm_v2.api.routes.v2.search import router as v2_search_router
 from ddm_v2.api.routes.v2.synonyms import router as v2_synonyms_router
@@ -115,6 +116,7 @@ _KNOWN_NON_API_ROUTE_TYPES: tuple[type, ...] = (Route, WebSocketRoute, Mount, Ho
 V2_ROUTERS: tuple[tuple[str, APIRouter], ...] = (
     ("calculate", v2_calculate_router),
     ("worksheet", v2_worksheet_router),
+    ("precedence", v2_precedence_router),
     ("vocab", v2_vocab_router),
     ("motion_template", v2_motion_template_router),
     ("motion_module", v2_motion_module_router),

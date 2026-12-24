@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { apiGet, apiPost } from '../../shared/api/client'
+import { apiGet, apiPost, apiPut } from '../../shared/api/client'
 import type { LevelPayloadRow } from './logic'
+import type { ApiPrecedence, PutBody, Pos } from './precedenceLogic'
 
 export interface LevelIssue { code: string; row_index: number; message: string }
 export interface LevelValidateResult { valid: boolean; issues: LevelIssue[] }
@@ -189,3 +190,28 @@ export const useApplyOffline = (worksheetId: string) =>
     mutationFn: (body: { snapshot_id: string; wi_row_ids: string[] }) =>
       apiPost<WbApplyResult>(`/api/v2/worksheets/${worksheetId}/lb-writeback/apply-offline`, body),
   })
+
+// ── ADR-046：明確前置圖 ─────────────────────────────────────────────────────────
+// GET：mode='level' 時回後端由舊的排換算出的等價線（derive_issue 非空＝換算不出來，edges 為空）。
+export const usePrecedence = (worksheetId: string) =>
+  useQuery({
+    queryKey: ['precedence', worksheetId],
+    queryFn: async () => {
+      const d = await apiGet<ApiPrecedence>(`/api/v2/worksheets/${worksheetId}/precedence`)
+      // 形狀不對（例如代理或舊後端回了別的東西）就當讀取失敗，不要讓畫面在 fromApi 裡炸掉
+      if (!d || !Array.isArray(d.edges) || !Array.isArray(d.groups) || !Array.isArray(d.atomics) || typeof d.revision_no !== 'number')
+        throw new Error('invalid precedence response')
+      return d
+    },
+    enabled: !!worksheetId,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+
+/** PUT：整份取代；成功後 mode 變 explicit（不可逆）。 */
+export const putPrecedence = (worksheetId: string, body: PutBody) =>
+  apiPut<ApiPrecedence>(`/api/v2/worksheets/${worksheetId}/precedence`, body)
+
+/** PUT layout：只存畫面位置，不 bump revision。 */
+export const putPrecedenceLayout = (worksheetId: string, cards: Record<string, Pos>) =>
+  apiPut<{ layout: { cards: Record<string, Pos> } }>(`/api/v2/worksheets/${worksheetId}/precedence/layout`, { layout: { cards } })

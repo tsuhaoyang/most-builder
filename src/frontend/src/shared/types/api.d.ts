@@ -246,6 +246,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/worksheets/{worksheet_id}/precedence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Precedence */
+        get: operations["get_precedence_api_v2_worksheets__worksheet_id__precedence_get"];
+        /** Put Precedence */
+        put: operations["put_precedence_api_v2_worksheets__worksheet_id__precedence_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/worksheets/{worksheet_id}/precedence/layout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Precedence Layout */
+        put: operations["put_precedence_layout_api_v2_worksheets__worksheet_id__precedence_layout_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/vocab": {
         parameters: {
             query?: never;
@@ -2763,6 +2798,13 @@ export interface components {
             /** Dropped Assignments */
             dropped_assignments: number;
         };
+        /** CardPos */
+        CardPos: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
         /** CaseListOut */
         CaseListOut: {
             /** Total */
@@ -4301,6 +4343,103 @@ export interface components {
             /** Output Contract Version */
             output_contract_version?: string | null;
         };
+        /**
+         * PrecedenceAtomic
+         * @description atomic group＝wcub（同一個人一口氣做完）。key 形如 `wcub2`；成員必須都在 `group` 裡。
+         *
+         *     `group` 在讀取時可為 null：level 模式推導時，成員不在任何 cub 內（或跨 cub）就沒有可歸屬的 group，
+         *     存檔會被擋（ATOMIC_CROSS_GROUP），使用者必須先把它放進一個 group。
+         */
+        PrecedenceAtomic: {
+            /** Key */
+            key: string;
+            /** Group */
+            group?: string | null;
+            /** Members */
+            members?: string[];
+            /**
+             * Mixed Groups
+             * @default false
+             */
+            mixed_groups: boolean;
+        };
+        /**
+         * PrecedenceEdge
+         * @description `wi_row_id` 要等 `pred_wi_row_id` 做完才能做。
+         */
+        PrecedenceEdge: {
+            /**
+             * Wi Row Id
+             * Format: uuid
+             */
+            wi_row_id: string;
+            /**
+             * Pred Wi Row Id
+             * Format: uuid
+             */
+            pred_wi_row_id: string;
+        };
+        /**
+         * PrecedenceGroup
+         * @description group＝cub（同站）。key 形如 `cub3`。
+         */
+        PrecedenceGroup: {
+            /** Key */
+            key: string;
+            /** Members */
+            members?: string[];
+        };
+        /**
+         * PrecedenceLayout
+         * @description 畫面位置。卡片 key：`cubN`（group）、`wcubN`（atomic）、`row:<wi_row_id>`（沒有 group 的單一動作）。
+         */
+        PrecedenceLayout: {
+            /** Cards */
+            cards?: {
+                [key: string]: components["schemas"]["CardPos"];
+            };
+        };
+        /** PrecedenceLayoutOut */
+        PrecedenceLayoutOut: {
+            layout: components["schemas"]["PrecedenceLayout"];
+        };
+        /** PrecedenceLayoutPut */
+        PrecedenceLayoutPut: {
+            layout: components["schemas"]["PrecedenceLayout"];
+        };
+        /** PrecedenceOut */
+        PrecedenceOut: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "level" | "explicit";
+            /** Edges */
+            edges: components["schemas"]["PrecedenceEdge"][];
+            /** Groups */
+            groups: components["schemas"]["PrecedenceGroup"][];
+            /** Atomics */
+            atomics: components["schemas"]["PrecedenceAtomic"][];
+            layout?: components["schemas"]["PrecedenceLayout"] | null;
+            /** Revision No */
+            revision_no: number;
+            /** Derive Issue */
+            derive_issue?: string | null;
+        };
+        /**
+         * PrecedencePut
+         * @description 整份取代。`expected_revision_no` 是讀到的 `revision_no`；不符回 409 WORKSHEET_REVISION_CONFLICT。
+         */
+        PrecedencePut: {
+            /** Expected Revision No */
+            expected_revision_no: number;
+            /** Edges */
+            edges?: components["schemas"]["PrecedenceEdge"][];
+            /** Groups */
+            groups?: components["schemas"]["PrecedenceGroup"][];
+            /** Atomics */
+            atomics?: components["schemas"]["PrecedenceAtomic"][];
+        };
         /** PreviewOut */
         PreviewOut: {
             /**
@@ -5665,6 +5804,12 @@ export interface components {
              * @default false
              */
             distance_check_required: boolean;
+            /**
+             * Precedence Mode
+             * @default level
+             * @enum {string}
+             */
+            precedence_mode: "level" | "explicit";
             /** Last Edited By */
             last_edited_by?: string | null;
             /** Last Edited At */
@@ -6189,6 +6334,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WiTextTranslationOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_precedence_api_v2_worksheets__worksheet_id__precedence_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrecedenceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_precedence_api_v2_worksheets__worksheet_id__precedence_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrecedencePut"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrecedenceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_precedence_layout_api_v2_worksheets__worksheet_id__precedence_layout_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrecedenceLayoutPut"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrecedenceLayoutOut"];
                 };
             };
             /** @description Validation Error */

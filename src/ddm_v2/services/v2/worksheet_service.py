@@ -30,6 +30,7 @@ from ddm_v2.most_engine.providers import build_label_map, load_options_from_db
 from ddm_v2.most_engine.rule_set_data import TMU_TO_SEC
 from ddm_v2.schemas.v2.most import cycle_in_to_engine, resolve_cycle_rule_set
 from ddm_v2.schemas.v2.worksheet import WiRowSaveIn, WorksheetSaveIn
+from ddm_v2.services.v2 import precedence_service as precedence
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.audit_service import log_audit
 from ddm_v2.services.v2.level_validation_service import assert_publishable, validate_and_persist
@@ -301,6 +302,13 @@ async def save_worksheet(
     # 新列的 id 由前端產生：不能借用別張工時表的列 id（處理紀錄以列 id 為鍵）
     await rr.assert_row_ids_free(session, worksheet_id, [r.id for r in payload.rows if r.id not in before_views])
 
+    # ADR-046：explicit 模式的前置線掛在 wi_rows 上，整份取代會連帶 CASCADE 刪掉；先取出，重建列後寫回。
+    # group／atomic 以既有值為準（前端送的不採用），「排」欄位清空。
+    explicit = ws.precedence_mode == precedence.MODE_EXPLICIT
+    kept_edges = await precedence.load_edges(session, worksheet_id) if explicit else []
+    if explicit:
+        precedence.apply_explicit_level(payload.rows, await precedence.explicit_group_keys(session, worksheet_id))
+
     # 整份取代（cascade 連帶刪 cycle/level）
     await session.execute(delete(WiRow).where(WiRow.worksheet_id == worksheet_id))
     await session.flush()
@@ -314,6 +322,8 @@ async def save_worksheet(
         distance_status_of=lambda r: _distance_status_for_save(r, prior.get(r.id), prior_cycles.get(r.id)),
     )
     await session.flush()
+    if explicit:
+        await precedence.restore_edges(session, worksheet_id, kept_edges, {r.id for r in payload.rows})
     await _record_save(session, worksheet_id, before_views, await row_views(session, worksheet_id),
                        actor=edited_by or "unknown", stage=record_stage)
     return await finalize_content_change(session, ws, edited_by=edited_by)
@@ -527,6 +537,10 @@ async def read_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
     wrs = (await session.execute(select(WiRow).where(WiRow.worksheet_id == worksheet_id).order_by(WiRow.seq_no))).scalars().all()
     rows: list[dict[str, Any]] = []
     total = 0.0
+    explicit = ws.precedence_mode == precedence.MODE_EXPLICIT
+    edges = [{"wi_row_id": str(a), "pred_wi_row_id": str(b)}
+             for a, b in sorted(await precedence.load_edges(session, worksheet_id), key=lambda p: (str(p[0]), str(p[1])))
+             ] if explicit else []
     for wr in wrs:
         cyc = (await session.execute(select(MostCycle).where(MostCycle.wi_row_id == wr.id))).scalar_one_or_none()
         lv = (await session.execute(select(LevelEntry).where(LevelEntry.wi_row_id == wr.id))).scalar_one_or_none()
@@ -588,6 +602,8 @@ async def read_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
         lp = await session.get(LevelPolicyVersion, ws.level_policy_version_id)
         level_policy = level_summary(lp)
     return {"worksheet_id": worksheet_id, "status": ws.status, "rows": rows, "total_tmu": total,
+            # ADR-046：工序關係來源與（explicit 時的）前置線；進 content_hash 與 LB 投影，不在 WorksheetReadOut 對外
+            "precedence_mode": ws.precedence_mode, "precedence_edges": edges,
             "normal_seconds": normal_seconds, "allowance_percent": allowance, "standard_seconds": standard_seconds,
             "default_rule_set": default_rule_set,
             "modeling_policy": modeling_policy,
@@ -731,6 +747,7 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
                            allowance_percent=ws.allowance_percent, status="draft",
                            revision_no=1, content_hash=None,
                            distance_check_required=ws.distance_check_required,
+                           precedence_mode=ws.precedence_mode,  # 畫面位置在下面換成新列 id 後補上
                            # 另存新檔沿用同一版 SKU 設置（距離與歸區的依據不變）
                            layout_version_id=ws.layout_version_id,
                            default_fixture_zone_id=ws.default_fixture_zone_id,  # 同一版設置的預設治具（ADR-043 D2）
@@ -754,8 +771,10 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
         t = merged.get(v) if v is not None else None
         return t if t is not None and vk.allowed(f, keeper_kind.get(t, "")) else v
 
+    new_id_of: dict[uuid.UUID, uuid.UUID] = {}
     for wr in wrs:
         new_row_id = uuid.uuid4()
+        new_id_of[wr.id] = new_row_id
         await rr.record(session, row_id=new_row_id, worksheet_id=new_ws.id, stage="input", outcome="done",
                         actor=actor or "unknown", ref_id=wr.id, detail={"source": "clone", "from_worksheet": str(ws.id)})
         session.add(WiRow(id=new_row_id, worksheet_id=new_ws.id, seq_no=wr.seq_no,
@@ -790,6 +809,7 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
                                    general_role=lv.general_role, merge_lock=lv.merge_lock,
                                    action_type=lv.action_type, machine_unattended=lv.machine_unattended))
     await session.flush()
+    await precedence.copy_to_clone(session, ws, new_ws, new_id_of)
     # clone 內容 hash 在首次讀取／儲存前可為空；採源內容再算一次供診斷
     out_src = await read_worksheet(session, new_ws.id)
     ch = content_hash_from_read(out_src)

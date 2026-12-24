@@ -221,6 +221,8 @@ function install(page: Page, fake: FakeDistance) {
       return json(route, { worksheet_id: WS, status: 'approved' })
     }
     if (path === `/api/v2/worksheets/${WS}`) return json(route, fake.worksheet())
+    if (path === `/api/v2/worksheets/${WS}/precedence`)
+      return json(route, { mode: 'explicit', edges: [], groups: [], atomics: [], layout: null, revision_no: 1, derive_issue: null })
     if (path === `/api/v2/worksheets/${WS}/drafts`) return json(route, { worksheet_id: WS, items: [] })
     if (path === '/api/v2/wi-ai/status') return json(route, { enabled: false, available: false })
     if (path === '/api/v2/minimost/calculate')

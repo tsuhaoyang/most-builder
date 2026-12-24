@@ -115,7 +115,7 @@ function resolveI18n(i18nOrT?: I18nInstance | TFunction): I18nInstance {
   if (!i18nOrT) return i18nDefault
   // t 函式：react-i18next 的 t 上掛有 `.i18n`（綁定當前 locale）。
   const maybeT = i18nOrT as TFunction & { i18n?: I18nInstance }
-  if (typeof maybeT === 'function' && maybeT.i18n) return maybeT.i18n
+  if (typeof maybeT === 'function') return maybeT.i18n ?? i18nDefault  // react-i18next 17 的 t 不一定帶 .i18n
   // 已是 i18n 實例。
   return i18nOrT as I18nInstance
 }

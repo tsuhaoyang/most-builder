@@ -57,5 +57,8 @@ W_SEGMENT_SPLIT_BY_QUANTITY = "W_SEGMENT_SPLIT_BY_QUANTITY"  # ADR-044：cub 內
 # 有列填 fixed_station：LB 只在求解請求把每線站數定死（最少＝最多）時才照辦（LB 回覆 §7 第 5 點）
 W_FIXED_STATION_NEEDS_FIXED_COUNT = "W_FIXED_STATION_NEEDS_FIXED_COUNT"
 
+# ADR-046（explicit 模式）：SIMO 從屬列或 General 列匯出時不單獨列出，接在它上面的進線／出線改接到前後動作
+W_PRECEDENCE_ON_SKIPPED_ROW = "W_PRECEDENCE_ON_SKIPPED_ROW"
+
 ALL_E_CODES = tuple(v for k, v in sorted(globals().items()) if k.startswith("E_"))
 ALL_W_CODES = tuple(v for k, v in sorted(globals().items()) if k.startswith("W_"))

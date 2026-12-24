@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { useLevelStore } from '../level-system/store'
+import { usePrecedenceStore } from '../level-system/precedenceStore'
 
 /** Level／LB 標記的快照（levelMap、groupMeta、workerCubMeta）；用來判斷 level 有沒有未存檔的修改。 */
 export function levelSnapshot(): string {
@@ -41,6 +42,8 @@ export interface Row {
   distanceStatusChanged?: boolean
   /** 原話（唯讀；`wi_rows.source_text`）。存檔不帶：後端以既有值為準 */
   sourceText?: string | null
+  /** 同一句原話拆出來的列共用的鍵（唯讀；`wi_rows.source_group_key`）。工序關係畫面用它分組 */
+  sourceGroupKey?: string | null
   sourceRowNo?: number | null
 }
 
@@ -93,11 +96,12 @@ export const useWiStore = create<WiState>((set, get) => ({
   }),
   levelOnlyUnsaved: () => {
     const s = get()
-    return !s.dirty && s.levelBaseline !== null && s.levelBaseline !== levelSnapshot()
+    return !s.dirty && ((s.levelBaseline !== null && s.levelBaseline !== levelSnapshot()) || usePrecedenceStore.getState().isDirty())
   },
+  // ADR-046：工序關係（線／group／atomic）的未存修改也算
   hasUnsaved: () => {
     const s = get()
-    return s.dirty || (s.levelBaseline !== null && s.levelBaseline !== levelSnapshot())
+    return s.dirty || (s.levelBaseline !== null && s.levelBaseline !== levelSnapshot()) || usePrecedenceStore.getState().isDirty()
   },
   updateRows: (patch) => set((s) => ({ rows: s.rows.map(patch), dirty: true })),
   setRevisionMeta: ({ revisionNo, contentHash }) =>

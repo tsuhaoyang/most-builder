@@ -47,7 +47,13 @@ def input_hash_for_rows(rows: list[level_engine.LevelRow]) -> str:
 async def load_level_rows_for_worksheet(
     session: AsyncSession, worksheet_id: uuid.UUID
 ) -> list[level_engine.LevelRow]:
-    """自 DB 組 engine LevelRow（權威：LevelEntry.raw_seconds × coefficient）。"""
+    """自 DB 組 engine LevelRow（權威：LevelEntry.raw_seconds × coefficient）。
+
+    explicit 模式（ADR-046）沒有「排」，R1–R9 不適用：回空清單（驗證恆通過、input_hash 為空清單的雜湊）。
+    """
+    ws = await session.get(MostWorksheet, worksheet_id)
+    if ws is not None and ws.precedence_mode == "explicit":
+        return []
     wrs = (
         await session.execute(
             select(WiRow).where(WiRow.worksheet_id == worksheet_id).order_by(WiRow.seq_no)
@@ -183,6 +189,11 @@ async def assert_publishable(session: AsyncSession, worksheet_id: uuid.UUID) -> 
     ws = await session.get(MostWorksheet, worksheet_id)
     if ws is None:
         raise WorksheetNotFound(str(worksheet_id))
+
+    # ADR-046：explicit 工時表沒有 R1–R9，改驗前置圖本身（環、atomic 跨 group、列不屬於本表…）
+    from ddm_v2.services.v2.precedence_service import assert_explicit_graph_valid
+
+    await assert_explicit_graph_valid(session, worksheet_id)
 
     if ws.level_policy_version_id is None:
         raise ConflictError(

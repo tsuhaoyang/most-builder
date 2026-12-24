@@ -62,7 +62,8 @@ test.describe('WP12 LB projection tags UI', () => {
 
   test('deep: toggleOffline propagates across same wcub members (DEV store hook)', async ({ page }) => {
     await page.goto('/')
-    const hasHook = await page.evaluate(() => !!(window as unknown as Record<string, unknown>).__ddmTest)
+    // 掛勾在 main.tsx 以動態 import 安裝，load 完的當下可能還沒好
+  const hasHook = await page.waitForFunction(() => !!(window as unknown as Record<string, unknown>).__ddmTest, undefined, { timeout: 5000 }).then(() => true, () => false)
     test.skip(!hasHook, '需 dev server（import.meta.env.DEV）暴露 __ddmTest；preview build 不掛')
     const result = await page.evaluate(() => {
       const t = (window as unknown as { __ddmTest: { wiStore: { getState: () => Record<string, unknown> }; levelStore: { getState: () => Record<string, unknown> } } }).__ddmTest
@@ -87,7 +88,8 @@ test.describe('WP12 LB projection tags UI', () => {
 
   test('reverse: freq>1 row assigned to wcub is blocked client-side (DEV store hook)', async ({ page }) => {
     await page.goto('/')
-    const hasHook = await page.evaluate(() => !!(window as unknown as Record<string, unknown>).__ddmTest)
+    // 掛勾在 main.tsx 以動態 import 安裝，load 完的當下可能還沒好
+  const hasHook = await page.waitForFunction(() => !!(window as unknown as Record<string, unknown>).__ddmTest, undefined, { timeout: 5000 }).then(() => true, () => false)
     test.skip(!hasHook, '需 dev server 暴露 __ddmTest；preview build 不掛')
     const result = await page.evaluate(() => {
       const t = (window as unknown as { __ddmTest: { wiStore: { getState: () => Record<string, unknown> }; levelStore: { getState: () => Record<string, unknown> } } }).__ddmTest

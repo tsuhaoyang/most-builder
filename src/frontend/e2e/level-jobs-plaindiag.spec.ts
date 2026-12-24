@@ -122,3 +122,25 @@ test('plainDiag: fixed_station 兩碼帶站號清單；W 無 wi_row_id 時句首
   expect(w).toContain('產線平衡只有在求解時')
   expect(w).toContain('2')
 })
+
+test('plainDiag: W_PRECEDENCE_ON_SKIPPED_ROW 依 reason 取白話句（兩語），不退回後端 message', () => {
+  const tFor = (plain: Plain) => (key: string, opts?: Record<string, unknown>): string => {
+    let s = plain[key.replace(/^levelSystem\.plain\./, '')]
+    if (s === undefined) return key
+    for (const [k, v] of Object.entries(opts ?? {})) s = s.replace(new RegExp(`{{${k}}}`, 'g'), String(v))
+    return s
+  }
+  const diag = (reason: string): LbReportDiag => ({
+    code: 'W_PRECEDENCE_ON_SKIPPED_ROW', wi_row_id: 'r1', message: 'BACKEND', params: { wi_row_id: 'r1', reason },
+  } as LbReportDiag)
+  const step = () => '第 3 步'
+  const zh = tFor(zhPlain); const e = tFor(enPlain)
+  expect(plainDiag(zh, diag('simo'), step)).toContain('跟別的動作同時做的')
+  expect(plainDiag(zh, diag('general'), step)).toContain('通用動作')
+  for (const r of ['simo', 'general']) {
+    expect(plainDiag(zh, diag(r), step)).toContain('接在它上面的線會改接到前後動作')
+    expect(plainDiag(zh, diag(r), step)).not.toContain('BACKEND')
+    expect(plainDiag(e, diag(r), step)).not.toContain('BACKEND')
+    expect(plainDiag(e, diag(r), () => 'Step 3')).not.toMatch(/[\u4e00-\u9fff]/)
+  }
+})

@@ -153,6 +153,19 @@ Kahn 拓撲排序，就緒集合以 `seq_no` 最小者優先（~~`(seq_no, part_
 ### 5.10 浮動偵測
 非 general、無前置、無後繼 → `W_FLOATING_TASK`。
 
+### 5.11 explicit 模式（明確前置圖；ADR-046，2026-12-24，依審查建議，Howard 授權）
+
+工時表的 `precedence_mode='explicit'` 時，前置不再由排（level）推導，§5.1、§5.3–§5.5 不適用；**§5.2、§5.6–§5.10 照舊**。
+
+- **輸入**：每個 motion 的 `preds`（要先做完的 motion，來自 `wi_row_predecessors`）。DAG，多分支，可跨 cub。`cub`＝`countersignature`、`wcub`＝`worker_cub`，編號 1..8999，輸出的 `group`／`atomic_group` 欄照 §6。
+- **不跑 level gate**（沒有 `E_LEVEL_INVALID`、`E_LEVEL_DISCRETE_UNSUPPORTED`）、**不建 chain**、**不做傳遞縮減**：使用者拉什麼線，`predecessors` 就是什麼。
+- **不輸出的節點被跨過去**：SIMO 從屬列不輸出（§2），General 不帶前置、也不當別人的前置（§5.7）。經過它們的線改接：`A → G → B`（G 是 General 或 SIMO 從屬列）輸出 `A → B`；跨過去後出現的自環去掉。SIMO 配對的主列不落盤，所以不是「重導到主列」而是「跨過去」。
+- **被跨過去的列要讓使用者知道**：SIMO 從屬列或 General 列若有進線或出線，報 `W_PRECEDENCE_ON_SKIPPED_ROW`（警告、不擋；`params.wi_row_id`、`reason`＝`simo`／`general`，§8.1）。
+- **編號**：§5.9 的 Kahn 不變，`task_id` 保證前置小於自己；資料有環時回 `E_TASK_GRAPH_INVALID`（`reason=cycle`）。`PUT` 已擋環，這是資料被繞過 API 修改時的最後一道。
+- **匯出前檢查**（§7、§8.1）全部照跑，其中 `E_ATOMIC_CROSS_GROUP`、`E_GENERAL_IN_GROUP`、`E_TASK_GRAPH_INVALID` 對 explicit 仍有效。
+- **報告**：沒有 chain，`H_LOT_RUN_SEGMENT` 提示不產生。
+- level 模式與 explicit 模式對**同一份資料**的匯出必須逐位元相同（轉換前的投影邊就是轉換後存的線）；黃金 fixture 兩種模式都釘住。
+
 ---
 
 ## 6. 欄位契約（輸出 20 欄，順序凍結）
@@ -237,6 +250,7 @@ Kahn 拓撲排序，就緒集合以 `seq_no` 最小者優先（~~`(seq_no, part_
 | `W_NB_UNSUPPORTED` | nb 標記被丟棄 | 等 LB 支援 |
 | `W_FLOATING_TASK` | §5.10 | 確認是否漏標依賴 |
 | `W_SIMO_COLLAPSED` | 有 SIMO 從屬列被略過 | ~~過渡方案 D15~~ **定案（LB ADR-023 D10 暫緩）** |
+| `W_PRECEDENCE_ON_SKIPPED_ROW`（新，ADR-046，2026-12-24，依審查建議，Howard 授權） | 只在 explicit 模式：SIMO 從屬列或 General 列有「進線」或「出線」。這兩種列匯出時不單獨列出（§5.11），線改接到前後動作；`params`：`wi_row_id`、`reason`（`simo`／`general`） | 確認改接後的前後關係是你要的；不要就把線從該列移開 |
 | `W_ACTION_TYPE_FALLBACK` | 無 IE 標籤且附錄 A 推不出（無 slot 選項碼）→ `op` | 在 Level System 補動作標籤 |
 
 ~~已移除（ADR-044，2026-12-21，工具生命週期與拆列，依審查建議，Howard 授權）：`E_TOOL_NOT_RELEASED`、`E_TOOL_CROSS_CHAIN`、`E_TOOL_TWO_TOOLS`、`E_TOOL_FREQ_AND_REPEAT`、`E_TOOL_FRACTIONAL_FREQUENCY`、`E_TOOL_ACQUIRE_REPEAT`、`E_REPEAT_MIXED`、`E_REPEAT_NONCONTIGUOUS`、`E_REPEAT_NONLINEAR`、`E_TMU_DECOMPOSITION`、`E_TOOL_ACQUIRE_DURATION_MISMATCH`、`E_TOOL_RELEASE_DURATION_MISMATCH`、`E_TOOL_ID_SHARED_ACROSS_LOT`、`E_SPLITTABLE_CONFLICT`、`E_ATOMIC_ON_TOOL_MOTION`、`W_TOOL_FREQ_ALL_CYCLIC`、`W_TOOL_NAME_EN_MISSING`、`W_GENERAL_WITH_TOOL`。~~
@@ -276,6 +290,7 @@ Kahn 拓撲排序，就緒集合以 `seq_no` 最小者優先（~~`(seq_no, part_
 - **加欄**（尾端、LB 忽略）＝ minor（v1.x），仍須同步 LB 契約「保留欄位」表。**改名／改序／改語意／刪欄**＝ major（v2），須新 ADR ＋ LB 端同步落地後才切換。
 - **v1.2 的升版屬「追上 LB 已落地的格式」（catch-up）**：LB 已在自己的上傳格式把 `p2` 改名為 `freeze_worker_count` 並定了欄序，MOST 為對齊而改名、改序，依上條字面是 major；Howard 2026-12-17 授權記為 minor v1.2，理由是 LB 早已採用此格式（LB 不再認得 `p2` 表頭），MOST 只是補上，沒有任何值或語意由 MOST 單方改動，也沒有「LB 端同步落地後才切換」的先後問題。此為單次例外，依據見 [ADR-035](../decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md) 追記；之後 MOST 單方改名／改序仍照上條走 major。
 - **v1.3 的升版（2026-12-21，ADR-044，v1.2 → v1.3，依審查建議，Howard 授權）**：刪欄（`adjustable`／`tool_id`／`tool_action`／`divisible`）＋ 粒度改變（一個 motion 一列），依上條字面是 major；同樣屬「追上 LB 已落地的格式」：LB 在 2026-11-22～24 已退役這 4 欄，v1.3.0 讀到只記一則 WARN 並忽略，MOST 不改任何值的語意，只是不再送 LB 已不處理的欄、不再拆 LB 已不處理的工具列。LB 回覆（`LB_REPLY_MOST_LB_CSV_V1_3.md` Q1、Q2）確認 LB 沒有任何地方依賴被刪的欄或拆列。已核准版本重新匯出時結果會不同（task 數變少）。此為第二次這類例外，之後 MOST 單方刪欄、改名、改序仍照上條走 major。
+- **explicit 模式（2026-12-24，ADR-046）不升版**：欄位、欄序、每欄語意都沒動，只有 `predecessors` 的產生來源不同（§5.11）。
 - 表頭凍結測試（實作書 WP10）是升版的唯一開關；v1.2 起另有 `test_columns_equal_the_lb_upload_format_copy` 比對 LB 欄位定義複本（v1.3：LB master `354ab287`）。
 
 ---

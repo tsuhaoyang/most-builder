@@ -125,6 +125,11 @@ const errorsEn: ErrorCatalog = {
   SERVICE_UNAVAILABLE: 'The service is temporarily unavailable; please try again later',
   PAYLOAD_TOO_LARGE: 'The uploaded content is too large',
   INTERNAL_ERROR: 'An internal error occurred; please try again later',
+  // ── Explicit precedence graph (ADR-046) ──────────────────────────────────
+  PRECEDENCE_CYCLE: 'These steps wait for each other in a loop; remove one of the lines',
+  ATOMIC_CROSS_GROUP: 'An atomic group can only contain steps from one group',
+  PRECEDENCE_ROW_UNKNOWN: 'A line or group refers to a step that is not in this worksheet; reload and try again',
+  PRECEDENCE_GROUP_INVALID: 'Invalid group: wrong key format, duplicate key, or a step placed in two groups',
   // ── LB projection export (ADR-035 WP8) ──────────────────────────────────
   LB_EXPORT_BLOCKED: 'LB export blocked: {{count}} issue(s) must be fixed first (see report)',
   LB_WRITEBACK_CONTRACT_MISMATCH: 'Line-balancing writeback contract version mismatch; cannot read (LB update needed)',

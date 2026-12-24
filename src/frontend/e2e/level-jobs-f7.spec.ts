@@ -5,6 +5,7 @@
  * 需 dev server（__ddmTest, import.meta.env.DEV）。
  */
 import { test, expect, type APIRequestContext } from '@playwright/test'
+import { openSection } from './sections'
 
 const AUTH = { 'X-Username': 'IEC141289' }
 const WS = '55555555-5555-5555-5555-555555555555'
@@ -20,7 +21,8 @@ test('作業 column binds to row.wiGroup + datalist for reuse', async ({ page, r
     json: [{ source_text: '鎖螺絲', target_text: 'Fasten screws', state: 'machine' }] }))
   const wsId = ((await (await request.post(`/api/v2/worksheets/${WS}/clone`, { headers: AUTH })).json()) as { new_worksheet_id: string }).new_worksheet_id
   await page.goto('/')
-  const hasHook = await page.evaluate(() => !!(window as unknown as Record<string, unknown>).__ddmTest)
+  // 掛勾在 main.tsx 以動態 import 安裝，load 完的當下可能還沒好
+  const hasHook = await page.waitForFunction(() => !!(window as unknown as Record<string, unknown>).__ddmTest, undefined, { timeout: 5000 }).then(() => true, () => false)
   test.skip(!hasHook, '需 dev server 暴露 __ddmTest')
 
   // 設 activeWs（'wi' 分頁需要）+ 切工作台分頁
@@ -43,6 +45,9 @@ test('作業 column binds to row.wiGroup + datalist for reuse', async ({ page, r
     return { a: (a as { id: string }).id, b: (b as { id: string }).id }
   })
 
+  // 工時表與作業大綱在步驟 4 的分區裡（ADR-041），先展開
+  await page.getByTestId('ws-step-4').click()
+  await openSection(page, 'table')
   // 待輸入列的作業欄
   const cell = page.getByTestId(`row-wi-group-${ids.b}`)
   await cell.waitFor({ timeout: 10000 })
@@ -61,6 +66,7 @@ test('作業 column binds to row.wiGroup + datalist for reuse', async ({ page, r
   expect(hasOption).toBeGreaterThan(0)
 
   // 作業大綱（由 rows.wiGroup 推導）：現在應有兩個作業
+  await openSection(page, 'outline')
   await expect(page.getByTestId('job-outline')).toBeVisible()
   await expect(page.locator('[data-testid="job-outline-row"]')).toHaveCount(2)
   await expect(page.getByTestId('job-outline-en')).toHaveCount(1)

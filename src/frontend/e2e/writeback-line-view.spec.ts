@@ -66,17 +66,19 @@ test('line view shows LB actual result + apply offline（件數兩條路徑）',
   // 進該工序表的產線視角。第二次 import 後要重載頁面（react-query 快取），而重載會清掉
   // active worksheet 與分頁狀態——所以整段要能重跑，不能只 reload 了事。
   await page.goto('/')
-  const hasHook = await page.evaluate(() => !!(window as unknown as Record<string, unknown>).__ddmTest)
+  // 掛勾在 main.tsx 以動態 import 安裝，load 完的當下可能還沒好
+  const hasHook = await page.waitForFunction(() => !!(window as unknown as Record<string, unknown>).__ddmTest, undefined, { timeout: 5000 }).then(() => true, () => false)
   test.skip(!hasHook, '需 dev server 暴露 __ddmTest')  // 條件在本 test 內不變，只檢一次——放進 openLineView
   // 的話，第二次呼叫觸發 skip 會把「路徑一已驗完、路徑二沒驗」整支標成 skipped，讀起來像沒問題
   const openLineView = async () => {
     await page.goto('/')
+    await page.waitForFunction(() => !!(window as unknown as Record<string, unknown>).__ddmTest)
     await page.evaluate((id) => {
       const t = (window as unknown as { __ddmTest: { workspace: { getState: () => { setActiveWs: (i: string) => void } } } }).__ddmTest
       t.workspace.getState().setActiveWs(id)
       window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'level' }))
     }, wsId)
-    await page.locator('[data-testid^="job-card-"]').first().waitFor({ timeout: 10000 })
+    await page.locator('[data-testid^="node-"]').first().waitFor({ timeout: 10000 })
     await page.getByTestId('subview-line').click()
     await expect(page.getByTestId('writeback-panel')).toBeVisible({ timeout: 10000 })
   }
