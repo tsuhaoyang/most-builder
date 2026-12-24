@@ -108,6 +108,7 @@ MOST→LB 匯出的語意以 [MOST_LB_DATA_CONTRACT_SPEC.md](lb-integration/MOST
 | [IE 審查](lb-integration/IE_REVIEW_MOST_LB_CONTRACT.md) | H1–H6 缺口審查；H2/H3/H6 已解 | 📌 |
 | [ADR-036](decisions/ADR-036-lb-writeback-consumption.md) | LB 回寫消費：唯讀快照＋屬性回流走正門（只回流 offline） | 🟢 accepted（2026-09-18；三取捨 2026-09-17 裁決；D6「件數」一條待整合架構師修訂） |
 | [ADR-045](decisions/ADR-045-splittable-atomic-groups.md) | 可分給多人的 wcub（對齊 LB ADR-058）：逐條對照、`source_wi_row_id` 共用、自動包取代自動開 lot、decompose 擴大、待 LB／Howard 決定清單 | 🟡 proposed（2026-12-21，草稿；僅文件） |
+| [ADR-046](decisions/ADR-046-explicit-precedence-graph.md) | 明確前置圖：工序關係改成使用者建 group（cub）→ atomic group（wcub）→ 拉線，每個動作直接存要先做完哪些動作；只擋環與 atomic 跨 group；匯出直接用線；level 模式保留，附轉換腳本 | 🟢 已實作（前後端；核可 2026-12-22，實作 2026-12-24） |
 | [LB 回寫消費實作書](lb-integration/LB_WRITEBACK_CONSUMPTION_IMPLEMENTATION_SPEC.md) | 消費 `lb-most-writeback-v1`：資料模型、LB client、解析/聚合/差異、五端點、apply-offline、作業版產線視角 | ✅ 已落地（feature/lb-writeback，`6e1d139`..`79d8e4f`；B1–B6＋F1–F4，fixture 由 LB `aac992f` 實跑；真機端到端複驗、座標格式驗證、件數語意見 ADR-036 §5） |
 
 ## 架構決策

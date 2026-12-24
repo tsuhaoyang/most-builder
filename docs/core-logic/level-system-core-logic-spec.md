@@ -6,6 +6,8 @@
 **目的：** 把 Level System 的核心邏輯，從 User 指定的權威來源（工作表2 教學檔案）逐項整理成詳細報告，供系統設計與核心邏輯驗證 script/skill 使用。
 **搭配文件：** [minimost-sequence-model-core-logic-spec.md](./minimost-sequence-model-core-logic-spec.md)（上游：提供方法步與動作時間）
 
+> **註記（2026-12-24，ADR-046，依審查建議，Howard 授權）**：工序關係新增 `explicit` 模式——使用者建 group（cub）→ atomic group（wcub）→ 在圖上拉線，每個動作直接存要先做完哪些動作（[ADR-046](../decisions/ADR-046-explicit-precedence-graph.md)）。**本文件描述的是 `level` 模式**（既有工時表、R1–R9、`most_engine/level.py` 都不變）；`explicit` 模式的工時表**沒有「排」**：`level`／`ascription`／`parent_countersignature`／`order`／`number` 清空，R1–R9 不適用，不報 level 錯，sub 不存在、cub 就是 group、worker_cub 就是 atomic group。LB 匯出兩種模式的對應見 [Spec §5.11](../lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md)。
+
 ---
 
 ## 0. 來源資料與權威層級

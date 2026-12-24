@@ -47,6 +47,7 @@
 | [ADR-043-object-categories-and-roles.md](ADR-043-object-categories-and-roles.md) | **物件分三類、角色與物件分開**：零件／工具／地點，一個物件只歸一次區；零件當從哪裡或到哪裡用治具區座標；區域改四種（拿掉組裝區）；AI 推定的位置不採用、留空；同 SKU 新版本只處理新物件 | 🟢 accepted（2026-12-20） |
 | [ADR-044-lb-csv-v1-3-no-tool-split.md](ADR-044-lb-csv-v1-3-no-tool-split.md) | **LB CSV v1.3**：不再拆工具動作（一個 motion 一列）、拿掉 LB 已退役的 4 欄（20 欄）、匯出前檢查前置圖；數量欄等 LB C 批 | 🟢 accepted（2026-12-21） |
 | [ADR-045-splittable-atomic-groups.md](ADR-045-splittable-atomic-groups.md) | **可分給多人的 wcub**（對齊 LB ADR-058）：wcub 加「可分」旗標與套別／套數／每套次數、成員分「每套做」與「每人一次」、重複 N 可切三列、`frequency>1` 自動包成單成員可分 wcub 取代自動開 lot；取代 ADR-044 的 `source_wi_row_id` 唯一與 `segment`／`qty_scope`／`duration_basis`；契約升 `most-lb-csv-v2.0` | 🟡 proposed（2026-12-21，待 LB 與 Howard） |
+| [ADR-046-explicit-precedence-graph.md](ADR-046-explicit-precedence-graph.md) | **明確前置圖**：工序關係不再由排（level）推導，改成每個動作（wi_row）直接存要先做完哪些動作（`wi_row_predecessors`），group＝cub、atomic＝wcub；只擋環與 atomic 跨 group；匯出直接用線（不做傳遞縮減）；`precedence_mode` level／explicit 並存，附轉換腳本（逐份比對匯出等價） | 🟢 已實作（前後端；核可 2026-12-22，實作 2026-12-24） |
 
 ## 狀態說明
 

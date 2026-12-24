@@ -146,16 +146,28 @@ domains:
       - "src/ddm_v2/most_engine/level.py"
       - "src/ddm_v2/services/v2/level_validation_service.py"
       - "src/ddm_v2/models/v2/level_validation.py"
+      # ADR-046：明確前置圖（工序關係改成拉線；level 模式並存）
+      - "src/ddm_v2/services/v2/precedence_service.py"
+      - "src/ddm_v2/api/routes/v2/precedence.py"
+      - "src/ddm_v2/schemas/v2/precedence.py"
+      - "migrations/versions_v2/v2_0065_explicit_precedence.py"
+      - "scripts/convert_precedence_to_explicit.py"
       # e2e：lb_tags 還原與 LB 標記 UI
       - "src/frontend/e2e/level-hydrate-tags.spec.ts"
       - "src/frontend/e2e/wp12-*.spec.ts"
     docs:
       - docs/core-logic/level-system-core-logic-spec.md
       - docs/decisions/ADR-028-most-engine-boundary-validation-and-single-authority.md
-    keywords: [level system, r1, r9, 層級, main, sub, cub, nb, ascription, countersignature, 巢狀, 難度係數]
+      - docs/decisions/ADR-046-explicit-precedence-graph.md
+    keywords: [level system, r1, r9, 層級, main, sub, cub, nb, ascription, countersignature, 巢狀, 難度係數, precedence, 前置, 拉線, explicit, wi_row_predecessors, atomic group]
     invariants:
       - level 驗證權威在 most_engine/level.py；R1–R9 規則不得在服務層另立分支
       - 同一 top-level chain 的成員 level 字串一致；非鏈首成員 ascription／level 為 null
+      - '工序關係有兩種模式（`most_worksheets.precedence_mode`，2026-12-24，ADR-046，依審查建議，Howard 授權）：`level`（既有，由排推導，R1–R9 照舊）與 `explicit`（每列直接存要先做完哪些動作，`wi_row_predecessors`；DAG、多分支、可跨 group）。explicit 模式**只擋兩件事**：環（`PRECEDENCE_CYCLE`）與 atomic group 成員不在同一個 group（`ATOMIC_CROSS_GROUP`），外加資料完整性（列屬於本工時表 `PRECEDENCE_ROW_UNKNOWN`、key 格式／重複歸屬 `PRECEDENCE_GROUP_INVALID`）；不自動連線、不建議、不清多餘線、不做傳遞縮減。`PUT /precedence` 的順序：存在 → 草稿（找不到版本或狀態不是 draft 一律擋，fail-closed）→ revision CAS（取鎖，409）→ 鎖後再確認草稿 → `validate_graph`（422）；請求有規模上限（edges ≤ 50000、groups／atomics ≤ 9000、members ≤ 5000、key ≤ 12 字、`expected_revision_no` ≤ 2147483647）；畫面位置的 key 只收 `cubN`／`wcubN`／`row:<uuid>`。核准 gate（`assert_publishable`）對 explicit 工時表重跑 `validate_graph`（DB 裡的線與 group／atomic），不合就用既有錯誤碼擋'
+      - 'explicit 模式沒有 R1–R9：`load_level_rows_for_worksheet` 回空清單，不報 level 錯；group／atomic 沿用 `countersignature`（`cub1..8999`）與 `worker_cub`（`wcub1..8999`），`level`、`ascription`、`parent_countersignature`、`order_in_group`、`number`、`number_count` 存進 explicit 時清空、整份存檔時一律清空，`offline`／`station_pin`／`is_general`／`machine_unattended` 等屬性不動'
+      - '前置線掛在 `wi_rows` 上，整份存檔「刪光列再以同 id 重建」會 CASCADE 刪線：explicit 模式存檔必須在刪列前取出線、重建後寫回；group／atomic 以資料庫既有值為準，不採前端送來的值（`precedence_service.restore_edges`／`apply_explicit_level`）。另存新檔複製模式、線（舊→新列 id）、畫面位置'
+      - '`content_hash`：explicit 模式計入模式與排序後的線，level 模式不加鍵（既有工時表雜湊不變）；`precedence_layout`（畫面位置）不計入、`PUT /precedence/layout` 不 bump revision'
+      - 'level→explicit 轉換不可逆（level 欄位清空）；`scripts/convert_precedence_to_explicit.py` 逐份比對轉換前後的 LB 匯出，不同就整份回復並列出；凍結版本也轉、不 bump revision。例外與補充（2026-12-24，依審查建議，Howard 授權）：level 有錯且非草稿 → `SKIPPED` 不動；wcub 成員都沒有 cub → 自動建新 cub（編號取未用最小值，輸出列出 `AUTO_CUB`，比對放寬為「除 group 欄外相同」）；成員分散在不同 cub 或只有部分在 cub → `NEEDS_REVIEW` 不動。執行前要先備份'
 
   - id: wi-workbench
     title: WI 工時表（worksheet／cycle／SIMO 配對／clone／revision）
@@ -379,6 +391,7 @@ domains:
       - "src/frontend/e2e/wp12-*.spec.ts"
       - "tests/contract/lb/**"                       # LB 上傳格式欄位定義複本與 General 字典比對（Spec §10；v1.3）
     docs:
+      - docs/decisions/ADR-046-explicit-precedence-graph.md
       - docs/lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md
       - docs/decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md
       - docs/lb-integration/LB_PROJECTION_IMPLEMENTATION_PLAN.md
@@ -388,6 +401,7 @@ domains:
     invariants:
       - CSV 20 欄名與順序凍結（`most-lb-csv-v1.3`；~~24 欄、`most-lb-csv-v1.2`~~ 已由 ADR-044 改為 20 欄，2026-12-21，依審查建議，Howard 授權）；任何變動＝contract_version 升版＋LB 契約同步（Spec §6/§7.8）。v1.2 起欄名與順序必須逐字等於 LB 的上傳格式（LB `TASK_CSV_COLUMN_DEFS`），MOST 不得自行增欄、改名、改序；MOST 端的複本是 `tests/contract/lb/lb_task_csv_columns.json`，LB 改欄時手動重抄再升版（Spec §7.9／§10，ADR-035 2026-12-17 追記，Howard 授權）
       - 黃金 fixture 投影後與 server_node_tasks.expected.csv 逐位元相等（~~tasks_out=34~~ tasks_out=24，一個 motion 一列，ADR-044）
+      - '工序關係有兩種來源（`ProjectionRow.precedence_mode`，2026-12-24，ADR-046，依審查建議，Howard 授權）：`level` 走既有 level gate＋chain＋傳遞縮減（行為與黃金 fixture 不變）；`explicit` 走 `project_explicit_precedence`——不跑 level gate、不建 chain、不做傳遞縮減，直接用每列的 `preds`。SIMO 從屬列與 General 不輸出為前置：它們的前置接到後繼（跨過去），去掉自環；Kahn 編號（`seq_no` 小者優先）保證 pred<own；有環 → `E_TASK_GRAPH_INVALID`（reason=cycle）。explicit 模式 `ProjectionResult.chains` 為空，`H_LOT_RUN_SEGMENT` 不產生。契約版本不變（欄位與語意沒動，只是 predecessors 的來源）。level→explicit 轉換後匯出必須逐位元相同（`test_golden_equivalence_level_vs_explicit`；自動建 cub 的工時表例外，除 group 欄外相同）。被跨過去的列要讓使用者知道：SIMO 從屬列或 General 列有進線或出線 → 警告 `W_PRECEDENCE_ON_SKIPPED_ROW`（`params.wi_row_id`、`reason`＝`simo`／`general`；只在 explicit 模式，不擋；2026-12-24，依審查建議，Howard 授權）。`project_rows` 收到混用 `precedence_mode` 的列丟 `ValueError`（呼叫端 bug，不默默選一邊）；explicit 模式仍擋 `E_ATOMIC_CROSS_GROUP`、`E_GENERAL_IN_GROUP`'
       - ~~E_TOOL_ID_SHARED_ACROSS_LOT 維持 E（擋匯出），降級條件＝LB feature/most-integration-phase2 合入 master 後~~ 已由 ADR-044 移除（工具生命週期與拆列整組刪除，2026-12-21，依審查建議，Howard 授權）
       - '工具（`kind=tool`）詞彙的英文名不由機器翻譯補：~~LB 匯出以 `name_en` 產生 tool_id（`lb_projection/tools.py`），未覆核的機器譯名不能進 LB。~~ ADR-044 起 LB 匯出不再產生 tool_id，這條排除的理由已不存在，行為維持不變，是否放開另行決定（2026-12-21，依審查建議，Howard 授權）。待本領域決定「只信已覆核譯名」再放開（ADR-040 V5 第二刀，2026-12-13，依審查建議，Howard 授權）。2026-12-17 追記（英文名稱反向翻成中文，依審查建議，Howard 授權；ADR-040 D4 追記二）：英文名稱的工具，`name_en` 是人給的原文、不是機器譯名，可翻成中文；tool_id 仍取原文，翻譯後第一次匯出時 tool_id 可能由 `tool_<key>` 變成原文的 snake_case'
       - '工具持有（tool-held）看 `kind == "tool"`（ADR-043 D1、§4，2026-12-20，ADR-043 D1–D3，依審查建議，Howard 授權）：詞彙被已核准或已退役版本的列用到時，~~不准改到或改離工具（409 `VOCAB_KIND_USED_BY_FROZEN`）~~ 改到或改離工具會另建一個新類別的同名正式詞彙給草稿版本用、舊的軟刪並記 `merged_into`、保留自己的類別給已凍結版本（`split_for_kind`；稽核 `kind_split`；2026-12-21，ADR-043 改類別另建，Howard 選 B），草稿裡用到它的格放不下新類別 → 409 `VOCAB_KIND_FIELD_CONFLICT`；工具不與零件、地點合併（`v2_0063`、候選合併、升格都一樣），工具只併工具；~~`lb_projection` 的 `VocabKind` 接受新舊值。~~（ADR-044 起投影層不讀詞彙類別，2026-12-21，依審查建議，Howard 授權。）改類別走 `PATCH /vocab/{id}` 帶 `kind`：候選 analyst、正式詞彙 approver（analyst 403；~~改到或改離工具會改變之後的匯出~~ ADR-044 起類別不影響 LB 匯出，權限規則不變）；歸區與新類別不符 → 409 `VOCAB_KIND_ZONES_CONFLICT`，帶 `clear_conflicting_zones` 才清，已凍結版本釘住的設置裡的不符歸區不清（標「需重新歸區」）；已凍結版本的 LB 匯出結果不變，由 `tests/contract/lb` 把關'
@@ -403,25 +417,29 @@ domains:
       - 任何把外部輸入拼進 LB URL 的路徑都要用 LB_ID_PATTERN（lb_client.py，^[A-Za-z0-9_-]{1,64}$）驗證——路由層 422 且不呼叫 LB、client 再擋一次（縱深）；只做 URL 編碼不夠（ADR-036 D7 追記）
 
   - id: job-ux
-    title: 作業版（Level System job-oriented UX，反投影）
-    anchors: [jobsFromStore, JobsShell, derive, buildNotices, applyBaseline, useLbPreview]
+    title: 工序關係畫面（ADR-046：建 group／atomic、拉線；匯出、產線視角、LB 回寫）
+    anchors: [PrecedencePage, precedenceLogic, precedenceStore, ExportPanel]
     paths:
       - "src/frontend/src/features/level-system/**"
-      # e2e 斷言的就是領域語意（2026-09-18 Howard：原本 map 對 e2e 零命中）。2026-09-21 由 `e2e/**`
-      # 收斂為本領域自己的 spec：全部命中 job-ux 會讓其他領域的 e2e 看起來「審過了」，比零命中更危險。
+      # e2e 斷言的就是領域語意；只列本領域自己的 spec（全部命中會讓其他領域的 e2e 看起來「審過了」）
+      - "src/frontend/e2e/precedence-*.spec.ts"
+      - "src/frontend/e2e/support/precedence.ts"
       - "src/frontend/e2e/level-jobs-*.spec.ts"
       - "src/frontend/e2e/level-hydrate-tags.spec.ts"
       - "src/frontend/e2e/writeback-*.spec.ts"
       - "src/frontend/e2e/ux-compliance.spec.ts"
       - "src/frontend/e2e/support/goldenReplica.ts"
     docs:
-      - docs/lb-integration/LEVEL_SYSTEM_JOB_UX_IMPLEMENTATION_SPEC.md
+      - docs/decisions/ADR-046-explicit-precedence-graph.md
       - docs/decisions/ADR-035-lb-projection-layer-and-motion-decomposition.md
-    keywords: [作業版, job-ux, jobs, 作業, reverse projection, 反投影, jobsshell, notices, baseline, preview, machine_unattended]
+      - docs/lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md
+    keywords: [工序關係, 前置圖, 拉線, group, atomic group, precedence, explicit, notices, 匯出, 產線視角, 回寫, machine_unattended]
     invariants:
-      - store（useLevelStore）為唯一真相；作業視圖是純函式反投影，動作寫回同一 store（不另存 t()／useRowNarr 產物）
-      - 作業版不接 LLM、不做關鍵字猜測；提示由投影資料的確定性規則產生（hints.py）
-      - 預覽走 dry-run 端點；hydrate/baseline 完成前不發預覽（避免 E_LEVEL_INVALID 閃錯）
+      - '畫面的唯一真相是 `usePrecedenceStore`（模型＝線、groupOf、atomicOf；位置另存）。所有邏輯（環、atomic 跨 group、自動建 group、位置、復原）在純函式 `precedenceLogic.ts`，不碰 React／網路；前端只擋環與 atomic 跨 group，與後端 `validate_graph` 同義，不自動連線、不提示多餘線（2026-12-24，ADR-046，依審查建議，Howard 授權）'
+      - '編輯在本地（含復原），按「儲存」才 `PUT /precedence`（整份取代、帶 `expected_revision_no`）；位置拖完 debounce 存 `PUT /precedence/layout`（不 bump revision）。動作的設定（離線、固定站、通用動作、機台）走整份存檔（levelMap），與線是兩條存檔路徑'
+      - '讀 level 模式的舊資料（`fromApi`）：atomic 的成員都沒有 group → 自動建一個新 group（編號取未用最小值，與 `scripts/convert_precedence_to_explicit.py` 同一套）並提示；成員分散在不同 group 或只有部分在 group → 拆掉該 atomic 並提示重建（`droppedAtomics`）。不得靜默改動使用者沒看到的關係'
+      - '通知（`notices.ts`）：E 碼擋匯出、W 碼提醒；後端 W/E 碼的白話句走 `levelSystem.plain.<CODE>`（zh-TW／en 對稱，ADR-032）；`W_PRECEDENCE_ON_SKIPPED_ROW` 依 `params.reason`（simo／general）選句。隱藏碼只列內部投影細節（`HIDDEN_W`）'
+      - '匯出預覽走 dry-run 端點（`POST …/export/lb-report/preview`）；載入完成前不發預覽。匯出語意以 MOST_LB_DATA_CONTRACT_SPEC 為準，畫面不另算'
 
   - id: i18n
     title: 雙語 UI／資料標籤與錯誤信封
