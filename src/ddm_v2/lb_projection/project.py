@@ -1,6 +1,7 @@
 """project：編排 level gate → precedence → quantity → emit → validator → report。
 
 資料流不可重排（實作書 §1）。公開 project_rows(rows, slot_inputs_by_row=None)。
+ADR-046：工時表是 explicit 模式（列的 `precedence_mode`）時，precedence 改走 `project_explicit_precedence`。
 ADR-044：一個 motion 一列（SIMO 從屬列 0 列），沒有工具拆列。
 """
 from __future__ import annotations
@@ -13,7 +14,13 @@ from ddm_v2.lb_projection.emit import LbTask, write_csv
 from ddm_v2.lb_projection.errors import E_TASK_GRAPH_INVALID, ProjectionError
 from ddm_v2.lb_projection.general_dictionary import general_action
 from ddm_v2.lb_projection.models import ProjectionRow
-from ddm_v2.lb_projection.precedence import Chain, PrecedenceError, build_chains, project_precedence
+from ddm_v2.lb_projection.precedence import (
+    Chain,
+    PrecedenceError,
+    build_chains,
+    project_explicit_precedence,
+    project_precedence,
+)
 from ddm_v2.lb_projection.quantity import normalize_group_quantities, plan_quantity
 from ddm_v2.lb_projection.validator import validate
 
@@ -38,8 +45,13 @@ def project_rows(
     # ── precedence：task_id 編號 ──
     # level gate（E_LEVEL_INVALID）與離散 level（E_LEVEL_DISCRETE_UNSUPPORTED）對編號是致命的
     # （無法產 task_id）→ 收進 errors 後早返（此時 tasks 為空）。其餘 E 走「收齊再擋」。
+    # ADR-046：explicit 模式直接用每列的 preds（不跑 level gate、沒有 chain）；level 模式行為不變。
+    modes = {r.precedence_mode for r in rows}
+    if len(modes) > 1:  # 同一份工時表的列必須同一個模式（adapter 由工時表帶入）；混用代表呼叫端有 bug
+        raise ValueError(f"rows 的 precedence_mode 不一致：{sorted(modes)}")
+    explicit = modes == {"explicit"}
     try:
-        task_id_map, edges = project_precedence(rows)
+        task_id_map, edges = project_explicit_precedence(rows) if explicit else project_precedence(rows)
     except PrecedenceError as pe:
         errors.append(pe.err)
         return ProjectionResult(csv_text="", tasks=[], errors=errors, warnings=warnings)
@@ -106,7 +118,8 @@ def project_rows(
     # 而有 E 碼的結果本來就不會被匯出（擋匯出）；tasks 仍回傳供報告／預覽使用。
     csv_text = "" if errors else write_csv(tasks)
     return ProjectionResult(
-        csv_text=csv_text, tasks=tasks, errors=errors, warnings=warnings, chains=build_chains(rows),
+        csv_text=csv_text, tasks=tasks, errors=errors, warnings=warnings,
+        chains=[] if explicit else build_chains(rows),
     )
 
 

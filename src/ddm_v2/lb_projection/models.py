@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 GeneralRole = Literal["take_unit", "scanner", "transport"]
+PrecedenceMode = Literal["level", "explicit"]
 
 
 class ProjectionCycle(BaseModel):
@@ -73,6 +74,10 @@ class ProjectionRow(BaseModel):
     cycle: ProjectionCycle
     level: ProjectionLevel
     lb_tags: ProjectionTags = Field(default_factory=ProjectionTags)
+    # ADR-046：工序關係來源。level＝由排推導（預設，既有行為）；explicit＝直接用 `preds`（要先做完的 wi_row_id）。
+    # 同一份工時表的列必須同值（由 adapter 從工時表的 precedence_mode 帶入）。
+    precedence_mode: PrecedenceMode = "level"
+    preds: list[str] = Field(default_factory=list)
 
 
 __all__ = [
@@ -81,4 +86,5 @@ __all__ = [
     "ProjectionTags",
     "ProjectionRow",
     "GeneralRole",
+    "PrecedenceMode",
 ]

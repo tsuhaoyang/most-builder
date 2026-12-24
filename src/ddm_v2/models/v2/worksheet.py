@@ -102,6 +102,10 @@ class MostWorksheet(Base, TimestampMixin):
     distance_check_required: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     last_edited_by: Mapped[str | None] = mapped_column(Text)
     last_edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # ADR-046（v2_0065）：工序關係來源。level＝由排（level_entries）推導（舊）；explicit＝wi_row_predecessors 的線
+    precedence_mode: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'level'"))
+    # ADR-046：畫面位置 {"cards": {key: {x, y}}}；不計入 content_hash，改它不 bump revision
+    precedence_layout: Mapped[dict | None] = mapped_column(JSONB)
 
     process_version: Mapped[ProcessVersion] = relationship(back_populates="worksheet")
     rows: Mapped[list[WiRow]] = relationship(back_populates="worksheet", order_by="WiRow.seq_no")
@@ -109,6 +113,7 @@ class MostWorksheet(Base, TimestampMixin):
     __table_args__ = (
         CheckConstraint(_STATUS_CK, name="status"),
         CheckConstraint("allowance_percent IS NULL OR allowance_percent >= 0", name="ck_most_worksheets_allowance_nonneg"),
+        CheckConstraint("precedence_mode IN ('level','explicit')", name="precedence_mode"),
     )
 
 
@@ -233,3 +238,24 @@ class LevelEntry(Base, TimestampMixin):
             name="general_role_enum",
         ),
     )
+
+
+class WiRowPredecessor(Base):
+    """明確前置圖的一條線（ADR-046）：`wi_row_id` 要等 `pred_wi_row_id` 做完才能做。
+
+    只在 `most_worksheets.precedence_mode='explicit'` 時有意義。不存傳遞縮減後的圖：使用者拉什麼就存什麼。
+    """
+
+    __tablename__ = "wi_row_predecessors"
+
+    worksheet_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("most_worksheets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    wi_row_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("wi_rows.id", ondelete="CASCADE"), primary_key=True
+    )
+    pred_wi_row_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("wi_rows.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+
+    __table_args__ = (CheckConstraint("wi_row_id <> pred_wi_row_id", name="no_self"),)

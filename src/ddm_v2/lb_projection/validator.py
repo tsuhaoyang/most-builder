@@ -8,6 +8,7 @@
 - fixed_station：W_FIXED_STATION_NEEDS_FIXED_COUNT（只在 LB 求解時每線站數定死才生效，提醒、不擋）
 - general：E_GENERAL_IN_GROUP、E_GENERAL_ROLE_MISSING、E_GENERAL_ROLE_ACTION_MISMATCH（模擬 LB 字典）
 - E_NARRATIVE_EN_MISSING、W_FLOATING_TASK、W_NB_UNSUPPORTED、W_SIMO_COLLAPSED
+- explicit 模式：W_PRECEDENCE_ON_SKIPPED_ROW（SIMO 從屬列／General 列帶線，匯出時被跨過去）
 
 收齊再擋：一次回傳全部 E 與 W（不拋第一個就停）；每筆帶 wi_row_id 或 params 內的 id（Spec §8）。
 """
@@ -37,6 +38,7 @@ from ddm_v2.lb_projection.errors import (
     W_FIXED_STATION_NEEDS_FIXED_COUNT,
     W_FLOATING_TASK,
     W_NB_UNSUPPORTED,
+    W_PRECEDENCE_ON_SKIPPED_ROW,
     W_SIMO_COLLAPSED,
     ProjectionError,
 )
@@ -65,6 +67,7 @@ def validate(
     _check_narrative(rows, errors)
     _check_floating(tasks, row_by_id, warnings)
     _check_nb_simo(rows, warnings)
+    _check_precedence_on_skipped(rows, warnings)
 
     return errors, warnings
 
@@ -357,6 +360,25 @@ def _check_nb_simo(rows, warnings) -> None:
             warnings.append(ProjectionError(W_NB_UNSUPPORTED, r.wi_row_id, "nb 標記被丟棄"))
         if r.simo_group_id:
             warnings.append(ProjectionError(W_SIMO_COLLAPSED, r.wi_row_id, "SIMO 從屬列被略過"))
+
+
+def _check_precedence_on_skipped(rows, warnings) -> None:
+    """ADR-046：explicit 模式下，SIMO 從屬列與 General 列不單獨輸出，帶在它們身上的線（進線或出線）會被改接到前後動作。
+
+    這是使用者在圖上明確拉的線被改寫，必須讓他知道（警告、不擋）。level 模式沒有「使用者拉的線」，不適用。
+    """
+    if not any(r.precedence_mode == "explicit" for r in rows):
+        return
+    has_out = {p for r in rows for p in r.preds}
+    for r in rows:
+        reason = "simo" if r.simo_group_id else "general" if r.lb_tags.is_general else None
+        if reason is None or not (r.preds or r.wi_row_id in has_out):
+            continue
+        warnings.append(ProjectionError(
+            W_PRECEDENCE_ON_SKIPPED_ROW, r.wi_row_id,
+            f"{'SIMO 從屬列' if reason == 'simo' else 'General 列'}帶有前置線，匯出時不單獨列出，線改接到前後動作",
+            params={"wi_row_id": r.wi_row_id, "reason": reason},
+        ))
 
 
 __all__ = ["validate"]

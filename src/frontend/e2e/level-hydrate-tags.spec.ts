@@ -31,7 +31,8 @@ test('hydrate restores lb_tags and rebuilds workerCubMeta', async ({ page, reque
   expect(saved.status(), await saved.text()).toBe(200)
 
   await page.goto('/')
-  const hasHook = await page.evaluate(() => !!(window as unknown as Record<string, unknown>).__ddmTest)
+  // 掛勾在 main.tsx 以動態 import 安裝，load 完的當下可能還沒好
+  const hasHook = await page.waitForFunction(() => !!(window as unknown as Record<string, unknown>).__ddmTest, undefined, { timeout: 5000 }).then(() => true, () => false)
   test.skip(!hasHook, '需 dev server 暴露 __ddmTest')
 
   await page.evaluate((id) => {

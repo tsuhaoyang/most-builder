@@ -1,29 +1,25 @@
 // ADR-035 D10 F5：通知面板（Notices）。render buildNotices 的有序清單（ask→err→warn）。
-// 動作走 jobsActions（A.*）與 §7.2 規則；顯示字串一律 t('levelSystem.*')；t/rowNarr 產物不入 store。
+// ADR-046 起不再有「作業」模型，提問的動作只剩機台時間三態；顯示字串一律 t('levelSystem.*')；t/rowNarr 產物不入 store。
 import { useTranslation } from 'react-i18next'
-import { useWiStore, type Row } from '../wi-workbench/store'
+import { useWiStore } from '../wi-workbench/store'
 import { useRowNarr } from '../wi-workbench/useRowNarr'
 import { useLevelStore } from './store'
-import { jobsFromStore } from './jobs'
-import * as A from './jobsActions'
 import { buildNotices, type Notice } from './notices'
-import type { LbReport, LevelIssue } from './api'
-import type { Job } from './jobsModel'
+import type { LbReport } from './api'
 
 interface Props {
   report: LbReport | null
-  levelIssues: LevelIssue[]
   editable: boolean
   dismissed: Set<string>
   onDismiss: (key: string) => void
   onGoto: (wiRowId: string) => void
 }
 
-export function Notices({ report, levelIssues, editable, dismissed, onDismiss, onGoto }: Props) {
+export function Notices({ report, editable, dismissed, onDismiss, onGoto }: Props) {
   const { t } = useTranslation()
   const rows = useWiStore(s => s.rows)
+  const setMachineUnattended = useLevelStore(s => s.setMachineUnattended)
   const levelMap = useLevelStore(s => s.levelMap)
-  const groupMeta = useLevelStore(s => s.groupMeta)
   const rowNarr = useRowNarr()
 
   // wi_row_id → 「第 n 步『…』」標籤（rowNarr 產物不入 store）
@@ -37,40 +33,20 @@ export function Notices({ report, levelIssues, editable, dismissed, onDismiss, o
       : t('levelSystem.jobs.stepShort', { n: i + 1 })
   }
 
-  const notices = buildNotices(report, levelIssues, { t, stepOf })
-    // H_MACHINE_TIME 不吃 dismissed（寫回三態後下次預覽自然消失）；其餘依 dismissed 隱藏。
-    .filter(n => n.kind === 'H_MACHINE_TIME' || !dismissed.has(n.key))
+  const notices = buildNotices(report, [], { t, stepOf })
+    // H_MACHINE_TIME 不吃 dismissed：回答了（每一列都不是「未回答」）就消失；其餘依 dismissed 隱藏。
+    .filter(n => n.kind === 'H_MACHINE_TIME'
+      ? (n.wiRowIds ?? []).some(id => (levelMap[id]?.machineUnattended ?? null) === null)
+      : !dismissed.has(n.key))
 
-  // §7.2 動作用：找到含這些 wi_row_id 的 job
-  const jobModel = jobsFromStore(rows, levelMap, groupMeta)
-  const jobContaining = (ids: string[]): Job | undefined =>
-    jobModel.jobs.find(j => {
-      const all = new Set([...j.steps, ...j.generalSteps])
-      return ids.some(id => all.has(id))
-    })
-
+  // 「是／否」：機台時間是三態回答；其他提問（例如同一批人）在 ADR-046 之後只會留在舊報告裡，按了只是關掉。
   const onYes = (n: Notice) => {
-    const ids = n.wiRowIds ?? []
-    if (n.kind === 'H_LOT_RUN_SEGMENT') {
-      const job = jobContaining(ids)
-      if (!job) return
-      A.setSameStation(job, true, ids)
-      // batch 名稱：以 hint key 尾碼或步數編；此處用 params.k 或 ids 長度
-      const k = (n.params?.k as number | undefined) ?? ids.length
-      A.setSegment(ids, 'batch' + k)
-    } else if (n.kind === 'H_MACHINE_TIME') {
-      // yes = 不用顧（unattended=true）
-      ids.forEach(id => A.setMachineUnattended(id, true))
-    }
-    if (n.kind !== 'H_MACHINE_TIME') onDismiss(n.key)
+    if (n.kind === 'H_MACHINE_TIME') (n.wiRowIds ?? []).forEach(id => setMachineUnattended(id, true))  // 不用顧
+    else onDismiss(n.key)
   }
 
   const onNo = (n: Notice) => {
-    if (n.kind === 'H_MACHINE_TIME') {
-      // no = 要顧（unattended=false）
-      ;(n.wiRowIds ?? []).forEach(id => A.setMachineUnattended(id, false))
-      return
-    }
+    if (n.kind === 'H_MACHINE_TIME') { (n.wiRowIds ?? []).forEach(id => setMachineUnattended(id, false)); return }  // 要顧
     onDismiss(n.key)
   }
 

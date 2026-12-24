@@ -129,6 +129,11 @@ const errorsZh: ErrorCatalog = {
   SERVICE_UNAVAILABLE: '服務暫時無法使用，請稍後再試',
   PAYLOAD_TOO_LARGE: '上傳內容過大',
   INTERNAL_ERROR: '系統內部錯誤，請稍後再試',
+  // ── 明確前置圖（ADR-046）─────────────────────────────────────────────
+  PRECEDENCE_CYCLE: '這些動作互相等待，繞成一圈了，請刪掉其中一條線',
+  ATOMIC_CROSS_GROUP: 'atomic group 的動作必須都在同一個 group 裡',
+  PRECEDENCE_ROW_UNKNOWN: '有線或 group 指到不在這份工時表的動作，請重新整理後再試',
+  PRECEDENCE_GROUP_INVALID: 'group 設定不對：編號格式錯誤、編號重複，或同一個動作放進了兩個 group',
   // ── LB 投影匯出（ADR-035 WP8）────────────────────────────────────────
   LB_EXPORT_BLOCKED: 'LB 匯出被擋：{{count}} 個問題需先修正（詳見報告）',
   LB_WRITEBACK_CONTRACT_MISMATCH: '產線平衡回寫的契約版本不符，無法解讀（需 LB 端更新）',

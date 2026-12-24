@@ -145,6 +145,35 @@ def project_precedence(rows: list[ProjectionRow]) -> tuple[dict[str, int], list[
     return _kahn_number(nodes, edges), edges
 
 
+def project_explicit_precedence(rows: list[ProjectionRow]) -> tuple[dict[str, int], list[tuple[str, str]]]:
+    """明確前置圖（ADR-046）：直接用每列的 `preds`，不跑 level gate、不建 chain、不做傳遞縮減。
+
+    輸出節點＝非 SIMO 從屬列（General 也輸出，但不帶前置、也不當別人的前置，同 level 模式 Spec §5.7）。
+    不輸出的節點（SIMO 從屬列、General）被「跨過去」：把它的前置接到它的後繼，線不會因此斷掉。
+    被跨過的 SIMO 從屬列：資料裡沒存它配的主列（`simo_with_row_id` 不落盤），無法把線重導到主列，所以改用跨過。
+    回 ({wi_row_id: task_id}, edges)；Kahn 編號保證 前置 < 自己。有環時 task_id 缺節點，由 project_rows 報 E_TASK_GRAPH_INVALID。
+    """
+    row_ids = {r.wi_row_id for r in rows}
+    direct = {r.wi_row_id: [p for p in r.preds if p in row_ids] for r in rows}
+    skipped = {r.wi_row_id for r in rows if r.simo_group_id or r.lb_tags.is_general}
+    edges: list[tuple[str, str]] = []
+    for r in rows:
+        if r.wi_row_id in skipped:
+            continue
+        seen: set[str] = set()
+        stack = list(direct[r.wi_row_id])
+        while stack:
+            p = stack.pop()
+            if p in seen:
+                continue
+            seen.add(p)
+            if p in skipped:
+                stack.extend(direct[p])
+        edges.extend((p, r.wi_row_id) for p in sorted(seen - skipped - {r.wi_row_id}))
+    nodes = [r for r in rows if not r.simo_group_id]
+    return _kahn_number(nodes, edges), edges
+
+
 def _level_gate(rows: list[ProjectionRow]) -> None:
     """跑 most_engine.level.validate；任何 issue → E_LEVEL_INVALID（Spec §5.1）。"""
     from ddm_v2.most_engine import level as level_engine
@@ -196,4 +225,4 @@ def _kahn_number(nodes: list[ProjectionRow], edges: list[tuple[str, str]]) -> di
     return order
 
 
-__all__ = ["project_precedence", "build_chains", "Chain", "PrecedenceError"]
+__all__ = ["project_precedence", "project_explicit_precedence", "build_chains", "Chain", "PrecedenceError"]

@@ -37,6 +37,8 @@ def rows_from_worksheet(data: dict[str, Any]) -> list[ProjectionRow]:
     - level 六欄 ← `data.rows[].level`；lb_tags ← level 的 LB 標記欄（WP1 加）。
     本函式不碰 DB。
     """
+    mode = data.get("precedence_mode") or "level"
+    preds_of = _preds_by_row(data.get("precedence_edges"))
     out: list[ProjectionRow] = []
     for r in data.get("rows", []):
         cyc = r.get("cycle") or {}
@@ -45,8 +47,9 @@ def rows_from_worksheet(data: dict[str, Any]) -> list[ProjectionRow]:
         x_seconds = float(x4.get("x_seconds", 0) or 0)
         lv = r.get("level") or {}
         tags = r.get("lb_tags") or {}
+        wi_row_id = str(r.get("wi_row_id") or r.get("id") or "")
         out.append(_build_projection_row(
-            wi_row_id=str(r.get("wi_row_id") or r.get("id") or ""),
+            wi_row_id=wi_row_id,
             seq_no=r.get("seq_no"),
             sub_activity=r.get("sub_activity"), key_parts=r.get("key_parts"), hand=r.get("hand"),
             frequency=float(r.get("frequency", 1) or 1),
@@ -56,8 +59,17 @@ def rows_from_worksheet(data: dict[str, Any]) -> list[ProjectionRow]:
             narrative_en=cyc.get("narrative_en"), narrative_zh=cyc.get("narrative_zh"),
             slot_inputs=slot_inputs or None, rule_set_code=cyc.get("rule_set_code"),
             level=lv, lb_tags=tags,
+            precedence_mode=mode, preds=preds_of.get(wi_row_id, []),
         ))
     return out
+
+
+def _preds_by_row(edges: Any) -> dict[str, list[str]]:
+    """`read_worksheet()['precedence_edges']`（[{wi_row_id, pred_wi_row_id}]）→ {wi_row_id: [pred…]}（排序，輸出穩定）。"""
+    out: dict[str, list[str]] = {}
+    for e in edges or []:
+        out.setdefault(str(e["wi_row_id"]), []).append(str(e["pred_wi_row_id"]))
+    return {k: sorted(v) for k, v in out.items()}
 
 
 def _build_projection_row(
@@ -66,6 +78,7 @@ def _build_projection_row(
     seq_kind: str, x_seconds: float, total_tmu: float,
     tech_line: Any, narrative_en: Any, narrative_zh: Any, slot_inputs: Any, rule_set_code: Any,
     level: dict[str, Any], lb_tags: dict[str, Any],
+    precedence_mode: str = "level", preds: list[str] | None = None,
 ) -> ProjectionRow:
     """唯一對映規則（read_worksheet 與 save payload 兩路徑共用；避免兩份漂移）。
 
@@ -101,15 +114,20 @@ def _build_projection_row(
             "station_pin": _tag("station_pin"),
             "machine_unattended": _tag("machine_unattended"),  # 三態：保留 None/True/False，不 bool() 強制
         },
+        "precedence_mode": precedence_mode, "preds": preds or [],
     })
 
 
-def rows_from_save_payload(computed: list[Any]) -> list[ProjectionRow]:
+def rows_from_save_payload(
+    computed: list[Any], *, precedence_mode: str = "level", edges: Any = None,
+) -> list[ProjectionRow]:
     """WorksheetSaveIn 的 ComputedRow（worksheet_service.compute_rows_for_save）→ list[ProjectionRow]（dry-run）。
 
     與 rows_from_worksheet 共用 _build_projection_row（同一對映規則）。slot_inputs=row_in.cycle.model_dump；
-    level/lb_tags 來自 row_in.level。
+    level/lb_tags 來自 row_in.level。`precedence_mode`／`edges`（[{wi_row_id, pred_wi_row_id}]）由呼叫端從 DB 帶入
+    （存檔 payload 不含前置線；ADR-046）。
     """
+    preds_of = _preds_by_row(edges)
     out: list[ProjectionRow] = []
     for cr in computed:
         r = cr.row_in           # WiRowSaveIn
@@ -135,6 +153,7 @@ def rows_from_save_payload(computed: list[Any]) -> list[ProjectionRow]:
             narrative_en=cr.narrative_en, narrative_zh=cr.narrative_zh,
             slot_inputs=cr.cycle_json, rule_set_code=r.cycle.rule_set_code,
             level=level_d, lb_tags=lb,
+            precedence_mode=precedence_mode, preds=preds_of.get(str(r.id), []),
         ))
     return out
 

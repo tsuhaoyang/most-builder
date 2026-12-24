@@ -111,6 +111,12 @@ class ErrorCode(str, Enum):
     DISTANCE_NOT_APPLICABLE = "DISTANCE_NOT_APPLICABLE"          # 409：有格位需 IE 裁決或算不出來，不能直接套用
     DISTANCE_SUGGESTION_CHANGED = "DISTANCE_SUGGESTION_CHANGED"  # 409：重算結果和看到的不同，要重新算再確認
 
+    # --- 明確前置圖（ADR-046）---
+    PRECEDENCE_CYCLE = "PRECEDENCE_CYCLE"  # 422：前置線繞成一圈（互相等待）；detail.wi_row_ids＝環上的列
+    ATOMIC_CROSS_GROUP = "ATOMIC_CROSS_GROUP"  # 422：atomic group 的成員不在它所屬的 group 裡
+    PRECEDENCE_ROW_UNKNOWN = "PRECEDENCE_ROW_UNKNOWN"  # 422：線、group、atomic 指到不屬於這份工時表的列
+    PRECEDENCE_GROUP_INVALID = "PRECEDENCE_GROUP_INVALID"  # 422：key 格式／編號不對、key 重複、或同一列屬於兩個 group／atomic
+
     # --- LB projection export (ADR-035 WP8) ---
     LB_EXPORT_BLOCKED = "LB_EXPORT_BLOCKED"
 

@@ -119,6 +119,8 @@ class WorksheetReadOut(BaseModel):
     content_hash: str | None = None
     # ADR-038 D6：true＝核准需每列都有距離狀態（經新工作區寫入後開啟）
     distance_check_required: bool = False
+    # ADR-046：工序關係來源。level＝由排推導（舊）；explicit＝每列直接存要先做完哪些動作（GET /precedence）
+    precedence_mode: Literal["level", "explicit"] = "level"
     last_edited_by: str | None = None
     last_edited_at: str | None = None
 

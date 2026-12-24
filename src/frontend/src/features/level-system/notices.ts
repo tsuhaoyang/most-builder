@@ -44,6 +44,8 @@ export function plainDiag(
   const opts: Record<string, unknown> = { step, freq, message: d.message, stations }
   if (d.code === 'E_TASK_GRAPH_INVALID' && typeof params.reason === 'string' && GRAPH_REASONS.includes(params.reason)) {
     key = 'levelSystem.graphReason.' + params.reason
+  } else if (d.code === 'W_PRECEDENCE_ON_SKIPPED_ROW') {
+    key += params.reason === 'simo' ? '_simo' : '_general'
   } else if (d.code === 'E_GENERAL_ROLE_ACTION_MISMATCH') {
     const phrase = params.matched_phrase
     const classified = params.classified_as

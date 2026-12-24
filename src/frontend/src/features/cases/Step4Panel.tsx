@@ -10,6 +10,7 @@ import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { useWiStore } from '../wi-workbench/store'
 import { useLevelStore } from '../level-system/store'
+import { usePrecedenceStore } from '../level-system/precedenceStore'
 import { useWorksheet } from '../wi-workbench/api'
 import { useDrafts } from '../wi-workbench/drafts/api'
 import { useApproveWorksheet, useRetireWorksheet, useWorksheetVersions, isLatestOfLine } from './api'
@@ -46,6 +47,8 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
   useWiStore((s) => s.dirty)
   useWiStore((s) => s.levelBaseline)
   useLevelStore((s) => s.levelMap)
+  usePrecedenceStore((s) => s.model)
+  usePrecedenceStore((s) => s.baseline)
   const unsaved = useWiStore.getState().hasUnsaved()
   // BL-ENG-28：只有工序關係沒存（例：步驟 3 第一次打開時自動整理）→ 指回步驟 3，不是步驟 2
   const levelOnly = unsaved && useWiStore.getState().levelOnlyUnsaved()
