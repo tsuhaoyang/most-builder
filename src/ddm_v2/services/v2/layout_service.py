@@ -117,7 +117,8 @@ def zone_out(z: SkuZone) -> dict[str, Any]:
 
 def version_out(v: SkuLayoutVersion) -> dict[str, Any]:
     return {
-        "id": v.id, "sku_id": v.sku_id, "version_no": v.version_no, "base_version_id": v.base_version_id,
+        "id": v.id, "sku_id": v.sku_id, "process_version_id": v.process_version_id,
+        "version_no": v.version_no, "base_version_id": v.base_version_id,
         "operator": operator_point(v), "zone_count": v.zone_count, "scene_bytes": v.scene_bytes,
         "created_by": v.created_by, "created_at": v.created_at,
     }
@@ -137,13 +138,15 @@ async def require_sku(session: AsyncSession, sku_id: uuid.UUID, *, lock: bool = 
 
 
 _LIGHT = (defer(SkuLayoutVersion.scene),)
+# 「最新」＝version_no 最大；同號（ADR-047 D7 的複本與原版同號）時較早建立的原版勝出，再以 id 定案
+_NEWEST_FIRST = (SkuLayoutVersion.version_no.desc(), SkuLayoutVersion.created_at.asc(), SkuLayoutVersion.id.asc())
 
 
 async def list_versions(session: AsyncSession, sku_id: uuid.UUID) -> list[SkuLayoutVersion]:
     await require_sku(session, sku_id)
     return list((await session.execute(
         select(SkuLayoutVersion).options(*_LIGHT).where(SkuLayoutVersion.sku_id == sku_id)
-        .order_by(SkuLayoutVersion.version_no.desc())
+        .order_by(*_NEWEST_FIRST)
     )).scalars())
 
 
@@ -151,7 +154,7 @@ async def latest_version(session: AsyncSession, sku_id: uuid.UUID, *, with_scene
     stmt = select(SkuLayoutVersion).where(SkuLayoutVersion.sku_id == sku_id)
     if not with_scene:
         stmt = stmt.options(*_LIGHT)
-    return (await session.execute(stmt.order_by(SkuLayoutVersion.version_no.desc()).limit(1))).scalar_one_or_none()
+    return (await session.execute(stmt.order_by(*_NEWEST_FIRST).limit(1))).scalar_one_or_none()
 
 
 async def get_version(session: AsyncSession, layout_id: uuid.UUID, *, with_scene: bool = False) -> SkuLayoutVersion:

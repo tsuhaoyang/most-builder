@@ -51,12 +51,15 @@ class ProcessVersion(Base, TimestampMixin):
     published_by: Mapped[str | None] = mapped_column(Text)     # 員工編號（manager+）
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notes: Mapped[str | None] = mapped_column(Text)
+    # ADR-047（v2_0066）：擁有者員工編號；由 created_by 回填，NULL 者待 admin 指派。本步驟尚未用於存取控制
+    owner_employee_no: Mapped[str | None] = mapped_column(Text)
 
     worksheet: Mapped[MostWorksheet | None] = relationship(back_populates="process_version", uselist=False)
 
     __table_args__ = (
         CheckConstraint(_STATUS_CK, name="status"),
         UniqueConstraint("sku_id", "version_no", name="uq_process_versions_sku_id_version_no"),
+        UniqueConstraint("id", "sku_id", name="uq_process_versions_id_sku"),  # 給 sku_layout_versions 的複合 FK
     )
 
 

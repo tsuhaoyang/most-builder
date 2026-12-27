@@ -43,6 +43,8 @@ class LayoutVersionOut(BaseModel):
 
     id: uuid.UUID
     sku_id: uuid.UUID
+    # ADR-047：屬於哪個工時表版本；null＝孤兒或尚未回填
+    process_version_id: uuid.UUID | None = None
     version_no: int
     # 以哪一版為底；null＝以 DSX 原始工作站為底
     base_version_id: uuid.UUID | None
