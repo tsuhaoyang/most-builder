@@ -108,11 +108,14 @@ Howard 要的是：每個工時表版本有自己的設置，從 DSX 原始工�
 migration（預計 `v2_0066`）；`ddm_accept` 現有 2 份設置、142 筆物件放區域（Howard 提供的數字，**本次未實讀 DB 驗證**，遷移前用唯讀 dry-run 腳本核對）。
 
 1. 加欄位（nullable）；放寬不可變 trigger，只允許 `sku_layout_versions.process_version_id` 由 NULL 設為值一次（其他欄位與其他表照舊不可變），遷移後 trigger 仍擋其他 UPDATE。
-2. 每個設置版本 L：找釘住 L 的工時表（`most_worksheets.layout_version_id = L`）。建立時間最早的一份**直接取得 L**（`process_version_id` 設為它，id 不變，所以既有距離建議與釘版不動）；其餘每份各複製一份 L（新 id，同 `version_no`，`base_version_id`＝L），區域、歸區、預設治具、`wi_row_distance_suggestions.layout_version_id` 改指各自的複本。
+2. 每個設置版本 L：找釘住 L 的工時表（`most_worksheets.layout_version_id = L`）。「最早釘住者」**直接取得 L**（`process_version_id` 設為它，id 不變，所以既有距離建議與釘版不動）。排序：凍結狀態（approved／retired）的工時表優先，其次 `created_at`，再次工時表 id，使已核准版本的釘版 id 與距離建議 FK 不變。其餘每份各複製一份 L（新 id，**同 `version_no`**，`base_version_id`＝L，`created_by` 保留原作者），區域、歸區、預設治具（只改指向來源版本區域者）、`wi_row_distance_suggestions.layout_version_id` 改指各自的複本；建議的 `endpoints` JSON 內的 `zone_id`、`layout_version_id` 依區域編號對照改寫成複本的。
+   - 步驟 2 到 3 之間程式仍以 sku_id 找「最新版」：排序為 `version_no DESC, created_at ASC, id ASC`，同號時較早建立的原版勝出，遷移前後 `latest_version(sku)` 不變。NULL `process_version_id` 的舊 partial unique（`sku_id`,`version_no`）不受影響。
 3. 沒有任何工時表釘住的版本：`process_version_id` 維持 NULL（孤兒），不刪（「能不刪就不刪」），只有 approver、admin 可見，不可選。
 4. 未釘版的凍結工時表不回填，遷移報告列出筆數（它們原本讀「SKU 最新版」，之後是沒有設置；列上已存的距離值不變）。
 5. `owner_employee_no` 由 `created_by` 回填；NULL 者維持 NULL，報告列出，Howard 指定擁有者後以腳本寫入。
-6. 先 `make db-backup`；先在共用 DB 的複本跑完並比對：設置版本數、歸區筆數（總數不得變少）、每份釘版工時表的歸區與修改前一致。downgrade 在有複本或 `process_version_id` 資料時拒絕。
+6. 先 `make db-backup`；先在共用 DB 的複本跑完並比對：設置版本數、歸區筆數（總數不得變少）、每份釘版工時表的歸區與修改前一致。**回填後不可降級，請用備份還原**：downgrade 在有複本或 `process_version_id` 資料時拒絕。
+7. 已知影響：複本工時表的 pending 草稿，計算輸入指紋（含釘版 id、區域 id）改變，會判 `compute_stale`；這是自動項目，確認時系統自動重算，不擋下。數量由遷移報告腳本（`scripts/adr047_layout_migration_report.py`）列出「預計變 stale 的 pending 草稿數」。
+8. `owner_employee_no` 回填用 `NULLIF(btrim(created_by), '')`，空字串視為 NULL。
 
 ### D8 不做的事
 
