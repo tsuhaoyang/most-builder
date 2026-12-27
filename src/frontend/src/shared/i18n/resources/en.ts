@@ -225,8 +225,8 @@ const en: Widen<typeof zhTW> = {
     },
     station: {
       title: 'Workstation',
-      hint: 'After arranging the workstation in DSX, press "Capture current setup" to save a new version. Areas and the operator position come from DSX and are read-only here.',
-      needLayout: 'This SKU has no workstation setup yet. Capture one in step 1 before assigning objects to areas.',
+      hint: 'After arranging the workstation in DSX, press "Capture current layout" to save a new version. Areas and the operator position come from DSX and are read-only here.',
+      needLayout: 'This worksheet has no workstation setup yet. Go to step 1, click "Adjust station (open DSX)", place the areas in DSX, click "Capture current layout", then come back to assign areas.',
       goStation: 'Go to step 1',
     },
     substep: {
@@ -570,7 +570,7 @@ const en: Widen<typeof zhTW> = {
       layout: {
         title: 'Station layout (this SKU)',
         pinned: 'In use: version {{no}}, {{when}}, {{areas}} areas',
-        none: 'This SKU has no station layout yet',
+        none: 'This worksheet has no station layout yet. Click "Adjust station (open DSX)", place the areas in DSX, then click "Capture current layout"',
         hint: 'Adjust the layout in DSX, then press "Capture current layout" to save it as a new version. Saved versions cannot be edited. Each worksheet uses one fixed version; when the SKU gets a new one, you decide whether to switch.',
         adjust: 'Adjust station (open DSX)',
         opening: 'Opening…',

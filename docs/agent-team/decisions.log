@@ -125,3 +125,4 @@
 2026-12-27	wi-workbench	ADR-038/041 追記; domains.yaml wi-workbench	盲測問題修正（工作區與詞彙庫）：確認全部被擋列原因與入口、待處理單一口徑、never_computed 不掛標籤、草稿依檔案列序、框選即時高亮、改類別清區域先確認、詞彙頁白話與重複提示（per review recommendation, Howard authorised）	fix/uat-workspace-vocab
 2026-12-27	import	(無文件變更)	Excel 上傳欄位自動對應：唯一命中才採用、標「請確認」、設定檔優先；無數量欄提示（per review recommendation, Howard authorised）	feat/import-column-guess
 2026-12-27	spatial-distance,auth-rbac	ADR-047 (accepted 方向，待確認 Q1-Q8); docs/roadmap/adr-047-implementation-plan.md	工作站設置改掛在 SKU 版本、每人各自一份、另存新版由使用者選 A（從預設重來）／B（沿用）；只寫文件（per review recommendation, Howard authorised）	docs/adr-047-layout-per-version
+2026-12-27	spatial-distance	(無文件變更)	步驟 1／3 沒有工作站設置時的說明改成先到 DSX 擺放再擷取（ADR-047 計畫第 1 步）（per review recommendation, Howard authorised）	fix/layout-first-hint
