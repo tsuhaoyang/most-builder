@@ -60,8 +60,8 @@ export async function apiPost<T>(path: string, body?: unknown): Promise<T> {
   return r.json() as Promise<T>
 }
 
-export async function apiPut<T>(path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path, { method: 'PUT', headers: buildHeaders(), body: body ? JSON.stringify(body) : undefined })
+export async function apiPut<T>(path: string, body?: unknown, opts?: { keepalive?: boolean }): Promise<T> {
+  const r = await fetch(path, { method: 'PUT', headers: buildHeaders(), body: body ? JSON.stringify(body) : undefined, keepalive: opts?.keepalive })
   if (!r.ok) throw await toError(r)
   return r.json() as Promise<T>
 }

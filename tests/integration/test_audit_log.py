@@ -124,3 +124,93 @@ async def test_list_filter_site_id(client):
     assert len(pv_items) == 0, (
         f"不存在的 site_id 應過濾掉所有 process_version，但仍有 {len(pv_items)} 筆：{pv_items}"
     )
+
+
+# ── exclude_action 過濾 ───────────────────────────────────────────────
+
+async def test_list_exclude_action_hides_layout_saves(client):
+    """存畫面位置會寫 precedence_layout_save；exclude_action 只是不回傳，資料仍在。"""
+    if not await _seeded(client):
+        pytest.skip("demo worksheet 未種（先跑 dev_seed_v2.py）")
+
+    clone_r = await client.post(f"/api/v2/worksheets/{WS}/clone")
+    assert clone_r.status_code == 200, clone_r.text
+    new_ws_id = clone_r.json()["new_worksheet_id"]
+    r = await client.put(
+        f"/api/v2/worksheets/{new_ws_id}/precedence/layout",
+        json={"layout": {"cards": {"cub1": {"x": 1, "y": 2}}}},
+    )
+    assert r.status_code == 200, r.text
+    pv = (await client.get(f"/api/v2/worksheets/{new_ws_id}/versions")).json()["process_version_id"]
+
+    params = {"entity_type": "process_version", "entity_id": pv}
+    all_items = (await client.get("/api/v2/audit-log", params=params)).json()["items"]
+    assert "precedence_layout_save" in {i["action"] for i in all_items}
+
+    shown = (await client.get("/api/v2/audit-log", params={**params, "exclude_action": ["precedence_layout_save"]})).json()
+    assert "precedence_layout_save" not in {i["action"] for i in shown["items"]}
+    n_layout = sum(1 for i in all_items if i["action"] == "precedence_layout_save")
+    assert shown["total"] == len(all_items) - n_layout  # total 也不含被排除的
+
+
+async def test_list_exclude_action_two_values_and_unknown_action(client):
+    """exclude_action 可重複帶多個值；不認得的 action 不報錯、也不影響結果。"""
+    if not await _seeded(client):
+        pytest.skip("demo worksheet 未種（先跑 dev_seed_v2.py）")
+
+    new_ws_id = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]
+    r = await client.put(
+        f"/api/v2/worksheets/{new_ws_id}/precedence/layout", json={"layout": {"cards": {"cub1": {"x": 1, "y": 2}}}},
+    )
+    assert r.status_code == 200, r.text
+    pv = (await client.get(f"/api/v2/worksheets/{new_ws_id}/versions")).json()["process_version_id"]
+    params = {"entity_type": "process_version", "entity_id": pv}
+    base = (await client.get("/api/v2/audit-log", params=params)).json()
+    actions = {i["action"] for i in base["items"]}
+    assert "precedence_layout_save" in actions
+
+    # 只有不存在的 action：結果與不排除相同
+    unknown = (await client.get("/api/v2/audit-log", params={**params, "exclude_action": ["no_such_action"]})).json()
+    assert unknown["total"] == base["total"]
+
+    # 兩個值（一個真的、一個不存在）：真的被排除，不存在的無影響
+    two = (await client.get(
+        "/api/v2/audit-log", params={**params, "exclude_action": ["precedence_layout_save", "no_such_action"]},
+    )).json()
+    assert "precedence_layout_save" not in {i["action"] for i in two["items"]}
+    assert two["total"] == base["total"] - sum(1 for i in base["items"] if i["action"] == "precedence_layout_save")
+
+    # 兩個都是真的 action：兩個都排除
+    if len(actions) >= 2:
+        pair = sorted(actions)[:2]
+        both = (await client.get("/api/v2/audit-log", params={**params, "exclude_action": pair})).json()
+        assert not ({i["action"] for i in both["items"]} & set(pair))
+
+
+async def test_list_action_params_have_length_limits(client):
+    """action／exclude_action 有長度上限（單項 64 字元、最多 20 個），超過 → 422。"""
+    ok = await client.get("/api/v2/audit-log", params={"action": "a" * 64})
+    assert ok.status_code == 200, ok.text
+    assert (await client.get("/api/v2/audit-log", params={"action": "a" * 65})).status_code == 422
+    assert (await client.get("/api/v2/audit-log", params={"exclude_action": ["a" * 65]})).status_code == 422
+    assert (await client.get("/api/v2/audit-log", params={"exclude_action": [f"x{i}" for i in range(20)]})).status_code == 200
+    assert (await client.get("/api/v2/audit-log", params={"exclude_action": [f"x{i}" for i in range(21)]})).status_code == 422
+
+
+async def test_layout_save_audit_is_throttled(client):
+    """連續存位置只寫一筆 precedence_layout_save（距上次超過 10 分鐘才再寫）。"""
+    if not await _seeded(client):
+        pytest.skip("demo worksheet 未種（先跑 dev_seed_v2.py）")
+
+    new_ws_id = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]
+    for x in range(3):
+        r = await client.put(
+            f"/api/v2/worksheets/{new_ws_id}/precedence/layout",
+            json={"layout": {"cards": {"cub1": {"x": x, "y": 0}}}},
+        )
+        assert r.status_code == 200, r.text
+    pv = (await client.get(f"/api/v2/worksheets/{new_ws_id}/versions")).json()["process_version_id"]
+    items = (await client.get(
+        "/api/v2/audit-log", params={"entity_type": "process_version", "entity_id": pv, "action": "precedence_layout_save"},
+    )).json()["items"]
+    assert len(items) == 1

@@ -2,6 +2,8 @@
 // ADR-046 起排編輯畫面移除，只留匯出。
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useWiStore } from '../wi-workbench/store'
+import { useRowNarr } from '../wi-workbench/useRowNarr'
 import { useLbReport, type LbReportDiag } from './api'
 
 // 匯出阻擋錯誤碼（ADR-035 Spec §8.1）——每碼一個 fix-hint i18n key：levelSystem.exportErr.<CODE>
@@ -14,8 +16,20 @@ const EXPORT_ERR_CODES = [
   'E_GROUP_PINNED_CONFLICT',
 ] as const
 
-export function ExportPanel({ worksheetId, saved }: { worksheetId: string; saved: boolean }) {
+export function ExportPanel({ worksheetId, saved, onGoto }: { worksheetId: string; saved: boolean; onGoto?: (wiRowId: string) => void }) {
   const { t } = useTranslation()
+  const rows = useWiStore(s => s.rows)
+  const rowNarr = useRowNarr()
+  // wi_row_id → 「#序號 動作名稱」（不給使用者看 UUID）
+  const nameOf = (id: string): string => {
+    const i = rows.findIndex(r => r.id === id)
+    if (i < 0) return `#? (${id.slice(0, 8)})`  // 找不到列（已刪除或還沒載入）：不留空白，至少給個可對照的代號
+    const text = rowNarr(rows[i]) || ''
+    return `#${i + 1}${text ? ' ' + (text.length > 24 ? text.slice(0, 23) + '…' : text) : ''}`
+  }
+  const goLink = (id: string | null | undefined) => id && rows.some(r => r.id === id) && onGoto ? (
+    <button type="button" data-testid="export-goto" className="ml-1 underline text-sky-700" onClick={() => onGoto(id)}>{t('levelSystem.jobs.notices.goto')}</button>
+  ) : null
   const [preview, setPreview] = useState(true)
   const report = useLbReport(worksheetId, preview && saved)
   const data = report.data
@@ -53,13 +67,13 @@ export function ExportPanel({ worksheetId, saved }: { worksheetId: string; saved
       {blockExport &&
         <ul data-testid="export-error-list" className="text-[11px] text-red-700 space-y-0.5">
           {errors.map((e: LbReportDiag, k: number) =>
-            <li key={k}>✗ <span className="font-mono">{e.code}</span>{e.wi_row_id ? ` (${e.wi_row_id})` : ''} — {hintKey(e.code) ? t(hintKey(e.code)) : e.message}</li>)}
+            <li key={k}>✗ <span className="font-mono">{e.code}</span>{e.wi_row_id && nameOf(e.wi_row_id) ? ` (${nameOf(e.wi_row_id)})` : ''} — {hintKey(e.code) ? t(hintKey(e.code)) : e.message}{goLink(e.wi_row_id)}</li>)}
         </ul>}
 
       {!blockExport && warnings.length > 0 &&
         <ul className="text-[11px] text-amber-700 space-y-0.5">
           {warnings.map((w: LbReportDiag, k: number) =>
-            <li key={k}>⚠ <span className="font-mono">{w.code}</span>{w.wi_row_id ? ` (${w.wi_row_id})` : ''} — {w.message}</li>)}
+            <li key={k}>⚠ <span className="font-mono">{w.code}</span>{w.wi_row_id && nameOf(w.wi_row_id) ? ` (${nameOf(w.wi_row_id)})` : ''} — {w.message}{goLink(w.wi_row_id)}</li>)}
         </ul>}
     </div>
   )

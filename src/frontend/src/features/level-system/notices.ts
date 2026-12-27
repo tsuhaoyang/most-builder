@@ -9,7 +9,6 @@ export type TFn = (key: string, opts?: Record<string, unknown>) => string
 
 /** 隱藏警告碼（ADR-035 D10 §7.1）：這些 W_* 是內部投影細節，不打擾使用者。 */
 export const HIDDEN_W = [
-  'W_AUTO_GROUP_FOR_LOT',
   'W_ACTION_TYPE_FALLBACK',
   'W_NB_UNSUPPORTED',
   'W_SIMO_COLLAPSED',

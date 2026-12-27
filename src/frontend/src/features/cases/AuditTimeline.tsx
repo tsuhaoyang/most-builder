@@ -4,7 +4,7 @@ import { useStatusLabel } from './status'
 import { useCaseAuditLog } from './api'
 
 /** 稽核日誌有標籤的 action 代碼；其餘（後端新增的動作）原樣顯示代碼，不假造中文。 */
-const TRANSLATED_ACTIONS = ['publish', 'approve', 'retire', 'create', 'update', 'clone']
+const TRANSLATED_ACTIONS = ['publish', 'approve', 'retire', 'create', 'update', 'clone', 'precedence_replace']
 
 export function AuditTimeline({ processVersionId, userCanPublish }: { processVersionId: string | null; userCanPublish: boolean }) {
   const { t, i18n } = useTranslation()

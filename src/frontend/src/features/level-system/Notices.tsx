@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useWiStore } from '../wi-workbench/store'
 import { useRowNarr } from '../wi-workbench/useRowNarr'
 import { useLevelStore } from './store'
+import { usePrecedenceStore } from './precedenceStore'
 import { buildNotices, type Notice } from './notices'
 import type { LbReport } from './api'
 
@@ -41,12 +42,12 @@ export function Notices({ report, editable, dismissed, onDismiss, onGoto }: Prop
 
   // 「是／否」：機台時間是三態回答；其他提問（例如同一批人）在 ADR-046 之後只會留在舊報告裡，按了只是關掉。
   const onYes = (n: Notice) => {
-    if (n.kind === 'H_MACHINE_TIME') (n.wiRowIds ?? []).forEach(id => setMachineUnattended(id, true))  // 不用顧
+    if (n.kind === 'H_MACHINE_TIME') usePrecedenceStore.getState().editAttrs(() => (n.wiRowIds ?? []).forEach(id => setMachineUnattended(id, true)))  // 不用顧
     else onDismiss(n.key)
   }
 
   const onNo = (n: Notice) => {
-    if (n.kind === 'H_MACHINE_TIME') { (n.wiRowIds ?? []).forEach(id => setMachineUnattended(id, false)); return }  // 要顧
+    if (n.kind === 'H_MACHINE_TIME') { usePrecedenceStore.getState().editAttrs(() => (n.wiRowIds ?? []).forEach(id => setMachineUnattended(id, false))); return }  // 要顧
     onDismiss(n.key)
   }
 
@@ -94,7 +95,7 @@ export function Notices({ report, editable, dismissed, onDismiss, onGoto }: Prop
                       </button>
                     </>
                   )}
-                  {n.type === 'err' && (n.wiRowIds?.length ?? 0) > 0 && (
+                  {(n.type === 'err' || n.type === 'warn') && (n.wiRowIds?.length ?? 0) > 0 && (
                     <button
                       data-testid="notice-goto"
                       className="text-[11px] border rounded px-1.5 py-0.5 bg-white hover:bg-slate-50"

@@ -12,12 +12,12 @@ export async function seeded(request: APIRequestContext): Promise<boolean> {
 
 /** 複製 demo 工時表後存 n 列。levels 省略＝每列都在第 1 排（舊的排換算出來沒有任何線）。wiGroups 依序給作業名稱。 */
 export async function createSheet(
-  request: APIRequestContext, n: number, opts: { levels?: string[]; wiGroups?: string[] } = {},
+  request: APIRequestContext, n: number, opts: { levels?: string[]; wiGroups?: string[]; freqs?: number[] } = {},
 ): Promise<{ wsId: string; ids: string[] }> {
   const wsId = ((await (await request.post(`/api/v2/worksheets/${WS}/clone`, { headers: AUTH })).json()) as { new_worksheet_id: string }).new_worksheet_id
   const ids = Array.from({ length: n }, () => crypto.randomUUID())
   const rows = ids.map((id, k) => ({
-    id, seq_no: k + 1, hand: 'RH', object_vocab_id: OBJ, frequency: 1, narrative: `動作${k + 1}`, cycle: GM,
+    id, seq_no: k + 1, hand: 'RH', object_vocab_id: OBJ, frequency: opts.freqs?.[k] ?? 1, narrative: `動作${k + 1}`, cycle: GM,
     wi_group: opts.wiGroups?.[k] ?? `作業${Math.floor(k / 2) + 1}`,
     level: { ascription: 'main', level: opts.levels?.[k] ?? '1' },
   }))
