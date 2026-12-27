@@ -436,6 +436,36 @@ async def test_parse_job_writes_into_the_bound_worksheet_drafts(client, db_sessi
     assert all(d["parse_snapshot"]["import_input_hash"] for d in drafts)
 
 
+async def test_imported_drafts_follow_the_file_row_order_and_manual_ones_go_last(client, db_session):
+    """解析完成順序不等於檔案順序：草稿依 source_row_no → order_in_group 排，手動新增的排最後。"""
+    from ddm_v2.models.v2.import_staging import ExcelImport, ImportRow
+    from ddm_v2.services.v2 import wi_draft_service as svc
+
+    ws, rs = await _seed_ws(db_session)
+    rec = ExcelImport(id=uuid.uuid4(), worksheet_id=ws.id, source_name="order.xlsx", status="mapped",
+                      raw_payload={"sheets": []}, sheet="Sheet1", header_row=0, column_map={"description": 0},
+                      time_unit="sec", imported_by="TEST",
+                      staged_rows=[{"_row": n, "description": f"第{n}列{uuid.uuid4().hex[:4]}"} for n in (1, 2, 3, 4)])
+    db_session.add(rec)
+    await db_session.commit()
+    await _tick_all(client, rec.id, rs.code)
+    rows = (await db_session.execute(select(ImportRow).where(ImportRow.import_id == rec.id)
+                                     .order_by(ImportRow.source_row_no))).scalars().all()
+    assert len(rows) == 4
+    # 手動新增一列（最早建立）
+    assert (await client.post(f"/api/v2/worksheets/{ws.id}/drafts", json={"items": [{"content": {
+        "cycle": GM_CYCLE, "narrative": "手動", "wi_group": "手動"}}]})).status_code == 201
+    # 以倒序重新解析（模擬完成順序亂）：每列取代掉自己的草稿
+    for row in reversed(rows):
+        await svc.add_parsed_drafts(db_session, ws.id, _result([COMPLETE]), text="x", hand=None, wi_group=None,
+                                    ai_status="rule_based", actor="IEC141289", import_row=row)
+    await db_session.commit()
+    items = await _drafts(client, ws.id)
+    row_no = {str(r.id): r.source_row_no for r in rows}
+    seq = [row_no.get(d["import_row_id"]) for d in items]
+    assert seq == [1, 2, 3, 4, None], seq
+
+
 async def test_reparse_replaces_untouched_drafts_and_keeps_touched_ones(client, db_session):
     from ddm_v2.models.v2.import_staging import ExcelImport
 

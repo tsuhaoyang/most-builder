@@ -678,6 +678,9 @@ test('步驟 3：一個物件只出現一次、零件只當到哪裡用治具區
     kind = b.kind
     return route.fulfill({ json: { id: 'c-driver', kind } })
   })
+  // 滑軌在草稿裡當目標物：後端不讓它改成「手」（只有從哪裡／到哪裡能放手）
+  await page.route('**/api/v2/vocab/v-rail', (route) => route.fulfill({ status: 409, json: { error: { code: 'VOCAB_KIND_FIELD_CONFLICT', message: 'x',
+    detail: { code: 'VOCAB_KIND_FIELD_CONFLICT', id: 'v-rail', fields: ['object_vocab_id'] } } } }))
   await page.route(`**/api/v2/worksheets/${WS}/default-fixture`, (route) => {
     fixture = JSON.parse(route.request().postData() ?? '{}').zone_id
     fixtures.push(fixture)
@@ -704,10 +707,20 @@ test('步驟 3：一個物件只出現一次、零件只當到哪裡用治具區
   await expect(page.getByTestId('zoning-zone').locator('option')).toHaveText(['未指定區域', '拿料區 · PICK'])
   // 候選 analyst 可改；正式詞彙 approver 以上也能在這裡改（測試身分是 admin）
   await expect(objs.filter({ hasText: '滑軌' }).locator('select[data-testid=zoning-kind]')).toHaveCount(1)
-  page.once('dialog', (d) => void d.accept())
+  // 類別選單有「手」（後端允許改成 hand）
+  await expect(objs.filter({ hasText: '電動起子' }).getByTestId('zoning-kind').locator('option')).toHaveText(['零件', '工具', '地點', '手'])
+  // 會清掉已指定的區域：先問（說清是哪個物件、哪個區域），按確定才帶 clear_conflicting_zones
+  let asked = ''
+  page.once('dialog', (d) => { asked = d.message(); void d.accept() })
   await objs.filter({ hasText: '電動起子' }).getByTestId('zoning-kind').selectOption('tool')
-  await expect(page.getByTestId('zoning-msg')).toContainText('已改類別')
+  await expect(page.getByTestId('zoning-msg')).toContainText('清掉它在「拿料區」的指定區域')
+  expect(asked).toContain('「電動起子」')
+  expect(asked).toContain('拿料區')
   expect(patches).toEqual([{ kind: 'tool', clear_conflicting_zones: false }, { kind: 'tool', clear_conflicting_zones: true }])
+  // 改成「手」被後端擋下（格位放不下）：畫面顯示白話說明，不是代碼
+  await objs.filter({ hasText: '滑軌' }).getByTestId('zoning-kind').selectOption('hand')
+  await expect(page.getByTestId('zoning-msg')).toContainText('草稿裡有格位不能放這個類別')
+  await expect(page.getByTestId('zoning-msg')).not.toContainText('VOCAB_KIND_FIELD_CONFLICT')
   // 多個治具區：指定預設治具
   await page.getByTestId('zoning-fixture-select').selectOption('z-fix2')
   await expect(page.getByTestId('zoning-msg')).toContainText('已設定預設治具')
@@ -797,10 +810,10 @@ test('步驟 3：篩類別／只看未指定／搜尋、Shift 連選、拖拉框
   await expect(page.getByTestId('zoning-select-hint')).toContainText('Shift')
 
   // 篩類別：按鈕上有數量；兩段（新出現／沿用）都套用
-  await expect(page.getByTestId('zoning-kind-part')).toHaveText('零件 (4)')
-  await expect(page.getByTestId('zoning-kind-tool')).toHaveText('工具 (1)')
-  await expect(page.getByTestId('zoning-kind-place')).toHaveText('地點 (2)')
-  await expect(page.getByTestId('zoning-kind-hand')).toHaveText('手 (1)')
+  await expect(page.getByTestId('zoning-kind-part')).toHaveText('✓ 零件 (4)')
+  await expect(page.getByTestId('zoning-kind-tool')).toHaveText('✓ 工具 (1)')
+  await expect(page.getByTestId('zoning-kind-place')).toHaveText('✓ 地點 (2)')
+  await expect(page.getByTestId('zoning-kind-hand')).toHaveText('✓ 手 (1)')
   await expect(page.getByTestId('zoning-kind-other')).toHaveCount(0)  // 沒有「其他」類別的物件就不顯示
   await page.getByTestId('zoning-kind-hand').click()
   await expect(rows).toHaveCount(7)
@@ -814,8 +827,8 @@ test('步驟 3：篩類別／只看未指定／搜尋、Shift 連選、拖拉框
   // 只看還沒指定區域的；類別數量跟著變
   await page.getByTestId('zoning-filter-unassigned').click()
   await expect(rows).toHaveCount(5)  // 螺絲、滑軌、起子、料盒、線材（手不用歸區、電池與治具已指定）
-  await expect(page.getByTestId('zoning-kind-part')).toHaveText('零件 (3)')
-  await expect(page.getByTestId('zoning-kind-hand')).toHaveText('手 (0)')
+  await expect(page.getByTestId('zoning-kind-part')).toHaveText('✓ 零件 (3)')
+  await expect(page.getByTestId('zoning-kind-hand')).toHaveText('✓ 手 (0)')
   await page.getByTestId('zoning-filter-all').click()
 
   // 搜尋：中文與英文
@@ -940,7 +953,7 @@ test('步驟 3：全選只選看得到的（不含收起的沿用段、不含手
 
   const count = page.getByTestId('zoning-picked-count')
   await expect(page.getByTestId('zoning-carried')).not.toHaveAttribute('open', '')
-  await expect(page.getByTestId('zoning-kind-other')).toHaveText('其他 (1)')
+  await expect(page.getByTestId('zoning-kind-other')).toHaveText('✓ 其他 (1)')
   await page.getByTestId('zoning-pick-all').click()
   await expect(count).toHaveText('已勾選 2 個')  // 螺絲、怪東西；不含手、不含收起的線材
   await expect(page.locator('[data-testid=zoning-object][data-picked=true]')).toHaveCount(2)
@@ -956,4 +969,111 @@ test('步驟 3：全選只選看得到的（不含收起的沿用段、不含手
   await page.getByTestId('zoning-kind-other').click()
   await expect(page.getByTestId('zoning-object')).toHaveCount(3)  // 螺絲、左手、線材（收起的列仍在 DOM）；怪東西被篩掉
   await expect(page.getByTestId('zoning-assign')).toContainText('(1)')
+})
+
+/** 步驟 3 的共用起手式：只有「物件清單」會依 fake.assignments 變（模擬後端把要處理的排前面）。 */
+async function openZoning(page: Page, fake: FakeDistance, objects: () => unknown[]) {
+  fake.versions.push({ id: 'lv-1', version_no: 1, base: null, zones: [
+    { id: 'z-pick', layout_version_id: 'lv-1', category_id: 'cat-pick', name: '拿料區', dsx_zone_code: 'PICK', center: { x: 30, y: 20, z: 90 }, dsx_objects: [] },
+  ] })
+  await install(page, fake)
+  await page.route(`**/api/v2/worksheets/${WS}/drafts`, (route) => route.fulfill({ json: { worksheet_id: WS, items: [] } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/compute-distances`, (route) => route.fulfill({ json: { worksheet_id: WS, rows: [] } }))
+  await page.route(`**/api/v2/worksheets/${WS}/drafts/objects`, (route) => route.fulfill({ json: {
+    worksheet_id: WS, sku_id: SKU, drafts_without_object: 0, fixture_zone_ids: [], default_fixture_zone_id: null, objects: objects() } }))
+  await page.goto('/')
+  await page.waitForLoadState('networkidle')
+  await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
+  await page.getByText('距離測試').click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.getByTestId('ws-step-3').click()
+}
+
+const zobj = (id: string, kind: string, zh: string, extra: Record<string, unknown> = {}) => ({
+  vocab_item_id: id, kind, name_zh: zh, name_en: null, roles: ['object'], draft_count: 1, zone_id: null,
+  candidate: false, needs_zone: kind !== 'hand', zone_ok: true, ...extra })
+
+test('步驟 3：框選拖拉中就高亮、勾選數即時更新；取消指定後那一列留在原位', async ({ page }) => {
+  const fake = new FakeDistance()
+  const base = [zobj('v-a', 'part', '螺絲'), zobj('v-b', 'part', '滑軌'), zobj('v-c', 'part', '電池'), zobj('v-d', 'part', '線材')]
+  // 模擬後端：還沒指定的排前面、已指定的排後面（這就是列會跳來跳去的原因）
+  const objects = () => {
+    const withZone = base.map(o => ({ ...o, zone_id: fake.assignments[o.vocab_item_id] ?? null }))
+    return [...withZone.filter(o => !o.zone_id), ...withZone.filter(o => o.zone_id)]
+  }
+  await openZoning(page, fake, objects)
+  const rows = page.getByTestId('zoning-object')
+  const count = page.getByTestId('zoning-picked-count')
+  await expect(rows).toHaveCount(4)
+
+  // 拖拉到一半（滑鼠還沒放開）：被框到的列已高亮、數字已更新
+  const center = async (i: number) => {
+    const b = (await rows.nth(i).locator('span.flex-1').boundingBox())!
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 }
+  }
+  const p1 = await center(0)
+  const p3 = await center(2)
+  await page.mouse.move(p1.x, p1.y)
+  await page.mouse.down()
+  await page.mouse.move(p3.x, p3.y, { steps: 8 })
+  await expect(page.getByTestId('zoning-marquee')).toBeVisible()
+  await expect(count).toHaveText('已勾選 3 個')
+  for (const i of [0, 1, 2]) await expect(rows.nth(i)).toHaveAttribute('data-picked', 'true')
+  await expect(rows.nth(3)).not.toHaveAttribute('data-picked', 'true')
+  // 往回拖：第 3 列不再被框到，高亮跟著退掉
+  const p2 = await center(1)
+  await page.mouse.move(p2.x, p2.y, { steps: 5 })
+  await expect(count).toHaveText('已勾選 2 個')
+  await expect(rows.nth(2)).not.toHaveAttribute('data-picked', 'true')
+  await page.mouse.up()
+  await expect(count).toHaveText('已勾選 2 個')
+  await page.getByTestId('zoning-pick-clear').click()
+
+  // 指定第 1 列（螺絲）後，再取消指定：順序一直是 螺絲、滑軌、電池、線材
+  const names = () => rows.locator('span.flex-1').allTextContents().then(xs => xs.map(x => x.trim()))
+  await rows.nth(0).getByTestId('zoning-pick').check()
+  await page.getByTestId('zoning-zone').selectOption('z-pick')
+  await page.getByTestId('zoning-assign').click()
+  await expect(page.getByTestId('zoning-msg')).toContainText('已設定 1 個物件的區域')
+  expect(await names()).toEqual(['螺絲', '滑軌', '電池', '線材'])  // 已指定的沒有跳到最後
+  await rows.nth(0).getByTestId('zoning-pick').check()
+  await page.getByTestId('zoning-unassign').click()
+  await expect(page.getByTestId('zoning-msg')).toContainText('1 個物件')
+  expect(await names()).toEqual(['螺絲', '滑軌', '電池', '線材'])
+  expect(fake.assignments['v-a'] ?? null).toBeNull()
+})
+
+test('步驟 3：類別鈕用 ✓／○ 與「已隱藏」文字表示；篩選無符合時說「沒有符合的物件」並可清除；「都沿用上一版」只在真的如此時才出現', async ({ page }) => {
+  const fake = new FakeDistance()
+  const objs = [zobj('v-a', 'part', '螺絲'), zobj('v-b', 'tool', '起子'), zobj('v-w', 'part', '線材', { carried: true, zone_id: 'z-pick' })]
+  await openZoning(page, fake, () => objs)
+  const tool = page.getByTestId('zoning-kind-tool')
+  await expect(tool).toHaveAttribute('aria-pressed', 'true')
+  await expect(tool).toHaveText('✓ 工具 (1)')
+  await tool.click()
+  await expect(tool).toHaveAttribute('aria-pressed', 'false')
+  await expect(tool).toContainText('○')
+  await expect(tool).toContainText('已隱藏')
+  await tool.click()
+  await expect(tool).toHaveText('✓ 工具 (1)')
+
+  // 有新物件、但被搜尋篩掉：不能說「都沿用上一版」
+  await page.getByTestId('zoning-search').fill('zzz')
+  await expect(page.getByTestId('zoning-no-match')).toContainText('沒有符合的物件')
+  await expect(page.getByTestId('zoning-no-new')).toHaveCount(0)
+  await expect(page.getByTestId('zoning-empty')).toHaveCount(0)
+  await page.getByTestId('zoning-clear-filter').click()
+  await expect(page.getByTestId('zoning-search')).toHaveValue('')
+  await expect(page.getByTestId('zoning-object')).toHaveCount(3)
+  // 類別全關也一樣
+  for (const k of ['part', 'tool', 'place', 'hand']) await page.getByTestId(`zoning-kind-${k}`).click()
+  await expect(page.getByTestId('zoning-no-match')).toBeVisible()
+  await page.getByTestId('zoning-clear-filter').click()
+  await expect(page.getByTestId('zoning-object')).toHaveCount(3)
+})
+
+test('步驟 3：真的沒有新物件（全是上一版沿用）時才說「都沿用上一版」', async ({ page }) => {
+  const fake = new FakeDistance()
+  await openZoning(page, fake, () => [zobj('v-w', 'part', '線材', { carried: true, zone_id: 'z-pick' })])
+  await expect(page.getByTestId('zoning-no-new')).toContainText('都沿用上一版')
 })

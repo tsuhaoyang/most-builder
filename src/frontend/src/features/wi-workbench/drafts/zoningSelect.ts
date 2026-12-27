@@ -88,3 +88,31 @@ export function applyMarquee(picked: ReadonlySet<string>, hit: readonly string[]
 export function blockedForZone<T extends Pick<ZoningObj, 'kind'>>(objs: readonly T[], zoneType: string): T[] {
   return objs.filter(o => !zoneAllowed(o.kind, zoneType))
 }
+
+/** 框選碰到哪些列（拖拉中與放開時共用，所以畫面上高亮的與最後勾起的是同一批）。`items` 的矩形與 `box` 要在同一個座標系。 */
+export function hitIds(box: Rect, items: ReadonlyArray<{ id: string; rect: Rect }>): string[] {
+  return items.filter(it => rectsIntersect(box, it.rect)).map(it => it.id)
+}
+
+/**
+ * 清單順序固定：第一次看到的順序就是之後的順序（`seen` 記每個 id 第一次出現的位置；新出現的接在後面，依傳入順序）。
+ * 後端把「要處理」的排前面，指定或取消指定區域後同一列會跳到最上面或最下面；用這個讓那一列留在原位。
+ * 會寫入 `seen`（呼叫端用 ref 存著，跨重新載入保留）。
+ */
+export function stableOrder<T extends Pick<ZoningObj, 'vocab_item_id'>>(objs: readonly T[], seen: Map<string, number>): T[] {
+  for (const o of objs) if (!seen.has(o.vocab_item_id)) seen.set(o.vocab_item_id, seen.size)
+  return [...objs].sort((a, b) => seen.get(a.vocab_item_id)! - seen.get(b.vocab_item_id)!)
+}
+
+/** 篩選有沒有縮小清單（類別沒全開、只看要處理、或有搜尋字）。 */
+export function filterActive(f: ZoningFilter): boolean {
+  return f.onlyTodo || f.query.trim() !== '' || KIND_BUCKETS.some(k => !f.kinds.has(k))
+}
+
+/** 新物件區的空白文字要說哪一種：沒有物件／全沿用上一版／被篩掉。 */
+export type FreshEmpty = 'carriedOnly' | 'filtered' | null
+export function freshEmptyReason(all: ReadonlyArray<{ carried?: boolean }>, shownFresh: number): FreshEmpty {
+  if (shownFresh > 0 || all.length === 0) return null
+  const hasFresh = all.some(o => !o.carried)
+  return hasFresh ? 'filtered' : 'carriedOnly'  // 沒有新物件、而且確實有沿用上一版的，才說「都沿用上一版」
+}

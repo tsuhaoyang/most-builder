@@ -17,7 +17,7 @@ export interface VocabNames {
   name_zh_machine?: boolean
 }
 
-export function VocabNameCell({ item, editable }: { item: VocabNames; editable: boolean }) {
+export function VocabNameCell({ item, editable, onSaved }: { item: VocabNames; editable: boolean; onSaved?: (name: string) => void }) {
   const { t, i18n } = useTranslation()
   const qc = useQueryClient()
   const [editing, setEditing] = useState(false)
@@ -26,8 +26,9 @@ export function VocabNameCell({ item, editable }: { item: VocabNames; editable: 
   const save = useMutation({
     mutationFn: (body: { name_zh?: string; name_en?: string | null; confirm_name_zh?: boolean }) =>
       apiPatch(`/api/v2/vocab/${item.id}`, body),
-    onSuccess: () => {
+    onSuccess: (_r, body) => {
       setEditing(false)
+      onSaved?.(body.name_zh ?? item.name_zh)
       // 詞彙清單在好幾個畫面各有快取（主數據、工時表的詞彙、候選物件）：一起重讀
       for (const key of ['vocab-items', 'vocab', 'candidate-vocab']) qc.invalidateQueries({ queryKey: [key] })
     },

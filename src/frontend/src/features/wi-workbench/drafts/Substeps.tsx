@@ -15,8 +15,8 @@ import { useEnsureVocab } from '../api'
 import { useComputeDraftDistances, useDraftObjects, useDrafts, useMergeCandidate, useNotSame, type DraftComputeOut, type WiDraft } from './api'
 import { draftAsRow } from './logic'
 import {
-  applyMarquee, applyZoningFilter, blockedForZone, countByKind, KIND_BUCKETS, passedDragThreshold, rangeBetween, rectFromPoints,
-  rectsIntersect, selectAllIds, type Rect,
+  applyMarquee, applyZoningFilter, blockedForZone, countByKind, filterActive, freshEmptyReason, hitIds, KIND_BUCKETS,
+  passedDragThreshold, rangeBetween, rectFromPoints, selectAllIds, stableOrder, type Rect,
 } from './zoningSelect'
 
 /** 這些元素裡按下滑鼠不啟動框選（有自己的操作）。 */
@@ -111,7 +111,13 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
   const [pickedRaw, setPicked] = useState<Set<string>>(new Set())
   const [zone, setZone] = useState('')
   const [msg, setMsg] = useState<Msg>(null)
-  const all = objects.data?.objects ?? []
+  // 順序固定：後端把「要處理」的排前面，指定／取消指定後那一列會跳到最上面或最下面，人會找不到；改成第一次看到的順序
+  // 換一份工時表就重來（上一份的順序不帶過來）
+  const seenOrder = useRef<{ worksheetId: string; seen: Map<string, number> }>({ worksheetId, seen: new Map() })
+  const all = useMemo(() => {
+    if (seenOrder.current.worksheetId !== worksheetId) seenOrder.current = { worksheetId, seen: new Map() }
+    return stableOrder(objects.data?.objects ?? [], seenOrder.current.seen)
+  }, [objects.data, worksheetId])
   // 勾選只算目前還存在的物件（資料重載後消失的 id 不留著）
   const picked = useMemo(() => {
     const ids = new Set(all.map(o => o.vocab_item_id))
@@ -127,9 +133,12 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
   const [kinds, setKinds] = useState<ReadonlySet<string>>(new Set(KIND_BUCKETS))
   const [query, setQuery] = useState('')
   const list = applyZoningFilter(all, { kinds, onlyTodo: filter === 'unassigned', query }, todo)
+  const filterOn = filterActive({ kinds, onlyTodo: filter === 'unassigned', query })
+  const clearFilters = () => { setFilter('all'); setKinds(new Set(KIND_BUCKETS)); setQuery('') }
   const kindCounts = countByKind(all, { onlyTodo: filter === 'unassigned', query }, todo)
   const toggleKind = (k: string) => setKinds(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n })
   const fresh = list.filter(o => !o.carried)
+  const freshEmpty = freshEmptyReason(all, fresh.length)
   const carried = list.filter(o => o.carried)
   // 沿用區預設收起；有要處理的（例：需重新歸區）就展開
   const [carriedOpenState, setCarriedOpen] = useState<boolean | null>(null)
@@ -156,18 +165,31 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
     // 改到或改離工具：已核准版本用到的話，系統另建一個新物件給這版與之後用（ADR-043，Howard 2026-12-21）
     if (cur && !cur.candidate && (cur.kind === 'tool') !== (kind === 'tool')
       && !window.confirm(t('masterData.vocab.kindToolWarning'))) return
+    // 先不帶 clear_conflicting_zones：後端說會清掉已指定的區域（409）時，先問人，按確定才帶著再送一次
+    let clearedCount: number | null = null
     try {
       await m.setKind.mutateAsync({ id, kind, clear: false })
     } catch (e) {
       const det = e instanceof ApiError ? ((e.detail as { detail?: { code?: string; count?: number } } | null)?.detail ?? null) : null
       if (det?.code !== 'VOCAB_KIND_ZONES_CONFLICT') { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }); return }
-      if (!window.confirm(t('workbench.substep.kindClearsZones', { count: det.count ?? 1 }))) return
+      const name = cur ? objName(cur) : ''
+      const kindName = t(dynKey(i18n, 'workbench.substep.kind', kind))
+      const zoneName = cur?.zone_id ? (zoneList.find(z => z.id === cur.zone_id)?.name ?? '') : ''
+      const count = det.count ?? 1
+      if (!window.confirm(t('workbench.substep.kindClearsZonesNamed', { name, kind: kindName, zone: zoneName || '—', count }))) return
       try { await m.setKind.mutateAsync({ id, kind, clear: true }) } catch (e2) {
         setMsg({ kind: 'err', text: resolveErrorMessage(e2, i18n) }); return
       }
+      clearedCount = count
     }
     try { await compute.mutateAsync(undefined) } catch { /* 重算失敗不影響改類別；下方「計算」可再試 */ }
-    setMsg({ kind: 'ok', text: t('workbench.substep.kindChanged') })
+    if (clearedCount !== null && cur) {
+      const zoneName = cur.zone_id ? (zoneList.find(z => z.id === cur.zone_id)?.name ?? '') : ''
+      setMsg({ kind: 'ok', text: t('workbench.substep.kindChangedCleared', {
+        name: objName(cur), kind: t(dynKey(i18n, 'workbench.substep.kind', kind)), zone: zoneName || '—', count: clearedCount }) })
+    } else {
+      setMsg({ kind: 'ok', text: t('workbench.substep.kindChanged') })
+    }
   }
 
   async function setFixture(zoneId: string) {
@@ -219,6 +241,9 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
   const suppressClick = useRef(false)
   const [box, setBox] = useState<Rect | null>(null)
   const [dragging, setDragging] = useState(false)
+  // 拖拉中被框到的列（還沒放開）：畫面先高亮、「已勾選 N」先更新，放開後才真的寫進勾選
+  const [live, setLive] = useState<{ hit: string[]; mode: 'add' | 'remove' } | null>(null)
+  const viewPicked = useMemo(() => (live ? applyMarquee(picked, live.hit, live.mode) : picked), [picked, live])
   useEffect(() => () => stopDrag.current?.(), [])
   function onListMouseDown(e: ReactMouseEvent<HTMLDivElement>) {
     const root = listRef.current
@@ -233,21 +258,38 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
       const r = root.getBoundingClientRect()  // 捲動後容器位置會變，起點用容器座標才不會漂
       return rectFromPoints(start.x, start.y, cur.x - r.left, cur.y - r.top)
     }
+    const hitsOf = (b: Rect): string[] => {
+      const r = root.getBoundingClientRect()
+      const items = [...root.querySelectorAll<HTMLElement>('[data-zoning-id]')].map(el => {
+        const q = el.getBoundingClientRect()
+        return { id: el.dataset.zoningId!, rect: { left: q.left - r.left, top: q.top - r.top, right: q.right - r.left, bottom: q.bottom - r.top } }
+      })
+      return hitIds(b, items)
+    }
+    const show = () => {  // 框與被框到的列一起更新；被框到的列沒變就不更新 live（少一次重繪）
+      const b = boxNow()
+      setBox(b)
+      const hit = hitsOf(b)
+      const mode = cur.remove ? 'remove' : 'add'
+      setLive(p => (p && p.mode === mode && p.hit.length === hit.length && p.hit.every((id, i) => id === hit[i]) ? p : { hit, mode }))
+    }
+    let moved = false  // 滑鼠動過、還沒反映到畫面：由 requestAnimationFrame 每個畫面最多處理一次
     const sp = scrollParent(root)  // 拖拉開始時算一次（每個 frame 都量 computed style 太貴）
     const tick = () => {
       const top = sp ? sp.getBoundingClientRect().top : 0
       const bottom = sp ? sp.getBoundingClientRect().bottom : window.innerHeight
       const edge = 40
       const dy = cur.y < top + edge ? -Math.ceil((top + edge - cur.y) / 3) : cur.y > bottom - edge ? Math.ceil((cur.y - (bottom - edge)) / 3) : 0
-      if (dy) { if (sp) sp.scrollTop += dy; else window.scrollBy(0, dy); setBox(boxNow()) }
+      if (dy) { if (sp) sp.scrollTop += dy; else window.scrollBy(0, dy) }
+      if (dy || moved) { moved = false; show() }
       raf = requestAnimationFrame(tick)
     }
     const onMove = (ev: MouseEvent) => {
       cur.x = ev.clientX; cur.y = ev.clientY; cur.remove = ev.ctrlKey || ev.metaKey
       if (!active && passedDragThreshold(cur.x - start.cx, cur.y - start.cy)) {
-        active = true; setDragging(true); raf = requestAnimationFrame(tick)
+        active = true; setDragging(true); moved = true; raf = requestAnimationFrame(tick)
       }
-      if (active) setBox(boxNow())
+      if (active) moved = true
     }
     const cleanup = () => {
       window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp)
@@ -257,20 +299,13 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
       cur.x = ev.clientX; cur.y = ev.clientY; cur.remove = ev.ctrlKey || ev.metaKey
       cleanup()
       if (!active) return  // 沒超過 4px：當成點擊，交給原本的 click
-      const b = boxNow()
-      const r = root.getBoundingClientRect()
-      const hit: string[] = []
-      root.querySelectorAll<HTMLElement>('[data-zoning-id]').forEach(el => {
-        const q = el.getBoundingClientRect()
-        const rel: Rect = { left: q.left - r.left, top: q.top - r.top, right: q.right - r.left, bottom: q.bottom - r.top }
-        if (rectsIntersect(b, rel)) hit.push(el.dataset.zoningId!)
-      })
+      const hit = hitsOf(boxNow())
       setPicked(p => applyMarquee(p, hit, cur.remove ? 'remove' : 'add'))
       suppressClick.current = true  // 放開後瀏覽器還會補一個 click；由 onClickCapture 吃掉一次後重設
       setTimeout(() => { suppressClick.current = false }, 300)  // 保險：沒有 click 補上來（例如放開在別處）時也要重設
-      setBox(null); setDragging(false)
+      setBox(null); setLive(null); setDragging(false)
     }
-    stopDrag.current = () => { cleanup(); setBox(null); setDragging(false) }
+    stopDrag.current = () => { cleanup(); setBox(null); setLive(null); setDragging(false) }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
   }
@@ -297,12 +332,12 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
   }
   // 一列物件（ADR-043 D1、D5）
   const objectRow = (o: (typeof all)[number]) => (
-    <li key={o.vocab_item_id} data-zoning-id={o.vocab_item_id} data-picked={picked.has(o.vocab_item_id) ? 'true' : undefined}
-      className={`px-2 py-1 flex flex-wrap items-center gap-2 ${editable ? 'cursor-pointer' : ''} ${picked.has(o.vocab_item_id) ? 'bg-blue-50' : ''}`}
+    <li key={o.vocab_item_id} data-zoning-id={o.vocab_item_id} data-picked={viewPicked.has(o.vocab_item_id) ? 'true' : undefined}
+      className={`px-2 py-1 flex flex-wrap items-center gap-2 ${editable ? 'cursor-pointer' : ''} ${viewPicked.has(o.vocab_item_id) ? 'bg-blue-50' : ''}`}
       data-testid="zoning-object" data-carried={o.carried ? 'true' : undefined}
       onClick={e => { if (editable && !(e.target as HTMLElement).closest(NO_MARQUEE)) pick(o.vocab_item_id, e.shiftKey) }}>
       {/* 勾選由 onClick 處理（要讀 shiftKey）；onChange 空函式只為了讓 React 把它當受控元件、不報警告 */}
-      {editable && <input type="checkbox" checked={picked.has(o.vocab_item_id)} onChange={() => undefined}
+      {editable && <input type="checkbox" checked={viewPicked.has(o.vocab_item_id)} onChange={() => undefined}
         onClick={e => pick(o.vocab_item_id, e.shiftKey)}
         data-testid="zoning-pick" aria-label={objName(o)} />}
       <span className="flex-1">
@@ -314,7 +349,7 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
         ? <select className="text-xs border rounded px-1" value={o.kind} data-testid="zoning-kind"
             aria-label={t('workbench.substep.kindLabel')} disabled={m.setKind.isPending}
             onChange={e => void changeKind(o.vocab_item_id, e.target.value)}>
-            {(['part', 'tool', 'place'] as const).map(k => <option key={k} value={k}>{t(`workbench.substep.kind.${k}`)}</option>)}
+            {(['part', 'tool', 'place', 'hand'] as const).map(k => <option key={k} value={k}>{t(`workbench.substep.kind.${k}`)}</option>)}
           </select>
         : <span className="text-xs px-1 rounded bg-slate-100 text-slate-600" data-testid="zoning-kind">
             {t(dynKey(i18n, 'workbench.substep.kind', o.kind))}</span>}
@@ -378,14 +413,21 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
           <span className="flex flex-wrap gap-1" role="group" aria-label={t('workbench.substep.kindLabel')}>
             {KIND_BUCKETS.filter(k => k !== 'other' || kindCounts.other > 0).map(k => (
               <button key={k} type="button" aria-pressed={kinds.has(k)} data-testid={`zoning-kind-${k}`} onClick={() => toggleKind(k)}
-                className={`px-2 py-0.5 rounded-full border ${kinds.has(k) ? 'bg-slate-800 text-white' : 'bg-white text-slate-500'}`}>
-                {t(`workbench.substep.kind.${k}`)} ({kindCounts[k]})
+                title={kinds.has(k) ? t('workbench.substep.kindShownTip') : t('workbench.substep.kindHiddenTip')}
+                className={`px-2 py-0.5 rounded-full border ${kinds.has(k) ? 'bg-slate-800 text-white' : 'bg-white text-slate-500 line-through'}`}>
+                {/* 開著：✓＋類別；關著：○＋類別＋「已隱藏」；不只靠顏色分辨 */}
+                <span aria-hidden="true">{kinds.has(k) ? '✓' : '○'}</span> {t(`workbench.substep.kind.${k}`)} ({kindCounts[k]})
+                {!kinds.has(k) && <span className="ml-1 no-underline" data-testid={`zoning-kind-${k}-off`}>{t('workbench.substep.kindHidden')}</span>}
               </button>
             ))}
           </span>
           <input type="search" value={query} onChange={e => setQuery(e.target.value)} data-testid="zoning-search"
             placeholder={t('workbench.substep.searchPlaceholder')} aria-label={t('workbench.substep.searchPlaceholder')}
             className="border rounded px-2 py-0.5 w-48" />
+          {filterOn && (
+            <button type="button" className="px-2 py-0.5 border rounded bg-white" data-testid="zoning-clear-filter-bar" onClick={clearFilters}>
+              {t('workbench.substep.clearFilter')}</button>
+          )}
         </div>
         {(objects.data?.drafts_without_object ?? 0) > 0 && (
           <p className="text-xs text-slate-500" data-testid="zoning-no-object">
@@ -408,7 +450,7 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
         )}
         {editable && list.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span data-testid="zoning-picked-count">{t('workbench.substep.pickedZoning', { count: picked.size })}</span>
+            <span data-testid="zoning-picked-count">{t('workbench.substep.pickedZoning', { count: viewPicked.size })}</span>
             {picked.size > pickedShown.length && (
               <span className="text-xs text-slate-500" data-testid="zoning-picked-hidden">
                 {t('workbench.substep.pickedHidden', { count: picked.size - pickedShown.length })}</span>)}
@@ -448,7 +490,10 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
         <h3 className="text-sm font-medium" data-testid="zoning-new-title">{t('workbench.substep.newObjects', { count: fresh.length })}</h3>
         <ul className="text-sm divide-y border rounded" data-testid="zoning-new">
           {fresh.map(objectRow)}
-          {fresh.length === 0 && <li className="px-2 py-1 text-xs text-slate-400">{t('workbench.substep.noNewObjects')}</li>}
+          {fresh.length === 0 && freshEmpty === 'carriedOnly' && (
+            <li className="px-2 py-1 text-xs text-slate-400" data-testid="zoning-no-new">{t('workbench.substep.noNewObjects')}</li>)}
+          {fresh.length === 0 && freshEmpty === 'filtered' && list.length > 0 && (
+            <li className="px-2 py-1 text-xs text-slate-400" data-testid="zoning-no-new-match">{t('workbench.substep.noMatchNew')}</li>)}
         </ul>
         {carried.length > 0 && (
           <details className="text-sm" data-testid="zoning-carried" open={carriedOpen}
@@ -459,7 +504,14 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
             <ul className="divide-y border rounded mt-1">{carried.map(objectRow)}</ul>
           </details>
         )}
-        {list.length === 0 && <p className="px-2 py-1 text-xs text-slate-400">{t('workbench.substep.noObjects')}</p>}
+        {list.length === 0 && all.length === 0 && <p className="px-2 py-1 text-xs text-slate-400" data-testid="zoning-empty">{t('workbench.substep.noObjects')}</p>}
+        {list.length === 0 && all.length > 0 && (
+          <p className="px-2 py-1 text-sm text-slate-500" data-testid="zoning-no-match">
+            {t('workbench.substep.noMatch')}{' '}
+            <button type="button" className="underline text-sky-700" data-testid="zoning-clear-filter" onClick={clearFilters}>
+              {t('workbench.substep.clearFilter')}</button>
+          </p>
+        )}
         {box && <div className="absolute pointer-events-none border border-blue-500 bg-blue-500/20" data-testid="zoning-marquee"
           style={{ left: box.left, top: box.top, width: box.right - box.left, height: box.bottom - box.top }} />}
         </div>

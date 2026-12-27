@@ -4,8 +4,8 @@
 import { test, expect } from '@playwright/test'
 
 import {
-  applyMarquee, applyZoningFilter, blockedForZone, countByKind, passedDragThreshold, rangeBetween, rectFromPoints, rectsIntersect,
-  selectAllIds,
+  applyMarquee, applyZoningFilter, blockedForZone, countByKind, filterActive, freshEmptyReason, hitIds, passedDragThreshold, rangeBetween,
+  rectFromPoints, rectsIntersect, selectAllIds, stableOrder,
 } from '../src/features/wi-workbench/drafts/zoningSelect'
 
 const O = (id: string, kind: string, zh: string, en: string | null = null, todo = false) => ({ vocab_item_id: id, kind, name_zh: zh, name_en: en, todo })
@@ -79,4 +79,38 @@ test('未知類別歸「其他」；全選不含手', () => {
   expect(applyZoningFilter(objs, { kinds: new Set(['other']), onlyTodo: false, query: '' }, isTodo).map(o => o.vocab_item_id)).toEqual(['f'])
   expect(applyZoningFilter(objs, { kinds: new Set(['part']), onlyTodo: false, query: '' }, isTodo)).toHaveLength(2)
   expect(selectAllIds(objs)).toEqual(['a', 'b', 'c', 'd', 'f'])
+})
+
+test('hitIds：拖拉中與放開時用同一個判斷（框到的列 id，依清單順序）', () => {
+  const R = (top: number) => ({ left: 0, top, right: 100, bottom: top + 20 })
+  const items = [{ id: 'a', rect: R(0) }, { id: 'b', rect: R(30) }, { id: 'c', rect: R(60) }]
+  expect(hitIds({ left: 10, top: 25, right: 50, bottom: 65 }, items)).toEqual(['b', 'c'])
+  expect(hitIds({ left: 10, top: 22, right: 50, bottom: 28 }, items)).toEqual([])
+  expect(applyMarquee(new Set(['a']), hitIds({ left: 0, top: 25, right: 9, bottom: 40 }, items), 'add')).toEqual(new Set(['a', 'b']))
+})
+
+test('stableOrder：第一次看到的順序固定，指定區域後後端換了順序也不跳；新物件接在後面', () => {
+  const seen = new Map<string, number>()
+  const o = (id: string) => ({ vocab_item_id: id })
+  expect(stableOrder([o('a'), o('b'), o('c')], seen).map(x => x.vocab_item_id)).toEqual(['a', 'b', 'c'])
+  // 後端把已指定的 a 排到最後：畫面仍是 a 在最前
+  expect(stableOrder([o('b'), o('c'), o('a')], seen).map(x => x.vocab_item_id)).toEqual(['a', 'b', 'c'])
+  expect(stableOrder([o('d'), o('c'), o('b'), o('a')], seen).map(x => x.vocab_item_id)).toEqual(['a', 'b', 'c', 'd'])
+  expect(stableOrder([o('b')], seen).map(x => x.vocab_item_id)).toEqual(['b'])  // 有物件消失也不出錯
+})
+
+test('freshEmptyReason：只有真的有沿用、沒有新物件時才是 carriedOnly；被篩掉是 filtered', () => {
+  expect(freshEmptyReason([], 0)).toBeNull()
+  expect(freshEmptyReason([{ carried: true }], 0)).toBe('carriedOnly')
+  expect(freshEmptyReason([{ carried: true }, { carried: false }], 0)).toBe('filtered')
+  expect(freshEmptyReason([{ carried: false }], 0)).toBe('filtered')
+  expect(freshEmptyReason([{ carried: true }, { carried: false }], 1)).toBeNull()
+})
+
+test('filterActive：類別沒全開、只看要處理、有搜尋字才算在篩選', () => {
+  expect(filterActive({ kinds: ALL, onlyTodo: false, query: '' })).toBe(false)
+  expect(filterActive({ kinds: ALL, onlyTodo: false, query: '  ' })).toBe(false)
+  expect(filterActive({ kinds: ALL, onlyTodo: true, query: '' })).toBe(true)
+  expect(filterActive({ kinds: ALL, onlyTodo: false, query: 'x' })).toBe(true)
+  expect(filterActive({ kinds: new Set(['part']), onlyTodo: false, query: '' })).toBe(true)
 })

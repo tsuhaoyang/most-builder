@@ -17,8 +17,8 @@ import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, usePatchDraft, type WiDraft } from './api'
 import {
-  contentOf, draftAsRow, groupWorkRows, kindMismatches, parseIssues, parsedIncomplete, quantityNote, wiGroupTruncated,
-  type WorkGroup,
+  contentOf, draftAsRow, groupBlocked, groupWorkRows, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
+  noteKeys, parseIssues, parsedIncomplete, quantityNote, visibleIssues, wiGroupTruncated, type BlockedGroup,
 } from './logic'
 import { useConfirmAll, useWorkRows, workRowsKey, type WorkRow } from './workRowsApi'
 
@@ -35,8 +35,8 @@ const DOT_CLS: Record<string, string> = {
 }
 
 /** 409 指到的列：ROWS_BLOCKED 的 rows[].row_id、DRAFT_STALE 的 drafts[].draft_id；`total` 是後端回報的總數（列表最多 200 筆）。 */
-function flaggedRows(e: unknown): { ids: string[]; total: number; code: string | null } {
-  if (!(e instanceof ApiError)) return { ids: [], total: 0, code: null }
+function flaggedRows(e: unknown): { ids: string[]; total: number; code: string | null; groups: BlockedGroup[] } {
+  if (!(e instanceof ApiError)) return { ids: [], total: 0, code: null, groups: [] }
   const det = ((e.detail as { detail?: Record<string, unknown> } | null)?.detail ?? {}) as {
     rows?: unknown; drafts?: unknown; blocked_count?: unknown; stale_count?: unknown
   }
@@ -45,16 +45,17 @@ function flaggedRows(e: unknown): { ids: string[]; total: number; code: string |
   const ids = e.code === 'ROWS_BLOCKED' ? pick(det.rows, 'row_id') : e.code === 'DRAFT_STALE' ? pick(det.drafts, 'draft_id') : []
   const total = typeof det.blocked_count === 'number' ? det.blocked_count
     : typeof det.stale_count === 'number' ? det.stale_count : ids.length
-  return { ids, total, code: e.code ?? null }
+  const groups = e.code === 'ROWS_BLOCKED' && Array.isArray(det.rows) ? groupBlocked(det.rows as Array<{ row_id?: unknown; codes?: unknown }>) : []
+  return { ids, total, code: e.code ?? null, groups }
 }
 
 function matches(f: Filter, r: WorkRow, blocked: Set<string>): boolean {
-  const codes = r.issues.map(i => i.code)
   switch (f) {
-    case 'todo': return r.issues.some(i => i.severity !== 'hint') || !!r.stale_reason
+    // 待處理＝有擋下確認的問題（與頂端「待處理 N」、確認全部被擋的列同一個定義；系統會自動處理的「要重算」不算）
+    case 'todo': return isTodoRow(r)
     case 'unconfirmed': return r.kind === 'draft'
     case 'edited': return 'human_edit' in r.stages
-    case 'stale': return codes.includes('compute_stale')
+    case 'stale': return r.issues.some(isChangedAfterCompute)
     case 'blocked': return blocked.has(r.id)
     default: return true
   }
@@ -82,7 +83,28 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   const confirmAll = useConfirmAll(worksheetId)
   const [filter, setFilter] = useState<Filter>('all')
   const [picked, setPicked] = useState<Set<string>>(new Set())
-  const [blocked, setBlocked] = useState<Set<string>>(new Set())
+  const [blockedAllRaw, setBlockedAll] = useState<Set<string>>(new Set())
+  // 上次「確認全部」被擋下的原因摘要（依問題碼分組）；focus＝只篩出某一組
+  const [blockedGroupsRaw, setBlockedGroups] = useState<BlockedGroup[]>([])
+  const [focus, setFocus] = useState<string | null>(null)
+  // 摘要跟著重新載入的列走：問題已解掉（不再擋下、或列已不在）的從摘要拿掉，都沒了就整個清掉
+  const rowsNow = wr.data?.items
+  const blockedGroups = useMemo(
+    () => (rowsNow ? pruneBlockedGroups(blockedGroupsRaw, rowsNow) : blockedGroupsRaw), [blockedGroupsRaw, rowsNow])
+  const blockedAll = useMemo(() => {
+    if (!rowsNow) return blockedAllRaw
+    const byId = new Map(rowsNow.map(r => [r.id, r]))
+    return new Set([...blockedAllRaw].filter(id => { const r = byId.get(id); return !!r && isTodoRow(r) }))
+  }, [blockedAllRaw, rowsNow])
+  useEffect(() => {
+    if (blockedAllRaw.size && !blockedAll.size) { setBlockedAll(new Set()); setBlockedGroups([]); setFocus(null); if (filter === 'blocked') setFilter('all') }
+    else if (focus && !blockedGroups.some(g => g.code === focus)) setFocus(null)
+  }, [blockedAllRaw, blockedAll, blockedGroups, focus, filter])
+  const blocked = useMemo(() => {
+    const g = focus ? blockedGroups.find(x => x.code === focus) : null
+    return g ? new Set(g.ids) : blockedAll
+  }, [blockedAll, blockedGroups, focus])
+  const setBlocked = (ids: Set<string>) => { setBlockedAll(ids); if (!ids.size) { setBlockedGroups([]); setFocus(null) } }
   // 剛從表上移除、還沒存檔的列：後端清單還有它，畫面先藏起來；表重新載入後它回到 store 就不再藏
   const [removed, setRemoved] = useState<Set<string>>(new Set())
   const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' | 'warn' } | null>(null)
@@ -113,11 +135,15 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   const rowOrder = visible.filter(r => r.kind === 'row' && wiById.has(r.id)).map(r => r.id)
   const unzoned = new Set(items.flatMap(r => r.issues.filter(i => i.code === 'object_not_zoned')
     .flatMap(i => (((i.detail ?? {}) as { vocab_ids?: string[] }).vocab_ids ?? [])))).size
+  // 草稿有位置但從沒算過：確認時系統會自動算，不是「資料改過」，不在每一列掛標籤，只在這裡說一次
+  const neverComputed = items.filter(r => r.issues.some(isNeverComputed)).length
   const count = (f: Filter) => items.filter(r => matches(f, r, blocked)).length
   const busy = del.isPending || patch.isPending || confirmAll.isPending
   // 批量只作用在畫面上看得到的列（切了篩選，看不到的勾選不算）
   const visibleIds = new Set(visible.map(r => r.id))
   const pickedDrafts = [...picked].filter(id => draftById.has(id) && visibleIds.has(id))
+  // 勾選的草稿裡有「缺距離」的：才把「此動作無距離」鈕突顯出來
+  const pickedMissing = pickedDrafts.some(id => items.find(r => r.id === id)?.issues.some(i => i.code === 'distance_missing'))
 
   const groups = groupWorkRows(items, visibleIds)
   const multiKeys = groups.filter(g => g.rows.length > 1).map(g => `${g.key}:${g.rows[0].id}`)
@@ -200,6 +226,8 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
       if (f.ids.length) {
         // 有擋下（或過期退回待確認）的列：不執行，改成篩出那些列（ADR-041 §2.6、ADR-038 D3）
         setBlocked(new Set(f.ids))
+        setBlockedGroups(f.groups)
+        setFocus(null)
         setFilter('blocked')
         setMsg({ text: f.code === 'DRAFT_STALE' ? resolveErrorMessage(e, i18n) : t('workbench.workRows.blocked', { count: f.total }), kind: 'warn' })
         return
@@ -229,14 +257,14 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     const narr = d ? rowNarr(draftAsRow(d)) : wi ? rowNarr(wi) : (r.narrative ?? '')
     const tmu = wi ? wi.tmu : r.total_tmu
     const issues = d ? parseIssues(d) : []
-    const otherIssues = issues.filter(i => i !== 'ai_unknown_code')
+    const notes = noteKeys(issues)
     const qty = d ? quantityNote(d) : null
     const mism = d ? kindMismatches(d) : []
     return (
       <li key={r.id} data-testid={r.kind === 'draft' ? 'draft-row' : 'work-row'} data-kind={r.kind}
         data-status={r.kind === 'draft' ? r.status : 'written'} data-source={d?.source}
-        data-flagged={blocked.has(r.id) ? 'true' : undefined}
-        className={`px-2 py-1.5 text-sm ${editingId === r.id ? 'bg-blue-50' : ''} ${blocked.has(r.id) ? 'ring-2 ring-red-400' : ''}`}>
+        data-flagged={blockedAll.has(r.id) ? 'true' : undefined}
+        className={`px-2 py-1.5 text-sm ${editingId === r.id ? 'bg-blue-50' : ''} ${blockedAll.has(r.id) ? 'ring-2 ring-red-400' : ''}`}>
         <div className="flex flex-wrap items-center gap-2">
           {r.kind === 'draft' && editable
             ? <input type="checkbox" checked={picked.has(r.id)} onChange={() => toggle(r.id)} data-testid="work-pick"
@@ -258,7 +286,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
           <span className="text-xs text-slate-500 w-16 text-right" data-testid="work-tmu"
             title={tmu != null ? t('workbench.workRows.tmuTitle', { seconds: (Number(tmu) * TMU_SEC).toFixed(2) }) : undefined}>
             {tmu != null ? `${tmu} TMU` : '—'}</span>
-          {r.issues.map(i => (
+          {visibleIssues(r.issues).map(i => (
             <span key={i.code} className={`text-[11px] px-1.5 rounded border ${SEVERITY_CLS[i.severity] ?? ''}`}
               data-testid={`work-issue-${i.code}`} data-field={i.field ?? undefined}
               title={t(dynKey(i18n, 'workbench.workRows.issueTip',
@@ -282,7 +310,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
               onClick={() => void deleteOne(r, narr)}>{t('workbench.workRows.rowDelete')}</button>
           )}
         </div>
-        {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || issues.length > 0 || qty || mism.length > 0) && (
+        {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || notes.length > 0 || r.issues.some(i => i.code === 'ai_unknown_code') || qty || mism.length > 0) && (
           <div className="mt-1 space-y-0.5 text-xs pl-12">
             {mism.map(m => (
               <div key={m.role} className="text-amber-700" data-testid="draft-kind-mismatch">
@@ -307,8 +335,10 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                   })}
               </div>
             )}
-            {otherIssues.length > 0 && (
-              <div className="text-slate-500" data-testid="draft-issues">{t('workbench.drafts.issues', { list: otherIssues.join(', ') })}</div>
+            {notes.length > 0 && (  // 內部代碼不給人看：已知的轉白話，不認得的歸成「其他備註」
+              <div className="text-slate-500" data-testid="draft-issues">
+                {t('workbench.drafts.issues', { list: notes.map(k => t(`workbench.drafts.note.${k}`)).join('、') })}
+              </div>
             )}
           </div>
         )}
@@ -356,6 +386,38 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
           </ul>
         </div>
       </details>
+      {neverComputed > 0 && (
+        <p className="text-xs text-slate-500" data-testid="work-never-computed">{t('workbench.workRows.neverComputed', { count: neverComputed })}</p>
+      )}
+      {blockedGroups.length > 0 && (
+        <div className="rounded border border-amber-300 bg-amber-50 p-2 text-sm space-y-1" data-testid="blocked-summary">
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-amber-900">{t('workbench.workRows.blockedSummary.title')}</span>
+            <button type="button" className="ml-auto text-xs underline text-slate-600" data-testid="blocked-summary-close"
+              onClick={() => setBlocked(new Set())}>{t('workbench.workRows.blockedSummary.close')}</button>
+          </div>
+          <ul className="space-y-1">
+            {blockedGroups.map(g => (
+              <li key={g.code} className="flex flex-wrap items-center gap-2" data-testid={`blocked-group-${g.code}`}>
+                <span>{t('workbench.workRows.blockedSummary.line', { count: g.ids.length,
+                  reason: t(dynKey(i18n, 'workbench.workRows.blockedSummary.reason', g.code)) })}</span>
+                <span className="text-xs text-slate-600">{t(dynKey(i18n, 'workbench.workRows.blockedSummary.how', g.code))}</span>
+                <button type="button" className="px-2 py-0.5 border rounded bg-white text-xs" data-testid={`blocked-go-${g.code}`}
+                  onClick={() => {
+                    if (g.code === 'object_not_zoned') { setStep(3); return }
+                    setFilter('blocked'); setFocus(g.code)
+                  }}>
+                  {g.code === 'object_not_zoned' ? t('workbench.workRows.blockedSummary.goZoning') : t('workbench.workRows.blockedSummary.goRows')}
+                </button>
+              </li>
+            ))}
+          </ul>
+          {focus && (
+            <button type="button" className="text-xs underline" data-testid="blocked-focus-clear" onClick={() => setFocus(null)}>
+              {t('workbench.workRows.blockedSummary.showAll')}</button>
+          )}
+        </div>
+      )}
       {unzoned > 0 && (
         <p className="text-xs text-amber-700" data-testid="work-unzoned">
           {t('workbench.workRows.unzoned', { count: unzoned })}{' '}
@@ -363,7 +425,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
         </p>
       )}
       <div className="flex flex-wrap items-center gap-1 text-xs" role="tablist" data-testid="work-filters">
-        {[...FILTERS, ...(blocked.size ? ['blocked' as const] : [])].map(f => (
+        {[...FILTERS, ...(blockedAll.size ? ['blocked' as const] : [])].map(f => (
           <button key={f} type="button" role="tab" aria-selected={filter === f} data-testid={`work-filter-${f}`}
             onClick={() => setFilter(f)} title={t(`workbench.workRows.filterTip.${f}`)}
             className={`px-2 py-0.5 rounded-full border ${filter === f ? 'bg-slate-800 text-white' : 'bg-white'}`}>
@@ -381,13 +443,16 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
         {editable && (
           <span className="ml-auto flex items-center gap-1">
             <span className="text-slate-500">{t('workbench.substep.picked', { count: pickedDrafts.length })}</span>
-            <button type="button" className="px-2 py-0.5 border rounded disabled:opacity-40" data-testid="work-batch-no-distance"
+            <button type="button" data-testid="work-batch-no-distance" data-emphasis={pickedMissing ? 'true' : undefined}
+              title={t('workbench.workRows.batchNoDistanceTitle')}
+              className={`px-2 py-0.5 border rounded disabled:opacity-40 ${pickedMissing ? 'bg-amber-100 border-amber-500 text-amber-900 font-medium ring-1 ring-amber-400' : ''}`}
               disabled={!pickedDrafts.length || busy} onClick={() => void batchNoDistance()}>{t('workbench.workRows.batchNoDistance')}</button>
             <button type="button" className="px-2 py-0.5 border rounded text-red-600 disabled:opacity-40" data-testid="work-batch-delete"
               disabled={!pickedDrafts.length || busy} onClick={() => void batchDelete()}>{t('workbench.workRows.batchDelete')}</button>
           </span>
         )}
       </div>
+      <p className="text-xs text-slate-500" data-testid="no-distance-help">{t('workbench.workRows.batchNoDistanceHelp')}</p>
       {msg && (
         <div role="status" data-testid="draft-msg"
           className={`text-sm rounded px-2 py-1 ${msg.kind === 'ok' ? 'bg-emerald-50 text-emerald-800' : msg.kind === 'warn' ? 'bg-amber-50 text-amber-800' : 'bg-red-50 text-red-700'}`}>
@@ -399,8 +464,8 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
         {groups.map(g => {
           const multi = g.rows.length > 1
           const ckey = `${g.key}:${g.rows[0].id}`  // 收合鍵含首列 id：同一分組鍵在不連續處分成兩組時不會一起收
-          const pending = g.rows.filter(r => blocked.has(r.id) || r.issues.some(i => i.severity !== 'hint')).length
-          const forceOpen = g.rows.some(r => blocked.has(r.id))  // 有被擋下的列：強制展開，不讓人收起來看不到
+          const pending = g.rows.filter(isTodoRow).length
+          const forceOpen = g.rows.some(r => blockedAll.has(r.id))  // 有被擋下的列：強制展開，不讓人收起來看不到
           const isCollapsed = multi && !forceOpen && collapsed.has(ckey)
           const known = g.rows.every(r => (r.kind === 'row' ? wiById.get(r.id)?.tmu : r.total_tmu) != null)
           const sum = g.rows.reduce((a, r) => a + Number((r.kind === 'row' ? wiById.get(r.id)?.tmu : r.total_tmu) ?? 0), 0)

@@ -48,7 +48,7 @@ export interface VocabItemPatch {
 
 const VOCAB_QK = 'vocab-items' as const
 
-export function useVocabItems(filters?: VocabFilters) {
+export function fetchVocab(filters?: VocabFilters) {
   const params = new URLSearchParams()
   if (filters?.kind) params.append('kind', filters.kind)
   if (filters?.q) params.append('q', filters.q)
@@ -56,9 +56,16 @@ export function useVocabItems(filters?: VocabFilters) {
   if (filters?.offset != null) params.append('offset', String(filters.offset))
   if (filters?.include_inactive) params.append('include_inactive', 'true')
   const qs = params.toString()
+  return apiGet<VocabItem[]>(`/api/v2/vocab${qs ? '?' + qs : ''}`)
+}
+
+export const vocabQueryKey = (filters?: VocabFilters) => [VOCAB_QK, filters ?? {}] as const
+
+export function useVocabItems(filters?: VocabFilters, opts?: { enabled?: boolean }) {
   return useQuery({
-    queryKey: [VOCAB_QK, filters ?? {}],
-    queryFn: () => apiGet<VocabItem[]>(`/api/v2/vocab${qs ? '?' + qs : ''}`),
+    queryKey: vocabQueryKey(filters),
+    queryFn: () => fetchVocab(filters),
+    enabled: opts?.enabled ?? true,
   })
 }
 

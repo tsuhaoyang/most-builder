@@ -218,6 +218,26 @@ async def test_changing_a_kind(client, db_session):
     assert r.status_code == 200 and r.json()["kind"] == "place"
 
 
+async def test_kind_change_to_and_from_hand_checks_the_draft_fields(client, db_session):
+    """「手」是一般的類別選項（步驟 3、詞彙頁）：只有「到哪裡／從哪裡」格能放手；用在目標物格就不能改成手（409，列出格位）。"""
+    s = await Station().build(db_session)
+    async def mk(tag: str):
+        return await client.post("/api/v2/vocab", json={"kind": "place", "name_zh": f"{tag}{uuid.uuid4().hex[:4]}",
+                                                        "candidate_sku_id": str(s.sku_id)})
+
+    as_to = (await mk("到")).json()
+    as_obj = (await mk("物")).json()
+    await _add(client, s.ws_id, [s.gm(obj=s.part, to=WorkVocabItem(id=uuid.UUID(as_to["id"])))])
+    await _add(client, s.ws_id, [s.gm(obj=WorkVocabItem(id=uuid.UUID(as_obj["id"])), to=s.place)])
+    r = await client.patch(f"/api/v2/vocab/{as_obj['id']}", json={"kind": "hand"})
+    assert r.status_code == 409 and r.json()["error"]["detail"] == {
+        "code": "VOCAB_KIND_FIELD_CONFLICT", "id": as_obj["id"], "fields": ["object_vocab_id"]}
+    r = await client.patch(f"/api/v2/vocab/{as_to['id']}", json={"kind": "hand"})
+    assert r.status_code == 200 and r.json()["kind"] == "hand", r.text
+    r = await client.patch(f"/api/v2/vocab/{as_to['id']}", json={"kind": "place"})
+    assert r.status_code == 200 and r.json()["kind"] == "place", "從手改出來也可以"
+
+
 async def test_linking_matches_across_kinds_and_flags_a_mismatch(db_session):
     from test_vocab_candidates import _parsed, _seed_ws
 
