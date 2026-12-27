@@ -174,3 +174,36 @@ migration（預計 `v2_0066`）；`ddm_accept` 現有 2 份設置、142 筆物�
 - Q1、Q2、Q3、Q4、Q5、Q6、Q8：採 ADR 所列建議（另存預設沿用上一版；viewer 可讀全部不能寫；已核准／退役版本對所有人可見可另存；舊工時表暫由核准者與管理者看得到；版本號 SKU 內遞增；擷取後自動釘到新版；選 A 時清掉自動算的距離、保留人工值）。
 - Q7：Howard 回覆「算」（候選物件的合併與升格會影響他人草稿）。Howard 建議的做法是「每個 SKU 版本設定完 DSX 後，座標保留在該版本；要編輯時才把資料還原到 DSX」，這與本 ADR D1／D6 一致，不需另改。座標面已解決。
   詞彙面（合併、升格候選）仍是共用資料：**已知限制，本 ADR 不處理**，整合成一個平台、考慮廠區→使用者→產品時再議。
+
+## 實作追記（2026-12-27，步驟 3a，依審查建議，Howard 授權）
+
+步驟 3 的前半「找設置的方式」已實作；擷取與開 DSX session（3b）未動。
+
+- **找法**：`layout_service` 新增 `list_versions_of_worksheet`、`latest_version_of_worksheet`（依 `process_version_id`）；`worksheet_layout` 的 `latest_version_id`／`is_latest` 改為該工時表版本自己的最新版（未釘版但有自己的版本時 `is_latest=false`，沒有任何版本時 `true`）。新端點 `GET /worksheets/{id}/layouts`（viewer 以上，比照 `GET /skus/{id}/layouts`）；後者保留，仍列整個 SKU。
+- **不再釘版**：`ensure_pinned` 與 `row_checks.build_context` 拿掉「釘（或讀）SKU 最新版」的回退；GET 不寫 DB。未釘版（含已凍結）＝還沒有設置，距離為 `not_assigned`、歸區清單空、寫歸區回 409 `NO_LAYOUT`。已釘版的工時表不受影響。
+- **`repin`**：驗證版本的 `process_version_id` 與該工時表相同；別份工時表的、別 SKU 的、`NULL` 的都回 404 `LAYOUT_NOT_FOUND`，`detail.reason`＝`other_worksheet_version`／`no_worksheet_version`（新例外 `LayoutNotInWorksheet`，是 `LayoutNotFound` 的子類）。`_version_of_sku` 仍給 `capture`／`open_session` 用（3b 才改）。
+- **以 `sku_id` 掃設置版本的地方**（`zone_service`、`vocab_candidate_service.merge_into`／`split_for_kind`、`vocab.py` 改類別清區域）：實讀確認 `sku_object_zones` 主鍵含 `layout_version_id`，這些路徑都按設置版本逐筆處理，不跨版本加總，同物件在多版本有歸區不會重複計算或誤判衝突，**未改程式**，只改了 `zone_service` 的註解。`frozen_layouts` 只收凍結工時表釘住的版本，未釘版的凍結工時表不佔用任何版本。
+- **已知的過渡狀態（3b 會解）**：`capture` 仍是 SKU 範圍，擷取出的版本 `process_version_id` 為 `NULL`、不自動釘，所以步驟 3a 到 3b 之間，在 UI 擷取後該工時表仍看不到設置。3a 與 3b 要一起上線。
+- **前端**：步驟 1 的版本清單與「步驟 1 已完成」判斷改讀 `GET /worksheets/{id}/layouts`（原讀 SKU 清單）；「還沒有工作站設置」文案本來就有，`layout: null` 的形狀沒變。
+- **測試**：改動的既有斷言與新增測試見本步驟提交；核心邏輯黃金值不受影響。
+
+## 實作追記（2026-12-27，步驟 3b，依審查建議，Howard 授權）
+
+步驟 3 的後半「擷取與開 DSX session」已實作（D1、D2、D5）；3a 與 3b 要一起上線。
+
+- **端點**：`POST /worksheets/{id}/layout-sessions`、`DELETE /worksheets/{id}/layout-sessions/{sid}`、`POST /worksheets/{id}/layouts/capture`（analyst；view 只要 viewer）。舊的 `/skus/{id}/layout-sessions…`、`/skus/{id}/layouts/capture` 依 D5 走 ADR-011 廢止：標 deprecated、回 410 `LAYOUT_MOVED`（新增 `GoneError`、`ErrorCode.LAYOUT_MOVED`，`detail.use` 指向新路徑），保留一個 release。前端 `useLayoutMutations(ws)` 已改用新路徑，`LayoutBlock` 不再需要 `sku`。
+- **底**：edit 的底＝該工時表自己釘的版本（或指定的、屬於這份工時表的版本）；沒釘版一律 DSX 原始工作站（`base.type=original`），不再以 SKU 最新版為底（D2）。edit 與擷取限草稿版本（凍結 409 `CONFLICT`，不呼叫 DSX；擷取在等 DSX 之後會再核對一次狀態）；view 需指定自己名下的版本。
+- **session 核對（D5）**：`layout_sessions` 寫 `process_version_id` 與 `created_by`；擷取與關閉都要 `process_version_id` 相符且 `created_by` 等於呼叫者，否則 409 `LAYOUT_SESSION_EXPIRED`，不呼叫 DSX。3b 之前開的 session（`process_version_id` 為 NULL）同樣不被接受。**approver／admin 以他人身分開或操作 session 的例外沒有實作**（D4 的擁有者欄位與 `worksheet_access` 在步驟 5；現在一律只認開的人，是較安全的最小版本）。
+- **擷取**：新版 `process_version_id`＝該工時表版本，`version_no` 在該工時表版本內遞增（partial unique `uq_sku_layout_versions_pv_version`）；只鎖工時表；底用 session 記的 `base_version_id`；與「該工時表自己的最新版」比對決定 `unchanged`（內容沒變時仍改釘到該最新版）；成功後自動釘到新版，抽出 `_pin`，`repin` 與擷取共用（補帶歸區只補新版沒有的、清距離建議、預設治具依區域編號）。~~`carried_assignments`／`dropped_assignments` 在釘的就是最新版時不重複計數。~~ 改為不相加（見下方追記）。~~`based_on_latest` 恆為真。~~ 已於審查修正恢復（見下方追記）。
+- **前端**：擷取成功訊息改為「已存成第 N 版（…），這份工時表已改用這一版」；移除 `notLatestBase`、`newer`、`useLatest` 三個文案與「改用最新版並重新計算」提示（手動改釘自己名下版本的清單保留）。
+- **測試**：`tests/integration/test_layouts.py` 全部改走工時表路徑；新增兩份工時表各自擷取、自動釘版、原始工作站／自己 scene 為底、session 核對（別份工時表、別人、舊 session）、凍結拒絕、410 舊路徑等；`workspace-distance.spec.ts` 的 fake 後端改走新路徑並在擷取時自動釘版。
+
+## 實作追記（2026-12-28，步驟 3a／3b 審查修正，依審查建議，Howard 授權）
+
+- **核准競態（資安）**：`worksheet_context(lock=True)` 鎖住工時表後以 `populate_existing` 重讀 `ProcessVersion`（`expire_on_commit=False` 下 identity map 會留舊物件）。擷取等 DSX 期間若工時表被核准，鎖內重驗得 409 `CONFLICT`，不建版、不改釘、不清距離建議。edit session 開啟在 DSX 回來後也在鎖內重驗草稿，凍結的關掉剛開的 DSX session 並回 409。
+- **clone 現況**：另存新檔的草稿工時表在步驟 4 前仍沿用來源工時表版本釘的設置版本（其 `process_version_id` 是來源的）。因此工時表「自己釘的版本」一律用 `get_version` 讀（開 session 的預設底、view 還原、`repin` 到已釘的同一版），不驗 `process_version_id`；只有使用者指定的別版（含 `repin` 改釘）才驗屬於本工時表版本。擷取的新版仍落在本工時表版本，成功後釘到自己的新版。已釘版但該版 `process_version_id` 為 NULL 的工時表，預設底同樣可用（migration 0066 對已釘版者必回填，ddm_accept 驗證為 0 個 NULL）。
+- **`based_on_latest` 恢復**：所用底版本（session 記的 `base_version_id`）是否等於該工時表自己的最新版；`unchanged` 分支也帶。
+- **計數與 `repinned`**：`carried`／`dropped` 有最新版時只報第一次從最新版帶入的，沒有最新版（例如 clone 沿用來源釘版）時報釘版補帶的，不相加。`CaptureOut.repinned`（bool，加法）＝內容沒變但改釘到該版，前端訊息區分「內容沒變，已改用這一版」。
+- **錯誤形狀**：`LayoutNotInWorksheet` 對外與不存在同一回應（404 `LAYOUT_NOT_FOUND`，固定訊息，不帶 reason 與版本 id），原因只寫 log。擷取先核對 session（`LAYOUT_SESSION_EXPIRED`）再檢查草稿。
+- **410 舊路徑**：三個舊 SKU 路徑不收 body、路徑參數不驗格式，只查 `require_role("analyst")`，之後一律 410；`GoneError` handler 沒給 code 時用 `LAYOUT_MOVED`。
+- **後續清理項**：`ensure_pinned(session, ws, pv)` 的 `session` 參數已不使用（呼叫端空傳），步驟 4 或之後一併移除。

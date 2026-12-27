@@ -183,3 +183,14 @@ POST /api/v1/sessions
   組裝在產品上進行，產品放在治具上，所以零件被組裝時 MOST 用治具區的座標，不需要另一個區。回應裡出現 `assembly` → MOST 整份拒絕（`DSX_UNREACHABLE`）。
 - **建議每個工作站至少一個治具區**：沒有治具區時，「裝到某零件上」這類動作 MOST 算不出距離。一個站有多個治具區時，MOST 的使用者會在工時表指定預設治具。
 - 其他欄位、流程、上限都不變。交付包（[dsx-handoff/](dsx-handoff/README.md)）已同步：`fixtures/valid/full_four_zone_types.json`、`fixtures/invalid/zone_type_assembly_removed.json`、檢查腳本。
+
+## 10. MOST 端說明：設置以工時表版本為範圍（2026-12-27，ADR-047 步驟 3b，依審查建議，Howard 授權）
+
+**契約本身（§3 端點、欄位、錯誤）不變**，DSX 不需要知道工時表；MOST 仍只傳 `site_code`、`sku_code`、`mode`、`base`。以下只說明 MOST 端怎麼決定要送什麼，以及 §1、§4 提到「SKU」「最新版」的地方在 MOST 端的實際意思：
+
+- **範圍**：設置版本屬於一個工時表版本（不是整個 SKU）。MOST 用 `session_id` 對回工時表版本，版本號在工時表版本內從 1 遞增。同一個 SKU 的兩份工時表各有自己的設置，互不影響。
+- **預設起點**：工時表還沒有釘版時，`mode=edit` 一律送 `base.type=original`（DSX 的原始工作站），不會以同 SKU 其他工時表或 SKU 最新版的 `scene` 為底。工時表自己釘了版本時，才送該版存的 `scene`（`base.type=scene`）。§1 第 1、4 點的「SKU 還沒有任何設置」「最新版」依此理解。
+- **看歷史**：`mode=view` 只能還原這份工時表自己名下的版本。
+- **擷取後**：MOST 把新版自動設為該工時表使用的設置；DSX 端沒有任何差異。
+- **MOST 端的核對**：session 要屬於這份工時表版本、且是開它的人才能擷取或關閉，否則 MOST 回 409 `LAYOUT_SESSION_EXPIRED`，不會呼叫 DSX（§4 第 9 點的每人上限不變）。凍結（已核准）的工時表版本不開 edit、不擷取。
+- MOST 端路徑：`POST /api/v2/worksheets/{id}/layout-sessions`、`DELETE …/layout-sessions/{sid}`、`POST …/layouts/capture`；舊的 `/skus/{id}/…` 路徑回 410 `LAYOUT_MOVED`。
