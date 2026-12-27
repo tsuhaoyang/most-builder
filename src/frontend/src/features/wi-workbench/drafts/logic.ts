@@ -208,3 +208,92 @@ export function groupWorkRows(items: WorkRow[], visible: Set<string>): WorkGroup
   }
   return groups.filter(g => g.rows.length > 0)
 }
+
+// ── 拆解備註（parse_snapshot.issues）：內部代碼不直接給人看 ──
+
+/** 不顯示的備註：只是系統內部標記，對審核的人沒有資訊（例：ai_candidate_preview 每一列 AI 草稿都有；ai_unknown_code 另有專用提示）。 */
+const HIDDEN_NOTES = new Set(['ai_candidate_preview', 'ai_unknown_code'])
+/** 有白話說明的備註（i18n：workbench.drafts.note.<代碼>）。代碼可能帶「:位置」尾巴（例 `text_invalid:object`），比對只看前面。 */
+export const KNOWN_NOTES = [
+  'no_motion_parsed', 'blank_from_import', 'cycle_invalid', 'ai_hand_hint_mismatch', 'ai_addon_truncated',
+  'ai_source_no_evidence', 'ai_return_a_position', 'a_return_needs_review', 'text_invalid', 'text_truncated',
+  'a_slot_invalid', 'p_slot_invalid', 'p_addon_invalid', 'p_addon_over_limit', 'unknown_fields_dropped',
+  'magnitude_out_of_range', 'magnitude_estimate_unconfirmed', 'hand_invalid', 'seq_kind_invalid', 'slots_invalid',
+  'motion_invalid',
+] as const
+const KNOWN_SET = new Set<string>(KNOWN_NOTES)
+
+/** 備註代碼 → 要顯示的 i18n 鍵尾巴：隱藏的拿掉、已知的用自己、未知的一律「other」（其他備註）；去重、保持順序。 */
+export function noteKeys(codes: readonly string[]): string[] {
+  const out: string[] = []
+  for (const raw of codes) {
+    const base = raw.split(':')[0]
+    if (HIDDEN_NOTES.has(base)) continue
+    const key = KNOWN_SET.has(base) ? base : 'other'
+    if (!out.includes(key)) out.push(key)
+  }
+  return out
+}
+
+// ── 列上的問題（後端讀取時算的檢查）──
+
+export interface IssueLike { code: string; severity: string; field?: string | null; detail?: unknown }
+
+/** 「確認時才會第一次計算」：後端 compute_stale 的 detail.reason＝never_computed（草稿有位置、但從沒算過）。舊版後端沒有 reason → 當成改過。 */
+export function isNeverComputed(i: IssueLike): boolean {
+  return i.code === 'compute_stale' && ((i.detail ?? {}) as { reason?: string }).reason === 'never_computed'
+}
+
+/** 資料算過、之後又改了（要重算）。從沒算過的不算。 */
+export function isChangedAfterCompute(i: IssueLike): boolean {
+  return i.code === 'compute_stale' && !isNeverComputed(i)
+}
+
+/** 畫面上要顯示成標籤的問題：從沒算過的不掛標籤（確認時系統會算，別讓每一列都掛藍標）。 */
+export function visibleIssues<T extends IssueLike>(issues: readonly T[]): T[] {
+  return issues.filter(i => !isNeverComputed(i))
+}
+
+/** 這一列算不算「待處理」＝有擋下確認的問題，或草稿因規則／匯入列變動被退回（stale_reason）（與後端 summary.blocked_rows、確認全部的 ROWS_BLOCKED 同一個定義）。 */
+export function isTodoRow(r: { issues: readonly IssueLike[]; stale_reason?: string | null }): boolean {
+  return r.issues.some(i => i.severity === 'block') || !!r.stale_reason
+}
+
+// ── 確認全部被擋（409 ROWS_BLOCKED）的原因摘要 ──
+
+export interface BlockedGroup { code: string; ids: string[] }
+/** 擋下的代碼依畫面順序（先擋下後自動）：不認得的代碼排最後、歸成 other。 */
+const BLOCK_ORDER = ['object_not_zoned', 'distance_missing', 'parse_incomplete', 'ai_unknown_code']
+
+const blockBucket = (code: string) => (BLOCK_ORDER.includes(code) ? code : 'other')
+
+/**
+ * 依「現在重新載入的列」重算被擋摘要：已經不在表上、或這一組的問題已不再擋下的列移出該組，組空了就拿掉。
+ * 問題在別處修好（例：到步驟 3 歸了區）後，摘要不會還說「有 N 列」。
+ */
+export function pruneBlockedGroups(
+  groups: readonly BlockedGroup[],
+  rows: ReadonlyArray<{ id: string; issues: readonly IssueLike[] }>,
+): BlockedGroup[] {
+  const byId = new Map(rows.map(r => [r.id, r]))
+  return groups
+    .map(g => ({ code: g.code, ids: g.ids.filter(id => byId.get(id)?.issues.some(i => i.severity === 'block' && blockBucket(i.code) === g.code)) }))
+    .filter(g => g.ids.length > 0)
+}
+
+/** 409 `ROWS_BLOCKED` 的 rows[{row_id, codes}] → 依問題碼分組（一列有多個代碼會出現在多組）。 */
+export function groupBlocked(rows: ReadonlyArray<{ row_id?: unknown; codes?: unknown }>): BlockedGroup[] {
+  const by = new Map<string, string[]>()
+  for (const r of rows) {
+    if (typeof r.row_id !== 'string') continue
+    const codes = Array.isArray(r.codes) ? r.codes.filter((c): c is string => typeof c === 'string') : []
+    for (const c of codes.length ? codes : ['other']) {
+      const k = blockBucket(c)
+      const list = by.get(k) ?? []
+      if (!list.includes(r.row_id)) list.push(r.row_id)
+      by.set(k, list)
+    }
+  }
+  const rank = (c: string) => (BLOCK_ORDER.includes(c) ? BLOCK_ORDER.indexOf(c) : BLOCK_ORDER.length)
+  return [...by.entries()].map(([code, ids]) => ({ code, ids })).sort((a, b) => rank(a.code) - rank(b.code))
+}

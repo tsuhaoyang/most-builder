@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.models.v2.import_staging import ImportRow
@@ -793,7 +793,7 @@ async def add_parsed_drafts(
          **({"import_input_hash": import_row.input_hash} if import_row is not None else {})}
         for p in parsed
     ]
-    return await add_drafts(
+    created = await add_drafts(
         session,
         worksheet_id,
         [p.item for p in parsed],
@@ -804,6 +804,45 @@ async def add_parsed_drafts(
         ai_candidates=[p.candidates for p in parsed],
         parse_snapshots=snapshots,
     )
+    if import_row is not None:
+        await resequence_open_drafts(session, worksheet_id, import_id=import_row.import_id)
+    return created
+
+
+async def resequence_open_drafts(session: AsyncSession, worksheet_id: uuid.UUID, *, import_id: uuid.UUID) -> None:
+    """這一份 Excel 來的草稿依上傳檔列號排（source_row_no → order_in_group），手動新增的排在最後。
+
+    解析逐列完成、完成順序不等於檔案順序（多 worker、重試），`add_drafts` 又以「目前最大值＋1」配 sort_order，
+    所以畫面上會亂序。只看這一份匯入的草稿與手動新增的（別份匯入的不動），在它們「已有的 sort_order 值」內互換
+    （不產生新值，不碰已寫入的草稿）；順序已正確就不寫。不動 updated_by（那是「人改過」的訊號）。呼叫端已鎖住工時表。
+
+    為什麼放在每列寫完之後而不是整個 job 收尾：草稿在 job 進行中就會顯示給人看，收尾才排會有一段時間亂序，
+    而且 `add_parsed_drafts` 也被直接呼叫（重新解析單列），沒有「收尾」可掛。
+    """
+    rows = (await session.execute(
+        select(WiDraftRow, ImportRow.source_row_no, ImportRow.import_id)
+        .outerjoin(ImportRow, ImportRow.id == WiDraftRow.import_row_id)
+        .where(WiDraftRow.worksheet_id == worksheet_id, WiDraftRow.status.in_(("pending", "confirmed")))
+        .where(or_(WiDraftRow.import_row_id.is_(None), ImportRow.import_id == import_id))
+    )).all()
+    if len(rows) < 2:
+        return
+
+    def key(r: Any) -> tuple[Any, ...]:
+        d, row_no, _ = r
+        if row_no is not None:
+            return (0, row_no, d.order_in_group, d.created_at, str(d.id))
+        return (1, d.sort_order, d.created_at, str(d.id))  # 手動新增的：維持彼此順序，排在檔案之後
+
+    current = sorted(rows, key=lambda r: (r[0].sort_order, str(r[0].id)))
+    ordered = sorted(rows, key=key)
+    if [r[0].id for r in ordered] == [r[0].id for r in current]:
+        return  # 順序已正確：不寫
+    slots = [r[0].sort_order for r in current]
+    for r, so in zip(ordered, slots):
+        if r[0].sort_order != so:
+            r[0].sort_order = so
+    await session.flush()
 
 
 # ════════ Excel 數量權威（ADR-037 D6，W3b）════════

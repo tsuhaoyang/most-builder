@@ -366,13 +366,16 @@ test('不完整與過期的標示；一次確認被擋 → 篩出那一列；編
   await enterWorkspace(page)
   const [incomplete, stale] = [page.getByTestId('draft-row').nth(0), page.getByTestId('draft-row').nth(1)]
   await expect(incomplete.getByTestId('draft-incomplete')).toBeVisible()
-  await expect(incomplete.getByTestId('draft-issues')).toContainText('missing_core_g')
+  // 內部代碼不直接給人看：不認得的備註一律「其他備註」
+  await expect(incomplete.getByTestId('draft-issues')).toContainText('其他備註')
+  await expect(incomplete.getByTestId('draft-issues')).not.toContainText('missing_core_g')
   await expect(incomplete).toContainText('已截斷')
   await expect(stale.getByTestId('draft-stale')).toContainText('刪除這列後重新拆解')
 
   await expect(incomplete.getByTestId('work-issue-parse_incomplete')).toBeVisible()
   await page.getByTestId('draft-confirm-all').click()
   await expect(page.getByTestId('draft-msg')).toContainText('1 列還有問題要處理')
+  await expect(page.getByTestId('blocked-group-parse_incomplete')).toContainText('1 列：AI 沒把句子拆完整')
   await expect(page.getByTestId('work-filter-blocked')).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByTestId('draft-row')).toHaveCount(1)  // 只剩被擋下的那一列
   await expect(incomplete).toHaveAttribute('data-flagged', 'true')
@@ -554,8 +557,84 @@ test('AI 回了不認得的代碼：草稿列顯示要逐格核對的提示', as
   const rows = page.getByTestId('draft-row')
   await expect(rows.nth(0).getByTestId('draft-unknown-code')).toContainText('不認得的值')
   await expect(rows.nth(1).getByTestId('draft-unknown-code')).toHaveCount(0)
-  await expect(rows.nth(0).getByTestId('draft-issues')).toHaveText(/ai_candidate_preview/)
-  await expect(rows.nth(0).getByTestId('draft-issues')).not.toContainText('ai_unknown_code')
+  // ai_candidate_preview 是系統內部標記（每一列 AI 草稿都有）：不顯示；ai_unknown_code 已有專用提示
+  await expect(rows.nth(0).getByTestId('draft-issues')).toHaveCount(0)
+  await expect(rows.nth(0)).not.toContainText('ai_candidate_preview')
+})
+
+test('拆解備註：已知代碼轉白話（帶位置尾巴也認得），不認得的歸「其他備註」，不顯示代碼', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '甲' }, { source: 'ai_service', parse_snapshot: {
+    complete: true, issues: ['ai_candidate_preview', 'text_truncated:object', 'blank_from_import', 'zzz_future_code', 'yyy_other'] } } as never)
+  await install(page, fake)
+  await enterWorkspace(page)
+  const note = page.getByTestId('draft-row').first().getByTestId('draft-issues')
+  await expect(note).toContainText('有文字太長，已截斷')
+  await expect(note).toContainText('匯入的空白列，還沒拆解')
+  await expect(note).toContainText('其他備註')
+  await expect(note.getByText('其他備註')).toHaveCount(1)  // 兩個不認得的只列一次
+  for (const code of ['ai_candidate_preview', 'text_truncated', 'zzz_future_code']) await expect(note).not.toContainText(code)
+})
+
+test('「還沒算過」不掛藍標；只有算過又改了的才標「資料改過」；待處理數字與頂端一致', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const a = fake.add({ cycle: GM, narrative: '還沒算' })
+  const b = fake.add({ cycle: GM, narrative: '算過又改' })
+  const c = fake.add({ cycle: GM, narrative: '舊版後端的過期（沒有 reason）' })
+  const d = fake.add({ cycle: GM, narrative: '缺距離' })
+  fake.extraIssues[a.id] = [{ code: 'compute_stale', severity: 'auto', field: null, detail: { reason: 'never_computed' } }]
+  fake.extraIssues[b.id] = [{ code: 'compute_stale', severity: 'auto', field: null, detail: {} }]
+  fake.extraIssues[c.id] = [{ code: 'compute_stale', severity: 'auto', field: null, detail: {} }]
+  fake.extraIssues[d.id] = [{ code: 'distance_missing', severity: 'block', field: 'distance_status', detail: {} }]
+  await install(page, fake)
+  await enterWorkspace(page)
+  const rows = page.getByTestId('draft-row')
+  await expect(rows.nth(0).getByTestId('work-issue-compute_stale')).toHaveCount(0)
+  await expect(rows.nth(1).getByTestId('work-issue-compute_stale')).toBeVisible()
+  await expect(rows.nth(2).getByTestId('work-issue-compute_stale')).toBeVisible()
+  await expect(page.getByTestId('work-never-computed')).toContainText('有 1 列還沒計算工時')
+  await expect(page.getByTestId('work-filter-stale')).toContainText('(2)')
+  // 「待處理」只算會擋住確認的問題，與頂端「待處理 N」同一個數字（自動重算的不算）
+  await expect(page.getByTestId('draft-counts')).toContainText('待處理 1')
+  await expect(page.getByTestId('work-filter-todo')).toContainText('(1)')
+  await expect(page.getByTestId('work-filter-todo')).toHaveAttribute('title', /與上方「待處理」相同/)
+})
+
+test('確認全部被擋：依原因分組列出幾列與處理方式；去處理：跳步驟 3／只篩出該組；無距離鈕只在勾到缺距離的列時突顯', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const ids = ['甲', '乙', '丙', '丁', '戊'].map(n => fake.add({ cycle: GM, narrative: n }))
+  fake.extraIssues[ids[0].id] = [{ code: 'object_not_zoned', severity: 'block', field: 'object_vocab_id', detail: { vocab_ids: ['v1'] } }]
+  fake.extraIssues[ids[1].id] = [{ code: 'object_not_zoned', severity: 'block', field: 'object_vocab_id', detail: { vocab_ids: ['v1'] } },
+    { code: 'distance_missing', severity: 'block', field: 'distance_status', detail: {} }]
+  fake.extraIssues[ids[2].id] = [{ code: 'distance_missing', severity: 'block', field: 'distance_status', detail: {} }]
+  await install(page, fake)
+  await enterWorkspace(page)
+  const btn = page.getByTestId('work-batch-no-distance')
+  await expect(btn).toHaveAttribute('title', /不需要移動距離/)
+  await expect(page.getByTestId('no-distance-help')).toContainText('標此動作無距離')
+  await page.getByTestId('draft-confirm-all').click()
+  await expect(page.getByTestId('blocked-summary')).toBeVisible()
+  await expect(page.getByTestId('blocked-group-object_not_zoned')).toContainText('2 列：用到的物件還沒指定區域')
+  await expect(page.getByTestId('blocked-group-distance_missing')).toContainText('2 列：缺移動距離')
+  await expect(page.getByTestId('blocked-group-distance_missing')).toContainText('標此動作無距離')
+  await expect(page.getByTestId('work-filter-blocked')).toContainText('(3)')  // 甲乙丙三列（乙兩個原因，只算一列）
+
+  // 缺距離：只篩出那 2 列；只有勾到缺距離的列時，「無距離」鈕才突顯
+  await page.getByTestId('blocked-go-distance_missing').click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(2)
+  await expect(btn).not.toHaveAttribute('data-emphasis', 'true')
+  await page.getByTestId('draft-row').nth(1).getByTestId('work-pick').check()
+  await expect(btn).toHaveAttribute('data-emphasis', 'true')
+  await page.getByTestId('draft-row').nth(1).getByTestId('work-pick').uncheck()
+  await page.getByTestId('blocked-focus-clear').click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(3)
+  await page.getByTestId('draft-row').nth(0).getByTestId('work-pick').check()  // 甲：只有未指定區域，沒有缺距離
+  await expect(btn).toBeEnabled()
+  await expect(btn).not.toHaveAttribute('data-emphasis', 'true')
+
+  // 物件未指定區域：跳步驟 3
+  await page.getByTestId('blocked-go-object_not_zoned').click()
+  await expect(page.getByTestId('substep-zoning-panel')).toBeVisible()
 })
 
 
