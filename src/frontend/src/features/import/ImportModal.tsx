@@ -7,6 +7,7 @@ import { useUploadImport, useMapColumns, useCreateProfile, useSubmitImport, useC
 import { useWorkspace } from '../../shared/workspace'
 import { useWiStore } from '../wi-workbench/store'
 import { ApiError } from '../../shared/api/client'
+import { guessColumnMap, guessTimeUnit } from './columnGuess'
 
 // ── ADR-025 D10：範本命中的採用判定（前端只渲染後端算好的值，絕不自算 TMU）──────────
 // 一列可採用 ⇔ 目前選中的範本選項有後端重算出的 TMU 且無 error。
@@ -54,6 +55,13 @@ export function ImportModal({ onClose, mode = 'drafts', worksheetId, ruleSetCode
   const [up, setUp] = useState<UploadOut | null>(null)
   const [sheet, setSheet] = useState(''); const [headerRow, setHeaderRow] = useState(0); const [timeUnit, setTimeUnit] = useState('sec')
   const [colMap, setColMap] = useState<Record<string, number>>({})
+  // 自動辨識狀態：autoFields＝仍是自動猜的欄位（使用者一動就移除）；manual＝使用者手選過的欄位（不被覆蓋）；
+  // locked＝已套用匯入設定檔，一律以設定檔為準、不再自動辨識。
+  const [autoFields, setAutoFields] = useState<Set<string>>(new Set())
+  const [manual, setManual] = useState<Set<string>>(new Set())
+  const [locked, setLocked] = useState(false)
+  const [timeUnitAuto, setTimeUnitAuto] = useState(false)
+  const [timeUnitManual, setTimeUnitManual] = useState(false)
   const [preview, setPreview] = useState<PreviewOut | null>(null)
   const [submitted, setSubmitted] = useState<SubmitOut | null>(null)
   const [profileName, setProfileName] = useState(''); const [msg, setMsg] = useState('')
@@ -82,6 +90,39 @@ export function ImportModal({ onClose, mode = 'drafts', worksheetId, ruleSetCode
   const curSheet = up?.sheets.find(s => s.name === sheet)
   const fail = (e: unknown) => setMsg('⚠️ ' + resolveErrorMessage(e, t))
 
+  /** 依目前分頁與表頭列重新猜欄位；手選過的欄位保留，其餘換成新的猜測。 */
+  function runGuess(d: UploadOut, sh: string, hr: number, manualSet: Set<string>, prev: Record<string, number>, unitManual: boolean) {
+    const header = d.sheets.find(s => s.name === sh)?.grid[hr] ?? []
+    const g = guessColumnMap(header, d.target_fields)
+    const next: Record<string, number> = {}
+    const auto = new Set<string>()
+    manualSet.forEach(f => { if (prev[f] !== undefined) next[f] = prev[f] })
+    Object.entries(g).forEach(([f, ci]) => { if (!manualSet.has(f)) { next[f] = ci; auto.add(f) } })
+    setColMap(next); setAutoFields(auto)
+    if (!unitManual) {
+      const secCol = next.seconds
+      const u = secCol !== undefined && secCol >= 0 ? guessTimeUnit(header[secCol]) : null
+      setTimeUnit(u ?? 'sec')  // 猜不出就回預設，不留上一次的猜測
+      setTimeUnitAuto(!!u)
+    }
+  }
+  function onSheetChange(sh: string) {
+    setSheet(sh)
+    if (up && !locked) runGuess(up, sh, headerRow, manual, colMap, timeUnitManual)
+  }
+  function onHeaderRowChange(hr: number) {
+    setHeaderRow(hr)
+    if (up && !locked) runGuess(up, sheet, hr, manual, colMap, timeUnitManual)
+  }
+  function onMapChange(f: string, ci: number) {
+    setColMap({ ...colMap, [f]: ci })
+    setManual(new Set(manual).add(f))
+    setAutoFields(a => { const n = new Set(a); n.delete(f); return n })
+  }
+  function onTimeUnitChange(u: string) {
+    setTimeUnit(u); setTimeUnitAuto(false); setTimeUnitManual(true)
+  }
+
   function onFile(file: File) {
     setMsg('')
     upload.mutate(file, {
@@ -89,7 +130,8 @@ export function ImportModal({ onClose, mode = 'drafts', worksheetId, ruleSetCode
         setUp(d); setPreview(null); setSubmitted(null)
         setSheet(d.suggested_sheet ?? d.sheets[0]?.name ?? '')
         setHeaderRow(d.suggested_header_row ?? 0)
-        setColMap({})
+        setManual(new Set()); setLocked(false); setTimeUnitManual(false); setTimeUnitAuto(false)
+        runGuess(d, d.suggested_sheet ?? d.sheets[0]?.name ?? '', d.suggested_header_row ?? 0, new Set(), {}, false)
       }, onError: fail,
     })
   }
@@ -98,6 +140,7 @@ export function ImportModal({ onClose, mode = 'drafts', worksheetId, ruleSetCode
     if (p.header_row != null) setHeaderRow(p.header_row)
     if (p.time_unit) setTimeUnit(p.time_unit)
     setColMap(p.column_map ?? {})
+    setLocked(true); setAutoFields(new Set()); setTimeUnitAuto(false)
   }
   function doPreview() {
     if (!up) return
@@ -221,13 +264,14 @@ export function ImportModal({ onClose, mode = 'drafts', worksheetId, ruleSetCode
           {step === 'map' && up && (
             <>
               <div className="flex flex-wrap items-end gap-3 text-sm">
-                <label>{t('importWizard.sheetLabel')} <select className="border rounded px-2 py-1" value={sheet} onChange={e => setSheet(e.target.value)}>
+                <label>{t('importWizard.sheetLabel')} <select className="border rounded px-2 py-1" value={sheet} onChange={e => onSheetChange(e.target.value)}>
                   {up.sheets.map(s => <option key={s.name} value={s.name}>{s.name}（{s.n_rows}×{s.n_cols}）</option>)}
                 </select></label>
-                <label>{t('importWizard.headerRowLabel')}<input type="number" min={0} className="border rounded w-20 px-2 py-1" value={headerRow} onChange={e => setHeaderRow(parseInt(e.target.value) || 0)} /></label>
-                <label>{t('importWizard.timeUnitLabel')} <select className="border rounded px-2 py-1" value={timeUnit} onChange={e => setTimeUnit(e.target.value)}>
+                <label>{t('importWizard.headerRowLabel')}<input type="number" min={0} className="border rounded w-20 px-2 py-1" value={headerRow} onChange={e => onHeaderRowChange(parseInt(e.target.value) || 0)} /></label>
+                <label>{t('importWizard.timeUnitLabel')} <select className="border rounded px-2 py-1" value={timeUnit} onChange={e => onTimeUnitChange(e.target.value)}>
                   <option value="sec">{t('importWizard.unitSec')}</option><option value="min">{t('importWizard.unitMin')}</option>
-                </select></label>
+                </select>
+                  {timeUnitAuto && <AutoTag testId="auto-guess-time_unit" />}</label>
                 {up.profiles.length > 0 && (
                   <label>{t('importWizard.applyProfileLabel')} <select className="border rounded px-2 py-1" defaultValue="" onChange={e => { const p = up.profiles.find(x => x.id === e.target.value); if (p) applyProfile(p) }}>
                     <option value="">—</option>{up.profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -257,15 +301,19 @@ export function ImportModal({ onClose, mode = 'drafts', worksheetId, ruleSetCode
                     <label key={f} className="flex items-center gap-1">
                       <span className="w-24 text-slate-600">{fieldLabel(t, f)}</span>
                       <select className="border rounded px-1 py-1 flex-1" value={colMap[f] ?? -1}
-                        onChange={e => setColMap({ ...colMap, [f]: parseInt(e.target.value) })}>
+                        onChange={e => onMapChange(f, parseInt(e.target.value))}>
                         <option value={-1}>—</option>
                         {curSheet && Array.from({ length: curSheet.n_cols }).map((_, ci) => (
                           <option key={ci} value={ci}>{t('importWizard.columnOption', { i: ci, text: txt(curSheet.grid[headerRow]?.[ci]) || t('importWizard.emptyCell') })}</option>
                         ))}
                       </select>
+                      {autoFields.has(f) && <AutoTag testId={`auto-guess-${f}`} />}
                     </label>
                   ))}
                 </div>
+                {up.target_fields.includes('quantity') && (colMap.quantity ?? -1) < 0 && (
+                  <p data-testid="quantity-missing-hint" className="mt-1 text-xs text-amber-700">{t('importWizard.quantityMissing')}</p>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -390,6 +438,11 @@ export function ImportModal({ onClose, mode = 'drafts', worksheetId, ruleSetCode
       </div>
     </div>
   )
+}
+
+function AutoTag({ testId }: { testId: string }) {
+  const { t } = useTranslation()
+  return <span data-testid={testId} className="text-[11px] text-sky-700 whitespace-nowrap">{t('importWizard.autoGuess')}</span>
 }
 
 function cleanMap(m: Record<string, number>): Record<string, number> {

@@ -61,6 +61,11 @@ class FakeDrafts {
   saves: Array<Record<string, unknown>> = []
   patches: Array<Record<string, unknown>> = []
   uploadQuery: string | null = null
+  // 欄位自動辨識測試用：上傳回傳的表格與匯入設定檔；mapBody＝最後一次送出的欄位對應
+  uploadGrid: unknown[][] = [['描述'], ['拿起螺絲'], ['長'.repeat(30)]]
+  uploadFields = ['description']
+  uploadProfiles: unknown[] = []
+  mapBody: Record<string, unknown> | null = null
   jobBody: Record<string, unknown> | null = null
   jobPolls = 0
   blankRequests: string[][] = []
@@ -197,13 +202,15 @@ function install(page: Page, fake: FakeDrafts) {
     }
     if (path === '/api/v2/imports/upload' && method === 'POST') {
       fake.uploadQuery = url.search.replace(/^\?/, '')
-      return json(route, { import_id: IMPORT, source_name: 'w5.xlsx', target_fields: ['description'],
-        required_fields: ['description'], suggested_sheet: 'S1', suggested_header_row: 0, profiles: [],
-        sheets: [{ name: 'S1', n_rows: 3, n_cols: 1, grid: [['描述'], ['拿起螺絲'], ['長'.repeat(30)]] }] })
+      return json(route, { import_id: IMPORT, source_name: 'w5.xlsx', target_fields: fake.uploadFields,
+        required_fields: ['description'], suggested_sheet: 'S1', suggested_header_row: 0, profiles: fake.uploadProfiles,
+        sheets: [{ name: 'S1', n_rows: fake.uploadGrid.length, n_cols: fake.uploadGrid[0].length, grid: fake.uploadGrid }] })
     }
-    if (path === `/api/v2/imports/${IMPORT}/map` && method === 'POST')
+    if (path === `/api/v2/imports/${IMPORT}/map` && method === 'POST') {
+      fake.mapBody = body()
       return json(route, { import_id: IMPORT, fields: ['description'], n: 2, warnings: [],
         rows: [{ description: '拿起螺絲' }, { description: '長'.repeat(30) }] })
+    }
     if (path === `/api/v2/imports/${IMPORT}/parse-jobs` && method === 'POST') {
       fake.jobBody = body()
       return json(route, { id: 'job-w5', import_id: IMPORT, status: 'queued', total: 2, processed: 0,
@@ -1137,4 +1144,57 @@ test('抽屜最上方唯讀顯示原話與列號（草稿與已寫入的列）�
   await page.getByTestId('work-row').getByTestId('work-edit').click()
   await expect(page.getByTestId('drawer-source-text')).toHaveText('Pick up Rear Backplane')
   await expect(page.getByTestId('drawer-source-rowno')).toHaveText('第 41 列')
+})
+
+async function openImport(page: Page, fake: FakeDrafts) {
+  await install(page, fake)
+  await enterWorkspace(page)
+  await toInput(page)
+  await page.getByTestId('input-mode-upload').click()
+  await page.getByTestId('upload-open').click()
+  await page.setInputFiles('input[type=file]',
+    { name: 'g.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('x') })
+}
+const FIELD_ALL = ['description', 'part_no', 'hand', 'seconds', 'quantity', 'element_class', 'notes', 'wi_group']
+const colSel = (page: Page, label: string) => page.locator('label', { hasText: label }).locator('select')
+
+test('匯入欄位自動辨識：Operation／Time(s)／Qty 自動對應並標「請確認」，改動後標記消失', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.uploadFields = FIELD_ALL
+  fake.uploadGrid = [['Operation', 'Time(s)', 'Qty', '備註說明'], ['拿起螺絲', 1.2, 2, 'x']]
+  await openImport(page, fake)
+  await expect(colSel(page, '描述（必）')).toHaveValue('0')
+  await expect(colSel(page, '秒（工時）')).toHaveValue('1')
+  await expect(colSel(page, '次數')).toHaveValue('2')
+  for (const f of ['description', 'seconds', 'quantity']) await expect(page.getByTestId(`auto-guess-${f}`)).toContainText('自動辨識，請確認')
+  await expect(page.getByTestId('auto-guess-time_unit')).toBeVisible()  // Time(s) → 秒
+  await expect(page.getByTestId('auto-guess-hand')).toHaveCount(0)
+  await expect(page.getByTestId('quantity-missing-hint')).toHaveCount(0)
+
+  // 使用者改動：該欄標記消失，其他欄仍在
+  await colSel(page, '次數').selectOption('3')
+  await expect(page.getByTestId('auto-guess-quantity')).toHaveCount(0)
+  await expect(page.getByTestId('auto-guess-seconds')).toBeVisible()
+  // 改成不指定數量 → 顯示提示（不阻擋預覽）
+  await colSel(page, '次數').selectOption('-1')
+  await expect(page.getByTestId('quantity-missing-hint')).toContainText('所有列的次數都會是 1')
+  await page.getByRole('button', { name: '預覽' }).click()
+  await expect(page.getByTestId('import-drafts-confirm')).toBeVisible()
+  expect(fake.mapBody).toMatchObject({ column_map: { description: 0, seconds: 1 }, time_unit: 'sec' })
+})
+
+test('匯入欄位自動辨識：套用匯入設定檔以設定檔為準，不被自動辨識覆蓋', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.uploadFields = FIELD_ALL
+  fake.uploadGrid = [['Operation', 'Time(s)', 'Qty', 'Other'], ['拿起螺絲', 1.2, 2, 'x']]
+  fake.uploadProfiles = [{ id: 'p1', name: '我的設定檔', sheet_hint: 'S1', header_row: 0,
+    column_map: { description: 3, seconds: 1 }, time_unit: 'min', owner: null }]
+  await openImport(page, fake)
+  await expect(page.getByTestId('auto-guess-quantity')).toBeVisible()
+  await page.locator('label', { hasText: '套用範本' }).locator('select').selectOption('p1')
+  await expect(colSel(page, '描述（必）')).toHaveValue('3')
+  await expect(colSel(page, '秒（工時）')).toHaveValue('1')
+  await expect(colSel(page, '次數')).toHaveValue('-1')  // 設定檔沒指定 → 清空，不保留自動猜的
+  await expect(page.locator('[data-testid^="auto-guess-"]')).toHaveCount(0)
+  await expect(page.locator('label', { hasText: '工時單位' }).locator('select')).toHaveValue('min')
 })

@@ -1243,6 +1243,8 @@ const zhTW = {
     unitMin: '分',
     applyProfileLabel: '套用範本',
     mapTitle: '欄位對應（我們的欄位 ← Excel 欄）',
+    autoGuess: '自動辨識，請確認',
+    quantityMissing: '還沒指定數量欄：所有列的次數都會是 1',
     columnOption: '第{{i}}欄：{{text}}',
     emptyCell: '(空)',
     preview: '預覽',

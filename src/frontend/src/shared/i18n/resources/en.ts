@@ -1291,6 +1291,8 @@ const en: Widen<typeof zhTW> = {
     unitMin: 'Minutes',
     applyProfileLabel: 'Apply a profile',
     mapTitle: 'Column mapping (our field ← Excel column)',
+    autoGuess: 'Auto-detected, please check',
+    quantityMissing: 'No quantity column chosen yet: every row will have a count of 1',
     columnOption: 'Column {{i}}: {{text}}',
     emptyCell: '(empty)',
     preview: 'Preview',
