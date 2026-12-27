@@ -109,6 +109,7 @@ MOST→LB 匯出的語意以 [MOST_LB_DATA_CONTRACT_SPEC.md](lb-integration/MOST
 | [ADR-036](decisions/ADR-036-lb-writeback-consumption.md) | LB 回寫消費：唯讀快照＋屬性回流走正門（只回流 offline） | 🟢 accepted（2026-09-18；三取捨 2026-09-17 裁決；D6「件數」一條待整合架構師修訂） |
 | [ADR-045](decisions/ADR-045-splittable-atomic-groups.md) | 可分給多人的 wcub（對齊 LB ADR-058）：逐條對照、`source_wi_row_id` 共用、自動包取代自動開 lot、decompose 擴大、待 LB／Howard 決定清單 | 🟡 proposed（2026-12-21，草稿；僅文件） |
 | [ADR-046](decisions/ADR-046-explicit-precedence-graph.md) | 明確前置圖：工序關係改成使用者建 group（cub）→ atomic group（wcub）→ 拉線，每個動作直接存要先做完哪些動作；只擋環與 atomic 跨 group；匯出直接用線；level 模式保留，附轉換腳本 | 🟢 已實作（前後端；核可 2026-12-22，實作 2026-12-24） |
+| [ADR-047](decisions/ADR-047-layout-per-worksheet-version.md) | 工作站設置改掛在工時表版本：資料與遷移、另存新版 A／B、擁有者與可見範圍、DSX session 核對；列出 ADR-041／043／038／019 的變更提案與待確認 Q1–Q8 | 🟢 accepted（2026-12-27 方向核可；未實作） |
 | [LB 回寫消費實作書](lb-integration/LB_WRITEBACK_CONSUMPTION_IMPLEMENTATION_SPEC.md) | 消費 `lb-most-writeback-v1`：資料模型、LB client、解析/聚合/差異、五端點、apply-offline、作業版產線視角 | ✅ 已落地（feature/lb-writeback，`6e1d139`..`79d8e4f`；B1–B6＋F1–F4，fixture 由 LB `aac992f` 實跑；真機端到端複驗、座標格式驗證、件數語意見 ADR-036 §5） |
 
 ## 架構決策
@@ -189,6 +190,7 @@ MOST 目前**無獨立 `DOC_CONVENTION.md`**（跨 repo 複製全文會變成第
 | [roadmap/ai-service-integration-plan.md](roadmap/ai-service-integration-plan.md) | MOST↔ai_service 整合與舊 LLM 清理的分階段計畫（S0–S5）；依 ADR-037（accepted 2026-11-14） |
 | [roadmap/adr-038-delivery-plan.md](roadmap/adr-038-delivery-plan.md) | ADR-038 統一 WI 工作區的 12 月底交付計畫：W2–W8 每個 PR 的驗收條件、共同關卡、整體驗收情境與決策紀錄 |
 | [roadmap/adr-045-implementation-plan.md](roadmap/adr-045-implementation-plan.md) | ADR-045 實作計畫：資料模型（migration 草案）、畫面、檢查（E 碼草案）、匯出、回寫、測試與驗收各段大小與相依；ADR-045 未核可前不開工 |
+| [roadmap/adr-047-implementation-plan.md](roadmap/adr-047-implementation-plan.md) | ADR-047 實作計畫：七個小步驟（文案、遷移、後端改找、另存 A／B、擁有者過濾、DSX、驗收）的大小、相依、測試與風險 |
 | [v4-integration/](v4-integration/00-overview.md)（14 份） | v4↔MOST 整合評估；**內容多指向 LB repo，屬跨 repo 參考**；未排程，實作前需補 spec 並核准 |
 
 ## 過程紀錄（歷史過程，非現況規範）
