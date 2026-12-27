@@ -3656,6 +3656,11 @@ export interface components {
              * Format: uuid
              */
             sku_id: string;
+            /**
+             * Process Version Id
+             * Format: uuid
+             */
+            process_version_id?: string | null;
             /** Version No */
             version_no: number;
             /** Base Version Id */
