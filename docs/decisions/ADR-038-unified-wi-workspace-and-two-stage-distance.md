@@ -5,6 +5,7 @@
 🟢 **accepted**（2026-11-23，Howard 核可）。方向與待定參數 P1–P6 由 Howard 於 2026-11-23 逐項裁決（見 §7）。
 欄位與 migration 細節於實作計畫展開；§10 的既有文件回寫隨本次核可一併進行。
 
+- **追記（2026-12-27，Excel 草稿依檔案列序排，依審查建議，Howard 授權）**：解析逐列完成，完成順序不等於檔案順序，草稿會亂序。每列解析結果寫入後，這一份匯入的待處理草稿依 `source_row_no`→`order_in_group` 排，手動新增的排在最後；只在已有的 `sort_order` 值之間互換、順序已正確就不寫，不動別份匯入的草稿與 `updated_by`。其餘決定不變。
 - **追記（2026-12-22，wi_rows 加原話三欄、工作區依原話分組，migration `v2_0064`，依審查建議，Howard 授權）**：使用者上傳或輸入的一句話會被拆成多個動作，原本寫入工時表後原話就不見，步驟 4 的表也只能攤平顯示。修訂如下，其餘決定不變：
   - **資料（加法，ADR-011）**：`wi_rows` 加三個可空欄位：`source_text`（原話）、`source_group_key`（同一句的分組鍵，取自草稿 `group_key`）、`source_row_no`（上傳檔列號）。既有列為空，由 `scripts/backfill_wi_row_source_text.py` 依 `wi_draft_rows.committed_wi_row_id` 與 `wi_rows.source_row_id` 血緣回填（預設 dry-run，`--apply` 才寫入；只填 NULL，草稿血緣只動 `source_row_no IS NULL` 的列）。回填會寫入已凍結（已發布）版本的列、不 bump revision：三欄不入 hash，不影響工時與匯出。草稿的原話以解析當下存在 `parse_snapshot.source_text` 的句子為準，沒有才讀匯入列 description。
   - **原話的來源**：有 `import_row_id` 取 `import_rows.normalized_data.description`（空白則取 `raw_data.description`），列號取 `import_rows.source_row_no`；單句輸入沒有匯入列，從現在起建草稿時把輸入句存進 `parse_snapshot.source_text`（上限 2000 字）；人工新增沒有原話，三欄皆空（也不帶分組鍵，免得手動列被歸成一句）。匯入列被刪（`import_row_id` 變 NULL）時退回看 `parse_snapshot.source_text`，列號就沒有了。
