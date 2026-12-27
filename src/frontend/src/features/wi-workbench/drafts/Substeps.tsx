@@ -40,7 +40,7 @@ export function StationStep({ worksheetId, editable }: { worksheetId: string; ed
     <section className="bg-white rounded-xl border p-4 space-y-2" data-testid="step-station-panel">
       <h2 className="font-semibold">{t('workbench.station.title')}</h2>
       <p className="text-xs text-slate-500">{t('workbench.station.hint')}</p>
-      {sku ? <LayoutBlock sku={sku} ws={worksheetId} editable={editable} />
+      {sku ? <LayoutBlock ws={worksheetId} editable={editable} />
         : <p className="text-sm text-slate-400">{t('workbench.drawer.loading')}</p>}
     </section>
   )

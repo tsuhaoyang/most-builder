@@ -100,7 +100,8 @@ async def test_categories_are_the_fixed_five_and_manual_endpoints_are_gone(clien
 async def test_object_zone_assignment_is_per_pinned_version(client, db_session):
     sku, other = await _sku(db_session), await _sku(db_session)
     ws = await _ws(db_session, sku)
-    v1, zs = await make_layout(db_session, sku.id, [("Z1", "pick", (1, 2, 3)), ("Z2", "assembly", (4, 5, 6))])
+    v1, zs = await make_layout(db_session, sku.id, [("Z1", "pick", (1, 2, 3)), ("Z2", "assembly", (4, 5, 6))],
+                               worksheet_id=ws.id)
     _v_other, zs_other = await make_layout(db_session, other.id, [("Z1", "pick", (1, 2, 3))])
     vo1, vo2 = await _vocab(db_session), await _vocab(db_session, kind="to")
     url = f"/api/v2/worksheets/{ws.id}/object-zones"
@@ -110,7 +111,7 @@ async def test_object_zone_assignment_is_per_pinned_version(client, db_session):
                                               {"vocab_item_id": str(vo2.id), "zone_id": z1},
                                               {"vocab_item_id": str(vo2.id), "zone_id": z2}]})
     assert r.status_code == 200, r.text
-    assert r.json()["layout_version_id"] == str(v1.id), "第一次用到時釘當時的最新版"
+    assert r.json()["layout_version_id"] == str(v1.id), "歸在這份工時表釘住的版本"
     got = {i["vocab_item_id"]: i["zone_id"] for i in r.json()["items"]}
     assert got == {str(vo1.id): z1, str(vo2.id): z2}, "同一請求同一物件以最後一筆為準"
 
@@ -127,10 +128,10 @@ async def test_object_zone_assignment_is_per_pinned_version(client, db_session):
 
     r = await client.put(url, json={"items": [{"vocab_item_id": str(vo1.id), "zone_id": None}]})
     assert [i["vocab_item_id"] for i in r.json()["items"]] == [str(vo2.id)]
-    # 歸區按版本記：另一個 SKU 的工時表看不到
+    # 歸區按版本記：另一個 SKU 的工時表看不到（它沒釘版＝沒有設置，不回退 SKU 最新版）
     ws_other = await _ws(db_session, other)
     got = (await client.get(f"/api/v2/worksheets/{ws_other.id}/object-zones")).json()
-    assert got["items"] == [] and got["layout_version_id"] is not None
+    assert got["items"] == [] and got["layout_version_id"] is None
     assert (await client.get(f"/api/v2/worksheets/{uuid.uuid4()}/object-zones")).status_code == 404
 
 
@@ -162,7 +163,7 @@ async def test_worksheet_objects_are_deduplicated_with_assignment(client, db_ses
         WiRow(id=uuid.uuid4(), worksheet_id=ws.id, seq_no=3, frequency=1),
     ])
     await db_session.commit()
-    v, zs = await make_layout(db_session, sku.id, [("Z-FIX", "fixture", (0, 35, 95))])
+    v, zs = await make_layout(db_session, sku.id, [("Z-FIX", "fixture", (0, 35, 95))], worksheet_id=ws.id)
     z = str(zs["Z-FIX"].id)
     await client.put(f"/api/v2/worksheets/{ws.id}/object-zones",
                      json={"items": [{"vocab_item_id": str(fixture.id), "zone_id": z}]})

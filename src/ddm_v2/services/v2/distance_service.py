@@ -430,7 +430,7 @@ async def _compute(
     policy = await session.get(ModelingPolicyVersion, ws.modeling_policy_version_id) if ws.modeling_policy_version_id else None
     settings, _source = distance_settings(policy)
     threshold = float(settings["reach_foot_threshold_cm"])
-    # 用這份工時表釘住的設置版本（第一次會釘當時的最新版；SKU 之後出新版不自動變，ADR-041 §3.5 修訂）
+    # 只用這份工時表釘住的設置版本；沒釘＝沒有設置（不回退 SKU 最新版，不自動釘版；ADR-047 D6）
     layout_version_id = await ls.ensure_pinned(session, ws, pv)
     loc = await locator(session, layout_version_id, ws)
     person = loc.person(settings)

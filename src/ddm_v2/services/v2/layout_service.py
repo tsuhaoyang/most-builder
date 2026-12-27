@@ -1,20 +1,28 @@
-"""SKU 工作站設置的版本、DSX session、擷取、工時表釘版（ADR-041 §3.5 修訂；契約 dsx-station-layout-contract.md）。
+"""工時表版本的工作站設置版本、DSX session、擷取、工時表釘版（ADR-041 §3.5 修訂；契約 dsx-station-layout-contract.md）。
 
 流程：開 session（`open_session`，DSX 開原始工作站或還原某一版的 `scene`）→ 使用者在嵌入的 DSX 畫面調整 →
-「擷取目前設置」（`capture`）把區域、作業員位置、`scene` 拉回來存成該 SKU 的新版本。版本不可變（DB trigger）。
+「擷取目前設置」（`capture`）把區域、作業員位置、`scene` 拉回來存成該工時表版本的新版本。版本不可變（DB trigger）。
 `scene` 是 DSX 自己的場景資料：原樣保存、原樣送回，MOST 不解讀。
 
-工時表第一次需要設置時釘最新版（`ensure_pinned`）；SKU 之後出新版，舊工時表不自動變，使用者可改用新版（`repin`）。
-鎖順序一律「先工時表、再 SKU」，避免互相等待而死結：歸區與改用新版都先鎖工時表（`worksheet_context(lock=True)`），
-再鎖 SKU（`require_sku(lock=True)`，FOR NO KEY UPDATE，不擋對該 SKU 的子表新增）。擷取只鎖 SKU（不碰工時表）。
+工時表只用自己釘住的設置版本（`ensure_pinned` 只讀、不釘版、不回退 SKU 最新版；ADR-047 D1、D6）：未釘版＝「還沒有設置」，
+使用者要自己擷取。設置版本屬於工時表版本（`process_version_id`），找設置一律依工時表版本（`*_of_worksheet`）；可改用同一工時表版本的
+另一版（`repin`）。開 session 與擷取也以工時表版本為範圍（ADR-047 D2、D5，步驟 3b）：edit 的底是該工時表自己釘的版本，沒釘版就用
+DSX 原始工作站（不再以 SKU 最新版為底）；擷取的新版 `version_no` 在該工時表版本內遞增，成功後自動釘到新版。
+鎖順序一律「先工時表、再 SKU」，避免互相等待而死結：歸區與改用新版都先鎖工時表（`worksheet_context(lock=True)`，鎖後會重讀版本狀態），
+再鎖 SKU（`require_sku(lock=True)`，FOR NO KEY UPDATE，不擋對該 SKU 的子表新增）。擷取只鎖工時表（不鎖 SKU）。
 
-DSX session 由 MOST 記在 `layout_sessions`（DSX 的回應不帶 SKU）：擷取與關閉都要對得上 SKU，擷取以記下的底為準；
-每人同時開的 session 數有上限（DSX 沒有認證，也沒有自己的上限）。
+過渡現況（ADR-047，步驟 4 前）：另存新檔（clone）的草稿工時表仍沿用來源工時表版本釘的設置版本（其 `process_version_id` 是來源的）。
+工時表「自己釘的版本」一律用 `get_version` 讀（不檢查 `process_version_id`）；只有使用者指定的版本（含 `repin`）才驗屬於本工時表版本。
+擷取的新版本仍落在本工時表版本。
+
+DSX session 由 MOST 記在 `layout_sessions`（DSX 的回應不帶工時表）：擷取與關閉都要對得上工時表版本（`process_version_id`）且
+`created_by` 等於呼叫者，擷取以記下的底為準；每人同時開的 session 數有上限（DSX 沒有認證，也沒有自己的上限）。
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -33,6 +41,8 @@ from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone, ZoneCategory
 from ddm_v2.services.v2 import dsx_client
 from ddm_v2.settings import get_settings
 
+logger = logging.getLogger(__name__)
+
 
 class SkuNotFound(Exception):
     pass
@@ -44,6 +54,17 @@ class LayoutNotFound(Exception):
 
 class WorksheetNotFound(Exception):
     pass
+
+
+class LayoutNotInWorksheet(LayoutNotFound):
+    """設置版本不屬於這個工時表版本（別份工時表的版本，或 `process_version_id` 為 NULL）。ADR-047 D1。
+
+    `reason` 只寫 log；對外一律和「不存在」同一個回應，不洩漏版本存在與否。
+    """
+
+    def __init__(self, layout_id: uuid.UUID, reason: str) -> None:
+        super().__init__(str(layout_id))
+        self.reason = reason
 
 
 class NotEditable(Exception):
@@ -157,6 +178,22 @@ async def latest_version(session: AsyncSession, sku_id: uuid.UUID, *, with_scene
     return (await session.execute(stmt.order_by(*_NEWEST_FIRST).limit(1))).scalar_one_or_none()
 
 
+async def list_versions_of_worksheet(session: AsyncSession, process_version_id: uuid.UUID) -> list[SkuLayoutVersion]:
+    """某個工時表版本的設置版本（新到舊）。不含 `process_version_id` 為 NULL 的（孤兒）。"""
+    return list((await session.execute(
+        select(SkuLayoutVersion).options(*_LIGHT).where(SkuLayoutVersion.process_version_id == process_version_id)
+        .order_by(*_NEWEST_FIRST)
+    )).scalars())
+
+
+async def latest_version_of_worksheet(session: AsyncSession, process_version_id: uuid.UUID, *,
+                                      with_scene: bool = False) -> SkuLayoutVersion | None:
+    stmt = select(SkuLayoutVersion).where(SkuLayoutVersion.process_version_id == process_version_id)
+    if not with_scene:
+        stmt = stmt.options(*_LIGHT)
+    return (await session.execute(stmt.order_by(*_NEWEST_FIRST).limit(1))).scalar_one_or_none()
+
+
 async def get_version(session: AsyncSession, layout_id: uuid.UUID, *, with_scene: bool = False) -> SkuLayoutVersion:
     stmt = select(SkuLayoutVersion).where(SkuLayoutVersion.id == layout_id)
     if not with_scene:
@@ -189,24 +226,30 @@ class OpenedSession:
 
 
 async def open_session(
-    session: AsyncSession, sku_id: uuid.UUID, *, mode: str, layout_version_id: uuid.UUID | None, actor: str,
+    session: AsyncSession, worksheet_id: uuid.UUID, *, mode: str, layout_version_id: uuid.UUID | None, actor: str,
 ) -> OpenedSession:
-    """請 DSX 開編輯或唯讀的 session，並記在 `layout_sessions`。
+    """請 DSX 開編輯或唯讀的 session，並記在 `layout_sessions`（含工時表版本與開的人）。
 
-    - edit：以 `layout_version_id`（沒給就最新版）為底；SKU 還沒有任何版本就開 DSX 的原始工作站。
-    - view：必須指定版本；DSX 以該版存的 `scene` 還原，唯讀。
+    - edit：工時表版本必須是草稿（DSX 回來後在鎖內再驗一次）。底＝`layout_version_id`（使用者指定的要屬於這份工時表）；
+      沒給就用這份工時表自己釘的版本（不檢查 `process_version_id`，clone 的釘版屬於來源）；沒釘版就開 DSX 的原始工作站
+      （ADR-047 D2，不再用 SKU 最新版）。
+    - view：必須指定版本；指定的是自己釘的版本就直接還原，否則要屬於這份工時表；DSX 以該版存的 `scene` 還原，唯讀。
     呼叫 DSX 前會結束目前交易（讀完要用的資料），等外部服務期間不占 DB 連線。
     """
     base_url, timeout_s = _dsx_settings()
-    site_code, sku_code = await _codes(session, sku_id)
+    ws, pv = await worksheet_context(session, worksheet_id)
     base: SkuLayoutVersion | None
     if mode == "view":
         if layout_version_id is None:
-            raise ViewNeedsVersion(str(sku_id))
-        base = await _version_of_sku(session, layout_version_id, sku_id)
+            raise ViewNeedsVersion(str(worksheet_id))
+        base = await _base_version(session, layout_version_id, ws, pv)
     else:
-        base = (await _version_of_sku(session, layout_version_id, sku_id) if layout_version_id
-                else await latest_version(session, sku_id, with_scene=True))
+        if pv.status != "draft":
+            raise NotEditable(f"版本狀態為 {pv.status}，已凍結不可修改（請另存新檔）")
+        vid = layout_version_id or ws.layout_version_id
+        base = await _base_version(session, vid, ws, pv) if vid else None
+    site_code, sku_code = await _codes(session, pv.sku_id)
+    sku_id, pv_id = pv.sku_id, pv.id
     scene = base.scene if base is not None else None
     base_id = base.id if base is not None else None
     now = _now()
@@ -221,16 +264,30 @@ async def open_session(
     dsx = await dsx_client.create_session(base_url=base_url, timeout_s=timeout_s, site_code=site_code,
                                           sku_code=sku_code, mode=mode, scene=scene)
     # 同一個 session_id 不會重複（DSX 發的）；萬一重複就以新的為準
-    await session.merge(LayoutSession(session_id=dsx.session_id, sku_id=sku_id, mode=mode, base_version_id=base_id,
-                                      created_by=actor))
+    if mode == "edit":
+        # DSX 回來後工時表可能剛被核准：在工時表鎖內重驗草稿，凍結的不留 session
+        _, pv2 = await worksheet_context(session, worksheet_id, lock=True)
+        if pv2.status != "draft":
+            status = pv2.status  # rollback 會讓物件過期，先取值
+            await session.rollback()
+            try:
+                await dsx_client.close_session(base_url=base_url, timeout_s=timeout_s, session_id=dsx.session_id)
+            except Exception:  # noqa: BLE001 - 盡力關閉，失敗留給 DSX 逾時
+                logger.warning("close DSX session after freeze failed: %s", dsx.session_id)
+            raise NotEditable(f"版本狀態為 {status}，已凍結不可修改（請另存新檔）")
+    await session.merge(LayoutSession(session_id=dsx.session_id, sku_id=sku_id, process_version_id=pv_id, mode=mode,
+                                      base_version_id=base_id, created_by=actor))
     await session.flush()
     return OpenedSession(dsx.session_id, dsx.embed_url, mode, base_id)
 
 
-async def _session_of_sku(session: AsyncSession, sku_id: uuid.UUID, session_id: str) -> LayoutSession:
-    """MOST 開過、且屬於這個 SKU 的 session；沒有（或屬於別的 SKU）就當作不存在或已逾時。"""
+async def _session_of_worksheet(session: AsyncSession, pv_id: uuid.UUID, session_id: str, actor: str) -> LayoutSession:
+    """MOST 開過、屬於這個工時表版本、且是呼叫者自己開的 session（ADR-047 D5）。
+
+    沒有、屬於別份工時表（含舊的 `process_version_id` 為 NULL）、或是別人開的，一律當作不存在或已逾時（不洩漏存在性）。
+    """
     row = (await session.execute(select(LayoutSession).where(LayoutSession.session_id == session_id))).scalar_one_or_none()
-    if row is None or row.sku_id != sku_id:
+    if row is None or row.process_version_id != pv_id or row.created_by != actor:
         raise SessionExpired(session_id)
     return row
 
@@ -246,16 +303,27 @@ async def _codes(session: AsyncSession, sku_id: uuid.UUID) -> tuple[str, str]:
     return row[0], row[1]
 
 
-async def _version_of_sku(session: AsyncSession, layout_id: uuid.UUID, sku_id: uuid.UUID) -> SkuLayoutVersion:
+async def _version_of_worksheet(session: AsyncSession, layout_id: uuid.UUID, pv: ProcessVersion) -> SkuLayoutVersion:
+    """版本必須屬於同一工時表版本（`process_version_id` 相等）；NULL（孤兒）一律不行。"""
     v = await get_version(session, layout_id, with_scene=True)
-    if v.sku_id != sku_id:
-        raise LayoutNotFound(str(layout_id))  # 別的 SKU 的版本當作不存在
+    if v.process_version_id is None:
+        raise LayoutNotInWorksheet(layout_id, "no_worksheet_version")
+    if v.process_version_id != pv.id:
+        raise LayoutNotInWorksheet(layout_id, "other_worksheet_version")
     return v
 
 
-async def close_session(session: AsyncSession, sku_id: uuid.UUID, session_id: str) -> None:
-    await require_sku(session, sku_id)
-    await _session_of_sku(session, sku_id, session_id)
+async def _base_version(session: AsyncSession, layout_id: uuid.UUID, ws: MostWorksheet,
+                        pv: ProcessVersion) -> SkuLayoutVersion:
+    """開 session 的底：工時表自己釘的版本直接讀（clone 步驟 4 前仍指向來源的版本，不檢查歸屬）；使用者指定別版才驗歸屬。"""
+    if layout_id == ws.layout_version_id:
+        return await get_version(session, layout_id, with_scene=True)
+    return await _version_of_worksheet(session, layout_id, pv)
+
+
+async def close_session(session: AsyncSession, worksheet_id: uuid.UUID, session_id: str, actor: str) -> None:
+    _, pv = await worksheet_context(session, worksheet_id)
+    await _session_of_worksheet(session, pv.id, session_id, actor)
     await session.commit()
     base_url, timeout_s = _dsx_settings()
     await dsx_client.close_session(base_url=base_url, timeout_s=timeout_s, session_id=session_id)
@@ -291,24 +359,30 @@ def _scene_hash(scene: dict[str, Any]) -> str:
 class Captured:
     version: SkuLayoutVersion
     unchanged: bool = False
+    repinned: bool = False  # 內容沒變（unchanged），但工時表改釘到了這一版
     based_on_latest: bool = True
     carried: int = 0
     dropped: int = 0
     zones: list[SkuZone] = field(default_factory=list)
 
 
-async def capture(session: AsyncSession, sku_id: uuid.UUID, *, session_id: str, actor: str) -> Captured:
-    """把 DSX session 目前的設置擷取成這個 SKU 的新版本。
+async def capture(session: AsyncSession, worksheet_id: uuid.UUID, *, session_id: str, actor: str) -> Captured:
+    """把 DSX session 目前的設置擷取成這份工時表版本的新設置版本，並自動釘到新版。
 
-    session 必須是 MOST 為這個 SKU 開的（`layout_sessions`）；以哪一版為底以開 session 時記的為準。內容（區域、作業員、
-    scene）和最新版完全相同就不建新版（`unchanged`）。物件歸區從擷取前的最新版依區域編號帶到新版；區域已不存在的
-    不帶（回報掉了幾筆）。
+    session 必須是 MOST 為這個工時表版本開的、且是呼叫者自己開的（`layout_sessions`）；以哪一版為底以開 session 時記的為準。
+    工時表版本必須是草稿（凍結的回 `NotEditable`，不呼叫 DSX）。`version_no` 在該工時表版本內遞增。內容（區域、作業員、
+    scene）和這份工時表自己的最新版完全相同就不建新版（`unchanged`；若因此改釘則 `repinned`）。`based_on_latest`＝所用的底版本
+    是否就是這份工時表自己的最新版。物件歸區從擷取前的最新版依區域編號帶到新版；區域已不存在的不帶（回報掉了幾筆）；計數只報
+    第一次帶入的結果（沒有最新版時才報釘版補帶的），不相加。成功後工時表改釘新版（補帶歸區、清距離建議，規則同 `repin`）。
+    只鎖工時表，不鎖 SKU。
     """
     base_url, timeout_s = _dsx_settings()
-    await require_sku(session, sku_id)
     if session.new or session.dirty or session.deleted:
         raise RuntimeError("capture requires a session without pending writes")
-    opened = await _session_of_sku(session, sku_id, session_id)
+    _, pv = await worksheet_context(session, worksheet_id)
+    opened = await _session_of_worksheet(session, pv.id, session_id, actor)  # 先核對 session，再談可否編輯（不洩漏狀態）
+    if pv.status != "draft":
+        raise NotEditable(f"版本狀態為 {pv.status}，已凍結不可修改（請另存新檔）")
     if opened.mode != "edit":
         raise SessionReadOnly(session_id)
     base_version_id = opened.base_version_id
@@ -320,25 +394,30 @@ async def capture(session: AsyncSession, sku_id: uuid.UUID, *, session_id: str, 
     if layout.mode != "edit":
         raise SessionReadOnly(session_id)
 
-    await require_sku(session, sku_id, lock=True)
-    latest = await latest_version(session, sku_id)
+    ws, pv = await worksheet_context(session, worksheet_id, lock=True)
+    if pv.status != "draft":  # 等 DSX 期間被核准／凍結
+        raise NotEditable(f"版本狀態為 {pv.status}，已凍結不可修改（請另存新檔）")
+    latest = await latest_version_of_worksheet(session, pv.id)
+    based_on_latest = base_version_id == (latest.id if latest is not None else None)
     sh = _scene_hash(layout.scene)
     zones_in = [{"code": z.code, "name": z.name, "type": z.type, "x": z.x, "y": z.y, "z": z.z, "objects": z.objects}
                 for z in layout.zones]
     op = ({"code": layout.operator.code, "x": layout.operator.x, "y": layout.operator.y, "z": layout.operator.z}
           if layout.operator else None)
-    based_on_latest = base_version_id == (latest.id if latest else None)
     new_digest = _digest(zones_in, op, sh)
     if latest is not None:
         old_zones = await zones_of(session, latest.id)
         # scene 的雜湊在存版本時就算好了（用 DSX 回的原物件算，不經過 JSONB 往返），直接比，不必載入整份 scene
         old_digest = _digest(await _zones_for_digest(session, old_zones), latest.operator, latest.scene_hash)
         if old_digest == new_digest:
-            return Captured(latest, unchanged=True, based_on_latest=based_on_latest, zones=old_zones)
+            pinned = await _pin(session, ws, pv, latest.id)  # 內容沒變也改釘到最新版（沒釘或釘舊版時）
+            return Captured(latest, unchanged=True, repinned=not pinned.unchanged, based_on_latest=based_on_latest,
+                            carried=pinned.carried, dropped=pinned.dropped, zones=old_zones)
 
     cats = {c.code: c.id for c in (await session.execute(select(ZoneCategory))).scalars()}
     version = SkuLayoutVersion(
-        id=uuid.uuid4(), sku_id=sku_id, version_no=(latest.version_no + 1) if latest else 1,
+        id=uuid.uuid4(), sku_id=pv.sku_id, process_version_id=pv.id,
+        version_no=(latest.version_no + 1) if latest else 1,
         base_version_id=base_version_id, operator=op, scene=layout.scene, scene_hash=sh,
         scene_bytes=layout.scene_bytes, zone_count=len(zones_in), created_by=actor,
     )  # created_at 用資料庫的 NOW()：sku_zones 的 INSERT trigger 靠它判斷是不是同一個交易
@@ -356,6 +435,11 @@ async def capture(session: AsyncSession, sku_id: uuid.UUID, *, session_id: str, 
     if latest is not None:
         carried, dropped = await _carry_assignments(session, from_version=latest.id, to_version=version.id,
                                                     to_zones=new_zones, only_missing=False)
+    # 自動釘到新版（ADR-047 D1）：舊的釘版若不是 latest，其歸區再補帶（只補新版沒有的）。計數不相加（同一物件可能兩邊都算到）：
+    # 有 latest 就只報上面第一次帶入的；沒有 latest（例如 clone 沿用來源釘版）才報釘版補帶的
+    pinned = await _pin(session, ws, pv, version.id)
+    if latest is None:
+        carried, dropped = pinned.carried, pinned.dropped
     return Captured(version, based_on_latest=based_on_latest, carried=carried, dropped=dropped,
                     zones=sorted(new_zones.values(), key=lambda z: z.dsx_zone_code))
 
@@ -411,38 +495,28 @@ async def worksheet_context(
     ws = (await session.execute(stmt)).scalar_one_or_none()
     if ws is None:
         raise WorksheetNotFound(str(worksheet_id))
-    pv = await session.get(ProcessVersion, ws.process_version_id)
+    if lock:
+        # 鎖住工時表之後重讀版本狀態：identity map 可能留著鎖之前的舊物件（expire_on_commit=False），等 DSX 期間若剛被核准會看不到
+        pv = (await session.execute(select(ProcessVersion).where(ProcessVersion.id == ws.process_version_id)
+                                    .execution_options(populate_existing=True))).scalar_one_or_none()
+    else:
+        pv = await session.get(ProcessVersion, ws.process_version_id)
     assert pv is not None
     return ws, pv
 
 
 async def ensure_pinned(session: AsyncSession, ws: MostWorksheet, pv: ProcessVersion) -> uuid.UUID | None:
-    """工時表用哪一版設置。還沒釘就釘當時的最新版（只在草稿版本寫入；已凍結的版本不寫、用最新版讀）。
+    """工時表用哪一版設置：只讀釘住的值。沒釘（含已凍結的）＝還沒有設置，回 None；不回退 SKU 最新版、不寫 DB。
 
-    SKU 還沒有任何版本時回 None（這時距離都是「還沒歸區／沒有座標」）。
+    （ADR-047 D1、D6。以前第一次需要時自動釘 SKU 最新版，現在要使用者自己擷取。）
+
+    `session` 參數已不使用（空傳）；呼叫端很多，列入 ADR-047 後續清理項（移除參數時一併改）。
     """
-    if ws.layout_version_id is not None:
-        return ws.layout_version_id
-    latest = await latest_version(session, pv.sku_id)
-    if latest is None:
-        return None
-    if pv.status != "draft":
-        return latest.id
-    # 先到先贏：同時有兩個請求釘版時只有一個寫入，另一個讀到已釘的值
-    res = await session.execute(
-        update(MostWorksheet).where(MostWorksheet.id == ws.id, MostWorksheet.layout_version_id.is_(None))
-        .values(layout_version_id=latest.id).returning(MostWorksheet.layout_version_id)
-    )
-    pinned = res.scalar_one_or_none()
-    if pinned is None:
-        pinned = (await session.execute(
-            select(MostWorksheet.layout_version_id).where(MostWorksheet.id == ws.id))).scalar_one()
-    ws.layout_version_id = pinned
-    return pinned
+    return ws.layout_version_id
 
 
 async def pinned_for(session: AsyncSession, worksheet_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID | None]:
-    """(sku_id, 釘住的設置版本 id)。第一次會釘版（草稿版本）。"""
+    """(sku_id, 釘住的設置版本 id)。沒釘為 None（不釘版）。"""
     ws, pv = await worksheet_context(session, worksheet_id)
     return pv.sku_id, await ensure_pinned(session, ws, pv)
 
@@ -459,9 +533,9 @@ class WorksheetLayout:
 async def worksheet_layout(session: AsyncSession, worksheet_id: uuid.UUID) -> WorksheetLayout:
     ws, pv = await worksheet_context(session, worksheet_id)
     vid = await ensure_pinned(session, ws, pv)
-    latest = await latest_version(session, pv.sku_id)
+    latest = await latest_version_of_worksheet(session, pv.id)  # 該工時表版本的最新版
     if vid is None:
-        return WorksheetLayout(pv.sku_id, None, [], latest.id if latest else None, True)
+        return WorksheetLayout(pv.sku_id, None, [], latest.id if latest else None, latest is None)
     v = await get_version(session, vid)
     return WorksheetLayout(pv.sku_id, v, await zones_of(session, vid), latest.id if latest else None,
                            latest is not None and latest.id == vid)
@@ -475,15 +549,20 @@ class Repinned:
 
 
 async def repin(session: AsyncSession, worksheet_id: uuid.UUID, layout_version_id: uuid.UUID) -> Repinned:
-    """草稿工時表改用另一版設置：舊版有歸區、新版沒有歸區而區域編號仍存在的物件補帶過去；已存的距離建議刪除。"""
+    """草稿工時表改用同一工時表版本的另一版設置：舊版有歸區、新版沒有歸區而區域編號仍存在的物件補帶過去；已存的距離建議刪除。"""
     ws, pv = await worksheet_context(session, worksheet_id, lock=True)
     if pv.status != "draft":
         raise NotEditable(f"版本狀態為 {pv.status}，已凍結不可修改（請另存新檔）")
     await require_sku(session, pv.sku_id, lock=True)
-    await _version_of_sku(session, layout_version_id, pv.sku_id)
+    return await _pin(session, ws, pv, layout_version_id)
+
+
+async def _pin(session: AsyncSession, ws: MostWorksheet, pv: ProcessVersion, layout_version_id: uuid.UUID) -> Repinned:
+    """釘版本體（呼叫者已鎖工時表、確認草稿）：`repin` 與擷取共用。"""
     old = await ensure_pinned(session, ws, pv)
-    if old == layout_version_id:
+    if old == layout_version_id:  # 已釘的版本不驗歸屬（clone 步驟 4 前仍指向來源的）
         return Repinned(unchanged=True)
+    await _version_of_worksheet(session, layout_version_id, pv)
     carried = dropped = 0
     new_zones = {z.dsx_zone_code: z for z in await zones_of(session, layout_version_id)}
     if old is not None:

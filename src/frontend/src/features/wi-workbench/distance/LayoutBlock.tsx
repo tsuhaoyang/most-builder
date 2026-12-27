@@ -1,26 +1,24 @@
 // SKU 的工作站設置（ADR-041 §3.5 修訂）：版本制。設置在 DSX 調整、由 MOST「擷取目前設置」存成不可變的版本；
 // 工時表固定用釘住的版本，SKU 出新版後由使用者決定要不要改用。歷史版本可以在 DSX 唯讀檢視。
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import {
-  useCategories, useLayoutMutations, useLayouts, useWorksheetLayout, type LayoutSession, type LayoutVersion,
+  useCategories, useLayoutMutations, useWorksheetLayouts, useWorksheetLayout, type LayoutSession, type LayoutVersion,
 } from './api'
 import { MsgLine, type Msg } from './messages'
 
-export function LayoutBlock({ sku, ws, editable }: { sku: string; ws: string; editable: boolean }) {
+export function LayoutBlock({ ws, editable }: { ws: string; editable: boolean }) {
   const { t, i18n } = useTranslation()
   const wl = useWorksheetLayout(ws)
-  const versions = useLayouts(sku)
+  const versions = useWorksheetLayouts(ws)
   const cats = useCategories()
-  const m = useLayoutMutations(sku, ws)
+  const m = useLayoutMutations(ws)
   const [msg, setMsg] = useState<Msg>(null)
   const [session, setSession] = useState<LayoutSession | null>(null)
   const [showVersions, setShowVersions] = useState(false)
   const layout = wl.data?.layout ?? null
   const pinned = layout?.version
-  const latestNo = useMemo(
-    () => versions.data?.versions.find(v => v.id === wl.data?.latest_version_id)?.version_no, [versions.data, wl.data])
   const catName = (id: string) => {
     const c = cats.data?.find(x => x.id === id)
     return c ? (i18n.resolvedLanguage === 'en' ? c.name_en : c.name_zh) : id
@@ -42,12 +40,11 @@ export function LayoutBlock({ sku, ws, editable }: { sku: string; ws: string; ed
       const r = await m.capture.mutateAsync(session.session_id)
       const no = r.detail.version.version_no
       const parts = [r.unchanged
-        ? t('workbench.distance.layout.unchanged', { no })
+        ? t(r.repinned ? 'workbench.distance.layout.unchangedRepinned' : 'workbench.distance.layout.unchanged', { no })
         : t('workbench.distance.layout.captured', { no, zones: r.detail.zones.length })]
-      if (!r.unchanged && (r.carried_assignments || r.dropped_assignments))
+      if ((!r.unchanged || r.repinned) && (r.carried_assignments || r.dropped_assignments))
         parts.push(t('workbench.distance.layout.carried', { carried: r.carried_assignments, dropped: r.dropped_assignments }))
-      if (!r.based_on_latest) parts.push(t('workbench.distance.layout.notLatestBase'))
-      setMsg({ kind: !r.based_on_latest || r.dropped_assignments ? 'warn' : 'ok', text: parts.join(' ') })
+      setMsg({ kind: r.dropped_assignments ? 'warn' : 'ok', text: parts.join(' ') })
       closeSession()
     } catch (e) {
       setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) })
@@ -94,17 +91,6 @@ export function LayoutBlock({ sku, ws, editable }: { sku: string; ws: string; ed
       </div>
       <p className="text-xs text-slate-500">{t('workbench.distance.layout.hint')}</p>
       <MsgLine msg={msg} id="layout-msg" />
-      {wl.data && !wl.data.is_latest && wl.data.latest_version_id && (
-        <div className="text-xs rounded px-2 py-1 bg-amber-50 text-amber-800 flex items-center gap-2" data-testid="layout-latest-hint">
-          <span>{t('workbench.distance.layout.newer', { no: latestNo ?? '' })}</span>
-          {editable && (
-            <button type="button" className="px-2 py-0.5 border border-amber-400 rounded disabled:opacity-40" data-testid="layout-repin"
-              disabled={m.repin.isPending} onClick={() => void repin(wl.data!.latest_version_id!)}>
-              {t('workbench.distance.layout.useLatest')}
-            </button>
-          )}
-        </div>
-      )}
       {pinned && (
         <p className="text-xs text-slate-600" data-testid="layout-operator">
           {pinned.operator

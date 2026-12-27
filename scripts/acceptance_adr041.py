@@ -72,16 +72,16 @@ async def main() -> int:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://acc", headers=ADMIN,
                                  timeout=180) as c:
         # 步驟 1 工作站：開 DSX session → 擷取目前設置
-        r = await c.post(f"/api/v2/skus/{sku}/layout-sessions", json={"mode": "edit"})
+        r = await c.post(f"/api/v2/worksheets/{ws}/layout-sessions", json={"mode": "edit"})
         if not check("1 開 DSX session", r.status_code == 200, r.text[:120]):
             return report()
         sid = r.json()["session_id"]
-        r = await c.post(f"/api/v2/skus/{sku}/layouts/capture", json={"session_id": sid})
+        r = await c.post(f"/api/v2/worksheets/{ws}/layouts/capture", json={"session_id": sid})
         ok = r.status_code == 200 and not r.json()["unchanged"]
         zones = r.json()["detail"]["zones"] if r.status_code == 200 else []
         if not check("1 擷取目前設置存成第 1 版", ok and len(zones) > 0, f"zones={len(zones)}"):
             return report()
-        await c.delete(f"/api/v2/skus/{sku}/layout-sessions/{sid}")
+        await c.delete(f"/api/v2/worksheets/{ws}/layout-sessions/{sid}")
 
         # 步驟 2 輸入：單句送 AI 解析
         r = await c.post(f"/api/v2/worksheets/{ws}/drafts/from-sentence",

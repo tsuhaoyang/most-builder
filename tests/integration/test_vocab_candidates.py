@@ -326,9 +326,10 @@ async def test_constraints_and_downgrade_blockers(db_session):
 
 # ═════════ 審查修正（2026-12-11）═════════
 
-async def _zones(db_session, sku_id, *names):
+async def _zones(db_session, sku_id, *names, ws_id=None):
     """區域在 DSX 設置版本裡（ADR-041 §3.5 修訂）；測試直接寫一個含這些區域的版本。回傳區域 id（依 names 順序）。"""
-    _v, zs = await make_layout(db_session, sku_id, [(n, "pick", (1.0 + i, 2.0, 3.0)) for i, n in enumerate(names)])
+    _v, zs = await make_layout(db_session, sku_id, [(n, "pick", (1.0 + i, 2.0, 3.0)) for i, n in enumerate(names)],
+                              worksheet_id=ws_id)  # ADR-047：版本掛在並釘給這份工時表
     return [str(zs[n].id) for n in names]
 
 
@@ -340,7 +341,7 @@ async def _candidate(client, sku_id, name, kind="object"):
 
 async def test_merge_moves_object_zone_and_keeps_target_zone(client, db_session):
     ws, rs, sku = await _seed_ws(db_session)
-    z1, z2 = await _zones(db_session, sku.id, _uniq("Z1"), _uniq("Z2"))
+    z1, z2 = await _zones(db_session, sku.id, _uniq("Z1"), _uniq("Z2"), ws_id=ws.id)
     t_free = await _active(db_session, "object", _uniq("無區"))
     t_zoned = await _active(db_session, "object", _uniq("有區"))
     a, b = await _candidate(client, sku.id, _uniq("A")), await _candidate(client, sku.id, _uniq("B"))
@@ -362,7 +363,7 @@ async def test_merge_moves_object_zone_and_keeps_target_zone(client, db_session)
 async def test_zone_rejects_candidate_of_other_sku(client, db_session):
     ws, _rs, sku = await _seed_ws(db_session)
     _ws2, _rs2, sku2 = await _seed_ws(db_session)
-    (z,) = await _zones(db_session, sku.id, _uniq("Z"))
+    (z,) = await _zones(db_session, sku.id, _uniq("Z"), ws_id=ws.id)
     other = await _candidate(client, sku2.id, _uniq("別人"))
     r = await client.put(f"/api/v2/worksheets/{ws.id}/object-zones", json={"items": [{"vocab_item_id": other["id"], "zone_id": z}]})
     assert r.status_code == 404, r.text

@@ -37,9 +37,11 @@ MIG = _load_migration()
 
 
 class Station:
-    """一個 SKU、一份草稿工時表、三個區域（座標已同步）與歸區好的物件。"""
+    """一個 SKU、一份草稿工時表、三個區域（座標已同步）與歸區好的物件。
 
-    async def build(self, db_session, *, status: str = "draft", operator=None):
+    `attach=True`（預設）：設置版本掛在這份工時表並釘給它；`False`＝孤兒版本、不釘（遷移測試自己安排釘版）。"""
+
+    async def build(self, db_session, *, status: str = "draft", operator=None, attach: bool = True):
         from ddm_v2.models.v2.org import Product, Site, Sku
         from ddm_v2.models.v2.vocab import WorkVocabItem
         from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
@@ -67,7 +69,7 @@ class Station:
         self.layout, zs = await make_layout(
             db_session, self.sku.id,
             [("bin", "pick", (0, 40, 110)), ("fixture", "fixture", (0, 20, 100)), ("cart", "pick", (0, 150, 100))],
-            operator=operator, commit=False)
+            operator=operator, commit=False, worksheet_id=self.ws.id if attach else None)
         self.z_bin, self.z_fixture, self.z_cart = zs["bin"], zs["fixture"], zs["cart"]
 
         def vocab(kind, name):
@@ -469,3 +471,74 @@ async def test_apply_a_cm_row_whose_m_motion_needs_no_distance(client, db_sessio
     r = await _apply(client, st.ws.id, [press["id"]], saved["revision_no"])
     assert r.status_code == 200, r.text
     assert r.json()["rows"][0]["distance_status"] == "confirmed"
+
+
+# ═════════ ADR-047 步驟 3a：只用自己釘住的設置 ═════════
+
+async def _second_worksheet(db_session, st, *, status="draft"):
+    """同 SKU 的另一份工時表（沒釘版）。"""
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
+
+    pv = ProcessVersion(id=uuid.uuid4(), sku_id=st.sku.id, version_no=f"v{uuid.uuid4().hex[:5]}", status=status,
+                        created_by="IEC141289")
+    ws = MostWorksheet(
+        id=uuid.uuid4(), process_version_id=pv.id, status="draft", default_rule_set_id=st.ws.default_rule_set_id,
+        modeling_policy_version_id=st.ws.modeling_policy_version_id, level_policy_version_id=st.ws.level_policy_version_id,
+        revision_no=1)
+    db_session.add_all([pv, ws])
+    await db_session.commit()
+    await db_session.refresh(ws)
+    return ws
+
+
+async def test_distance_uses_only_the_worksheets_own_pinned_layout(client, db_session):
+    st = await Station().build(db_session)
+    ws2 = await _second_worksheet(db_session, st)
+    # 第二份自己的設置：同樣的區域編號，但治具搬遠；歸區用同一批物件
+    l2, zs2 = await make_layout(db_session, st.sku.id, [("bin", "pick", (0, 40, 110)), ("fixture", "fixture", (0, 100, 100))],
+                                worksheet_id=ws2.id)
+    assign(db_session, l2.id, st.v_bin.id, zs2["bin"].id)
+    assign(db_session, l2.id, st.v_fixture.id, zs2["fixture"].id)
+    await db_session.commit()
+    row = st.gm(1, frm=st.v_bin, to=st.v_fixture)
+    row2 = {**row, "id": str(uuid.uuid4())}
+    await _save(client, st.ws.id, [row], 1)
+    await _save(client, ws2.id, [row2], 1)
+    a = await _compute(client, st.ws.id)
+    b = await _compute(client, ws2.id)
+    assert a[(row["id"], "a3")]["distance_cm"] == 22.4
+    assert a[(row["id"], "a3")]["layout_version_id"] == str(st.layout.id)
+    assert b[(row2["id"], "a3")]["layout_version_id"] == str(l2.id)
+    assert b[(row2["id"], "a3")]["distance_cm"] > 50
+
+
+async def test_unpinned_worksheet_has_no_layout_even_when_the_sku_has_one(client, db_session):
+    """以前第一次算距離會自動釘 SKU 最新版；現在沒釘＝沒有設置，每個端點都不歸區，也不寫入釘版。"""
+    from ddm_v2.models.v2.worksheet import MostWorksheet
+
+    st = await Station().build(db_session)
+    ws2_id = (await _second_worksheet(db_session, st)).id
+    row = st.gm(1, frm=st.v_bin, to=st.v_fixture)
+    await _save(client, ws2_id, [row], 1)
+    s = await _compute(client, ws2_id)
+    assert {(x["status"], x["reason"]) for k, x in s.items() if k[1] == "a3"} == {("unavailable", "not_assigned")}
+    assert all(x["layout_version_id"] is None for x in s.values())
+    db_session.expire_all()
+    assert (await db_session.get(MostWorksheet, ws2_id)).layout_version_id is None
+
+
+async def test_frozen_unpinned_worksheet_reads_as_no_layout(client, db_session):
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
+    from ddm_v2.services.v2 import distance_service as dist
+    from ddm_v2.services.v2 import row_checks as rc
+
+    st = await Station().build(db_session)  # SKU 有設置，但下面這份凍結工時表沒釘
+    ws2 = await _second_worksheet(db_session, st, status="approved")
+    ws = await db_session.get(MostWorksheet, ws2.id)
+    pv = await db_session.get(ProcessVersion, ws.process_version_id)
+    ctx = await rc.build_context(db_session, ws, pv)
+    assert ctx.layout_version_id is None and ctx.zoned == set()
+    loc = await dist.locator(db_session, ctx.layout_version_id, ws)
+    assert loc.layout_version_id is None
+    assert (await client.get(f"/api/v2/worksheets/{ws2.id}/layout")).json()["layout"] is None
+    assert (await client.get(f"/api/v2/worksheets/{ws2.id}/object-zones")).json()["layout_version_id"] is None

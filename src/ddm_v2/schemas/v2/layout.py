@@ -1,4 +1,4 @@
-"""SKU 工作站設置的版本、DSX session、擷取（ADR-041 §3.5 修訂）。"""
+"""工作站設置的版本、DSX session、擷取（ADR-041 §3.5 修訂；ADR-047 以工時表版本為範圍）。"""
 from __future__ import annotations
 
 import uuid
@@ -70,7 +70,7 @@ class LayoutSessionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["edit", "view"]
-    # edit：以哪一版為底（不給＝最新版；SKU 還沒有版本＝DSX 原始工作站）。view：必填
+    # edit：以哪一版為底（不給＝工時表自己釘的版本；沒釘＝DSX 原始工作站）。view：必填
     layout_version_id: uuid.UUID | None = None
 
 
@@ -85,7 +85,7 @@ class LayoutSessionOut(BaseModel):
 class CaptureIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # 這個 session 屬於哪個 SKU、以哪一版為底，都以 MOST 開 session 時記的為準（不收前端帶的）
+    # 這個 session 屬於哪個工時表版本、以哪一版為底，都以 MOST 開 session 時記的為準（不收前端帶的）
     session_id: str = Field(pattern=SESSION_ID_PATTERN)
 
 
@@ -93,7 +93,9 @@ class CaptureOut(BaseModel):
     detail: LayoutDetailOut
     # 內容和最新版完全相同，沒有建新版
     unchanged: bool
-    # 這次調整的底是不是擷取當下的最新版（false＝別人在這之間存了新版）
+    # 內容沒變（unchanged）但工時表改釘到了這一版（前端提示「內容沒變，已改用這一版」）
+    repinned: bool = False
+    # 這次調整所用的底版本是不是這份工時表自己的最新版（false＝底不是最新，或別人在這之間存了新版）
     based_on_latest: bool
     # 物件歸區從上一版帶過來幾筆；區域已不存在而沒帶的幾筆
     carried_assignments: int
@@ -101,7 +103,7 @@ class CaptureOut(BaseModel):
 
 
 class WorksheetLayoutOut(BaseModel):
-    """這份工時表釘住的設置版本。SKU 還沒有任何設置時 layout 為 null。"""
+    """這份工時表釘住的設置版本。這份工時表還沒釘設置時 layout 為 null。"""
 
     worksheet_id: uuid.UUID
     sku_id: uuid.UUID

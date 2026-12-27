@@ -48,7 +48,7 @@ class World:
         # 預設建模政策 v1：人端偏移 [0,0,140]（舊肩高）、門檻 70；B 門檻用預設 50／150
         layout, zs = await make_layout(
             db_session, sku.id, [("低", "pick", (0, 40, 30)), ("中", "pick", (0, 20, 100)), ("高", "pick", (0, 30, 170))],
-            commit=False)
+            commit=False, worksheet_id=ws.id)
         z_low, z_mid, z_high = zs["低"], zs["中"], zs["高"]
         self.layout_id = layout.id
 

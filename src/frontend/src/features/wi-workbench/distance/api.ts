@@ -22,7 +22,7 @@ export type DistanceSettings = S['DistanceSettingsOut']
 export const keys = {
   categories: ['zone-categories'] as const,
   wsLayout: (ws: string) => ['worksheet-layout', ws] as const,
-  layouts: (sku: string) => ['sku-layouts', sku] as const,
+  wsLayouts: (ws: string) => ['worksheet-layouts', ws] as const,
   objectZones: (ws: string) => ['object-zones', ws] as const,
   wsObjects: (ws: string) => ['worksheet-objects', ws] as const,
   suggestions: (ws: string) => ['distance-suggestions', ws] as const,
@@ -35,12 +35,13 @@ export const useCategories = () =>
 export const useWorksheetObjects = (ws: string) =>
   useQuery({ queryKey: keys.wsObjects(ws), queryFn: () => apiGet<WorksheetObjects>(`/api/v2/worksheets/${ws}/objects`), enabled: !!ws })
 
-/** 這份工時表釘住的 SKU 設置版本（ADR-041 §3.5 修訂）；SKU 還沒有設置時 layout 為 null。 */
+/** 這份工時表釘住的設置版本（ADR-041 §3.5 修訂、ADR-047）；還沒釘（沒有設置）時 layout 為 null，GET 不會自動釘版。 */
 export const useWorksheetLayout = (ws: string) =>
   useQuery({ queryKey: keys.wsLayout(ws), queryFn: () => apiGet<WorksheetLayout>(`/api/v2/worksheets/${ws}/layout`), enabled: !!ws })
 
-export const useLayouts = (sku: string | undefined) =>
-  useQuery({ queryKey: keys.layouts(sku ?? ''), queryFn: () => apiGet<LayoutVersionList>(`/api/v2/skus/${sku}/layouts`), enabled: !!sku })
+/** 這份工時表版本自己的設置版本清單（ADR-047 D1）；別份工時表的不會出現。 */
+export const useWorksheetLayouts = (ws: string) =>
+  useQuery({ queryKey: keys.wsLayouts(ws), queryFn: () => apiGet<LayoutVersionList>(`/api/v2/worksheets/${ws}/layouts`), enabled: !!ws })
 
 export const useSuggestions = (ws: string) =>
   useQuery({ queryKey: keys.suggestions(ws), queryFn: () => apiGet<Suggestions>(`/api/v2/worksheets/${ws}/distance-suggestions`), enabled: !!ws })
@@ -81,10 +82,10 @@ export function useZoneMutations(ws: string) {
   }
 }
 
-/** SKU 設置的版本、DSX session、擷取、改用新版（ADR-041 §3.5 修訂）。 */
-export function useLayoutMutations(sku: string, ws: string) {
+/** 工時表版本的設置：DSX session、擷取（成功後後端自動釘到新版）、手動改用自己名下的版本（ADR-047 D1、D5）。 */
+export function useLayoutMutations(ws: string) {
   const refresh = (qc: ReturnType<typeof useQueryClient>) => {
-    void qc.invalidateQueries({ queryKey: keys.layouts(sku) })
+    void qc.invalidateQueries({ queryKey: keys.wsLayouts(ws) })
     void qc.invalidateQueries({ queryKey: keys.wsLayout(ws) })
     void qc.invalidateQueries({ queryKey: keys.objectZones(ws) })
     void qc.invalidateQueries({ queryKey: keys.wsObjects(ws) })
@@ -93,11 +94,11 @@ export function useLayoutMutations(sku: string, ws: string) {
   }
   return {
     open: useInvalidating((b: { mode: 'edit' | 'view'; layout_version_id?: string | null }) =>
-      apiPost<LayoutSession>(`/api/v2/skus/${sku}/layout-sessions`, b), () => undefined),
+      apiPost<LayoutSession>(`/api/v2/worksheets/${ws}/layout-sessions`, b), () => undefined),
     close: useInvalidating((sessionId: string) =>
-      apiDelete(`/api/v2/skus/${sku}/layout-sessions/${encodeURIComponent(sessionId)}`), () => undefined),
+      apiDelete(`/api/v2/worksheets/${ws}/layout-sessions/${encodeURIComponent(sessionId)}`), () => undefined),
     capture: useInvalidating((sessionId: string) =>
-      apiPost<CaptureResult>(`/api/v2/skus/${sku}/layouts/capture`, { session_id: sessionId }), refresh),
+      apiPost<CaptureResult>(`/api/v2/worksheets/${ws}/layouts/capture`, { session_id: sessionId }), refresh),
     repin: useInvalidating((layoutVersionId: string) =>
       apiPost<RepinResult>(`/api/v2/worksheets/${ws}/layout-version`, { layout_version_id: layoutVersionId }), refresh),
   }

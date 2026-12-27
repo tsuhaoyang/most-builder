@@ -47,6 +47,16 @@ class UnauthorizedError(DomainError):
     pass
 
 
+class GoneError(DomainError):
+    """Endpoint or resource permanently moved (HTTP 410).
+
+    ADR-011 廢止流程：舊路徑保留一個 release、回 410 並在 ``detail`` 指向新路徑
+    （ADR-047 D5：SKU 範圍的 DSX session／擷取路徑）。
+    """
+
+    pass
+
+
 class RateLimitedError(DomainError):
     """Too many requests / quota exceeded (HTTP 429).
 
