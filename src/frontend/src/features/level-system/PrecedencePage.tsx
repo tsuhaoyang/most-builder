@@ -15,9 +15,10 @@ import { putPrecedence, putPrecedenceLayout, useLbReport, usePrecedence } from '
 import { derive } from './logic'
 import {
   addEdge, atomicViolations, fromApi, makeAtomic, makeGroup, removeEdge, removeFromAtomic, removeFromGroup,
-  stats, toPutBody, CW, RH, looseKey, type PModel,
+  stats, toPutBody, looseKey, leavingHints, atomicQuantityIssues, type PModel, type QtyInfo,
 } from './precedenceLogic'
 import { buildNotices } from './notices'
+import { qtyText } from './qtyText'
 import { PrecedenceLeft } from './PrecedenceLeft'
 import { PrecedenceCanvas, type Selection } from './PrecedenceCanvas'
 import { PrecedencePanel } from './PrecedencePanel'
@@ -92,11 +93,25 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
   useEffect(() => {
     if (!editable || !loaded || !layoutDirty) return
     const h = setTimeout(() => {
-      const st = usePrecedenceStore.getState()
-      putPrecedenceLayout(activeWs, st.layout).then(() => usePrecedenceStore.getState().markLayoutSaved()).catch(() => { /* 下次再存 */ })
-    }, 800)
+      const sent = usePrecedenceStore.getState().layout
+      // 失敗時不動 layoutDirty（維持未存，下次再存）；成功時只有送出的位置還是現在的位置才清掉
+      putPrecedenceLayout(activeWs, sent).then(() => usePrecedenceStore.getState().markLayoutSaved(sent)).catch(() => { /* 維持未存 */ })
+    }, 500)
     return () => clearTimeout(h)
   }, [layout, layoutDirty, editable, loaded, activeWs])
+
+  // 位置還沒存就離開（切步驟、關頁、重新整理）：立刻補存，不然下次載入會缺位置、退回自動排版（方塊被排到很遠的地方）
+  useEffect(() => {
+    const flush = (keepalive: boolean) => {
+      const st = usePrecedenceStore.getState()
+      if (!st.layoutDirty || st.loadedWs !== activeWs || !canEdit) return
+      const sent = st.layout
+      putPrecedenceLayout(activeWs, sent, { keepalive }).then(() => usePrecedenceStore.getState().markLayoutSaved(sent)).catch(() => { /* 維持未存 */ })
+    }
+    const onHide = () => flush(true)
+    window.addEventListener('pagehide', onHide)
+    return () => { window.removeEventListener('pagehide', onHide); flush(false) }
+  }, [activeWs, canEdit])
 
   // 有未存修改時關閉／重新整理分頁要提醒（頁內切換由 WorksheetPage 的 unsaved 確認處理）
   useEffect(() => {
@@ -126,15 +141,15 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editable, say, t, rowNo])
 
-  /** 離開 group 的動作變回單獨的方塊：放在原 group 旁邊，不去動別的方塊 */
-  const hintsLeaving = (ids: string[]): Record<string, { x: number; y: number }> => {
+  const hintsLeaving = (ids: string[]) => {
     const { model: m, layout: l } = usePrecedenceStore.getState()
-    const out: Record<string, { x: number; y: number }> = {}
-    ids.forEach((id, k) => {
-      const gp = m.groupOf[id] ? l[m.groupOf[id]] : undefined
-      if (gp) out[looseKey(id)] = { x: gp.x + CW + 30, y: gp.y + k * (RH + 12) }
-    })
-    return out
+    return leavingHints(m, l, ids)
+  }
+
+  const rowById = useMemo(() => new Map(rows.map(r => [r.id, r])), [rows])
+  const qtyInfoOf = (id: string): QtyInfo | undefined => {
+    const r = rowById.get(id)
+    return r ? { freq: r.freq, simo: !!(r.simoGroup || '').trim() } : undefined
   }
 
   const pickedIds = () => rows.filter(r => picked.has(r.id)).map(r => r.id)
@@ -162,7 +177,10 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
     }
     edit(() => res.model)
     setPicked(new Set())
-    say(t('levelSystem.prec.msg.madeAtomic', { n: res.key.replace(/^\D+/, '') }), true)
+    const issue = atomicQuantityIssues(res.model, qtyInfoOf).find(i => i.atomic === res.key)
+    // 次數不一致不阻擋（系統只擋環與 atomic 跨 group），但要在建立當下白話提醒
+    if (issue) say(qtyText(t, issue, rowNo), false)
+    else say(t('levelSystem.prec.msg.madeAtomic', { n: res.key.replace(/^\D+/, '') }), true)
   }
   const onRemoveGroup = () => {
     const m = usePrecedenceStore.getState().model
@@ -239,6 +257,7 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
         ps.markSaved(res.revision_no)
         qc.setQueryData(['precedence', activeWs], res)  // 先換掉快取，免得重讀前用舊資料把剛存的蓋回去
       }
+      usePrecedenceStore.getState().clearUndo()  // 存好了：舊快照會把剛存的狀態蓋回去
       setDismissed(new Set())
       for (const k of ['worksheet', 'precedence', 'lb-report', 'versions', 'wi-preview']) qc.invalidateQueries({ queryKey: [k, ...(k === 'wi-preview' || k === 'versions' ? [] : [activeWs])] })
       say(t('levelSystem.prec.saveOk'), true)
@@ -270,6 +289,8 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
 
   const st = useMemo(() => stats(model, rows.map(r => r.id)), [model, rows])
   const violations = atomicViolations(model)
+  const qtyIssues = useMemo(() => atomicQuantityIssues(model, qtyInfoOf), [model, rowById])  // eslint-disable-line react-hooks/exhaustive-deps
+  const qtyBad = useMemo(() => new Set(qtyIssues.map(i => i.atomic)), [qtyIssues])
   const help = t('levelSystem.prec.help')
 
   const tabCls = (v: View) => `px-2 py-1 rounded text-xs border ${view === v ? 'bg-slate-700 text-white border-slate-700' : 'bg-white text-slate-600'}`
@@ -284,7 +305,8 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
         ))}
         <div className="flex items-center gap-1 text-[11px]">
           {ready && askCount > 0 && <span data-testid="pill-ask" className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800">{t('levelSystem.jobs.pill.ask', { count: askCount })}</span>}
-          {ready && errCount > 0 && <span data-testid="pill-err" className="px-1.5 py-0.5 rounded bg-red-100 text-red-800">{t('levelSystem.jobs.pill.err', { count: errCount })}</span>}
+          {ready && errCount > 0 && <span data-testid="pill-err" title={t('levelSystem.jobs.pill.errHint')} className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 cursor-help">{t('levelSystem.jobs.pill.err', { count: errCount })}</span>}
+          {ready && errCount > 0 && <span data-testid="pill-err-hint" className="text-[11px] text-slate-500 hidden xl:inline">{t('levelSystem.jobs.pill.errHint')}</span>}
           {ready && errCount === 0 && <span data-testid="pill-ok" className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">{t('levelSystem.jobs.pill.ok')}</span>}
         </div>
         <div className="flex-1" />
@@ -321,6 +343,18 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
           {saveErr} {problemRows.length > 0 && t('levelSystem.prec.problemRows')}
         </div>
       )}
+      {qtyIssues.length > 0 && (
+        <div data-testid="prec-qty-warn" className="text-xs bg-amber-50 border border-amber-200 rounded px-2 py-1 text-amber-900 space-y-0.5">
+          {qtyIssues.map(i => (
+            <div key={i.atomic} data-testid={`prec-qty-warn-${i.atomic}`}>
+              ⚠ {qtyText(t, i, rowNo)}{' '}
+              <button type="button" className="underline text-sky-700" onClick={() => { setSelection({ type: 'node', id: i.bad[0].id }); setView('graph') }}>
+                {t('levelSystem.jobs.notices.goto')}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {violations.length > 0 && <div data-testid="prec-violation" className="text-xs text-red-700">{t('levelSystem.prec.msg.atomicCross')}</div>}
 
       {view === 'graph' && (
@@ -334,10 +368,10 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
             )}
             <PrecedenceLeft rows={rows} narr={rowNarr} model={model} picked={picked} setPicked={setPicked} editable={editable}
               onMakeGroup={onMakeGroup} onMakeAtomic={onMakeAtomic} onRemoveGroup={onRemoveGroup} onRemoveAtomic={onRemoveAtomic} />
-            <PrecedenceCanvas rows={rows} narr={rowNarr} selection={selection} setSelection={setSelection} picked={picked} editable={editable} onConnect={connect} />
+            <PrecedenceCanvas rows={rows} narr={rowNarr} selection={selection} setSelection={setSelection} picked={picked} editable={editable} onConnect={connect} qtyBad={qtyBad} />
             <div className="border rounded-lg bg-white p-2 overflow-auto" data-testid="level-side-panel">
               <PrecedencePanel rows={rows} narr={rowNarr} model={model} selection={selection} setSelection={setSelection} editable={editable}
-                report={report} onAddEdge={connect} onEdit={onPanelEdit} help={help} />
+                report={report} onAddEdge={connect} onEdit={onPanelEdit} help={help} qtyIssues={qtyIssues} />
             </div>
           </div>
           <div className="text-xs text-slate-600 border rounded-lg bg-white px-3 py-2" data-testid="prec-stats">
@@ -358,7 +392,8 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
       {view === 'export' && (
         <div className="space-y-2">
           <p className="text-[11px] text-slate-400">{t('levelSystem.prec.reportNote')}</p>
-          <ExportPanel worksheetId={activeWs} saved={revisionNo != null && !dirty} />
+          <ExportPanel worksheetId={activeWs} saved={revisionNo != null && !dirty}
+            onGoto={id => { setSelection({ type: 'node', id }); setView('graph') }} />
         </div>
       )}
 

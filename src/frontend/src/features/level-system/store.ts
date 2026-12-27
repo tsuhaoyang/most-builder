@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { useWiStore } from '../wi-workbench/store'
+import { registerAttrsAccess, usePrecedenceStore } from './precedenceStore'
 import { blankCell, rowsIn, rowsInWcub, subGroupsOf, cs, wcub, canAssignWcub, type LevelCell, type GroupMeta } from './logic'
 
 interface LevelState {
@@ -165,6 +166,15 @@ export const useLevelStore = create<LevelState>((set, get) => ({
   // 由載入的 worksheet 還原 Level（取代本地狀態）。加法簽名（ADR-035 D10 F1）：
   // 舊三參數呼叫 hydrate(levelMap, groupMeta, gseq) 仍可用（workerCubMeta/wseq 預設空）；
   // 作業版傳入 workerCubMeta/wseq 以還原「同一個人」分組維度（hydrate 內由 read_worksheet 的 lb_tags 重建）。
-  hydrate: (levelMap, groupMeta, gseq, workerCubMeta = {}, wseq = 0) =>
-    set({ levelMap, groupMeta, gseq, workerCubMeta, wseq, wcubError: '', nbMode: false, nbPick: [] }),
+  hydrate: (levelMap, groupMeta, gseq, workerCubMeta = {}, wseq = 0) => {
+    set({ levelMap, groupMeta, gseq, workerCubMeta, wseq, wcubError: '', nbMode: false, nbPick: [] })
+    // 動作設定被整份換掉：舊的復原快照會把新狀態蓋回去（ADR-046）
+    usePrecedenceStore.getState().clearUndo()
+  },
 }))
+
+// ADR-046：動作設定與線、group 同一個復原堆疊（Ctrl+Z 一次還原）
+registerAttrsAccess({
+  get: () => useLevelStore.getState().levelMap,
+  set: v => useLevelStore.setState({ levelMap: v as Record<string, LevelCell> }),
+})

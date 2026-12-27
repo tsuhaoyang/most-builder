@@ -1,0 +1,15 @@
+{
+  "_doc": "前端 atomic 次數預警（precedenceLogic.quantityOf／atomicQuantityIssues）與後端匯出（lb_projection.plan_quantity、SIMO 從屬列不輸出）共用的案例表。前端 e2e 純邏輯 spec 與後端 tests/contract/lb/test_atomic_quantity_parity.py 讀同一份；任一邊規則改動，這份表就要同步改。exported_quantity：該動作匯出時的 quantity；null＝不輸出（SIMO 從屬列）。",
+  "cases": [
+    { "name": "freq 1", "frequency": 1, "simo": false, "exported_quantity": 1 },
+    { "name": "freq 2", "frequency": 2, "simo": false, "exported_quantity": 2 },
+    { "name": "freq 6", "frequency": 6, "simo": false, "exported_quantity": 6 },
+    { "name": "freq 2.5（非整數，燙進時間）", "frequency": 2.5, "simo": false, "exported_quantity": 1 },
+    { "name": "freq 0.5（非整數）", "frequency": 0.5, "simo": false, "exported_quantity": 1 },
+    { "name": "freq 3.0000000001（浮點誤差視為整數）", "frequency": 3.0000000001, "simo": false, "exported_quantity": 3 },
+    { "name": "freq 0（空值當 1）", "frequency": 0, "simo": false, "exported_quantity": 1 },
+    { "name": "freq 缺（當 1）", "frequency": null, "simo": false, "exported_quantity": 1 },
+    { "name": "SIMO 從屬列 freq 4：不輸出", "frequency": 4, "simo": true, "exported_quantity": null },
+    { "name": "SIMO 從屬列 freq 1：不輸出", "frequency": 1, "simo": true, "exported_quantity": null }
+  ]
+}

@@ -3,14 +3,20 @@
  * 直接 import src/ 的純函式：環偵測、reach、group／atomic 建立規則、空位放置、重排、復原堆疊、與後端的轉換。
  */
 import { test, expect } from '@playwright/test'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
 import {
   CW, RH, HH, PAD, MAX_KEY_NO, UNDO_LIMIT,
   addEdge, atomicKeys, atomicViolations, canon, cardHeight, cardsOf, cycleRows, depthOf, dissolveGroup, emptyModel,
   ensureLayout, fromApi, groupKeys, lineage, makeAtomic, makeGroup, membersOf, nextKey, nodeBoxes, placeFree,
   popUndo, predsOf, prune, pushUndo, rangeBetween, reach, removeEdge, removeFromAtomic, removeFromGroup,
   sourceGroups, stats, succsOf, tidy, toPutBody, wouldCycle, looseKey,
+  resolveOverlaps, leavingHints, contentBounds, fitView, homeView, zoomAround, rectVisible, centerOnRect, viewIsEmpty,
+  quantityOf, atomicQuantityIssues, MIN_K, MAX_K,
   type PModel, type Snapshot,
 } from '../src/features/level-system/precedenceLogic'
+import { usePrecedenceStore, registerAttrsAccess } from '../src/features/level-system/precedenceStore'
 
 const ids = (n: number): string[] => Array.from({ length: n }, (_, i) => `r${i + 1}`)
 const model = (edges: Array<[string, string]> = [], groupOf: Record<string, string> = {}, atomicOf: Record<string, string> = {}): PModel =>
@@ -339,5 +345,224 @@ test.describe('左欄分組', () => {
     expect(rangeBetween(flat, 'r2', 'r4')).toEqual(['r2', 'r3', 'r4'])
     expect(rangeBetween(flat, 'r5', 'r3')).toEqual(['r3', 'r4', 'r5'])
     expect(rangeBetween(flat, 'zz', 'r3')).toEqual(['r3'])
+  })
+})
+
+
+test.describe('位置穩定與碰撞（盲測 2、3）', () => {
+  const cardsFor = (n: number, m: PModel = emptyModel()) => cardsOf(m, ids(n))
+
+  test('刪線（模型變了、卡片沒變）：已有位置的方塊一個都不動', () => {
+    const cs = cardsFor(60)
+    const lay = tidy(cs)
+    const m1 = model([['r1', 'r2'], ['r2', 'r3']])
+    const after = ensureLayout(lay, cardsOf(removeEdge(m1, 'r1', 'r2'), ids(60)))
+    expect(after).toEqual(lay)
+    expect(resolveOverlaps(cardsOf(m1, ids(60)), after).changed).toBe(false)
+  })
+
+  test('部分位置缺漏：缺的才補，補在原有範圍內空位，既有的不動', () => {
+    const cs = cardsFor(10)
+    const lay = tidy(cs)
+    const partial = { ...lay }
+    delete partial['row:r5']
+    const out = ensureLayout(partial, cs)
+    for (const k of Object.keys(partial)) expect(out[k]).toEqual(partial[k])
+    expect(out['row:r5']).toBeTruthy()
+  })
+
+  test('resolveOverlaps：沒重疊 → 同一個物件、不動', () => {
+    const cs = cardsFor(5)
+    const lay = tidy(cs)
+    const r = resolveOverlaps(cs, lay)
+    expect(r.changed).toBe(false)
+    expect(r.layout).toBe(lay)
+  })
+
+  test('resolveOverlaps：重疊的往下推到不重疊，不重疊的不動；放開的那張（fixed）不動', () => {
+    const m = model([], { r1: 'cub1', r2: 'cub1', r3: 'cub1' })
+    const cs = cardsOf(m, ids(4))   // cub1（3 個成員）＋ row:r4
+    const lay = { cub1: { x: 0, y: 0 }, 'row:r4': { x: 10, y: 20 } }   // r4 壓在 group 上
+    const r = resolveOverlaps(cs, lay)
+    expect(r.changed).toBe(true)
+    expect(r.layout.cub1).toEqual({ x: 0, y: 0 })
+    expect(r.layout['row:r4'].y).toBeGreaterThanOrEqual(cardHeight(cs[0]))
+    expect(r.layout['row:r4'].x).toBe(10)
+    // 放開的是 r4：group 被推開，r4 不動
+    const r2 = resolveOverlaps(cs, lay, new Set(['row:r4']))
+    expect(r2.layout['row:r4']).toEqual({ x: 10, y: 20 })
+    expect(r2.layout.cub1.y).toBeGreaterThan(20)
+  })
+
+  test('resolveOverlaps：很多張疊在同一點，結果兩兩不重疊', () => {
+    const cs = cardsFor(30)
+    const lay: Record<string, { x: number; y: number }> = {}
+    cs.forEach(c => { lay[c.key] = { x: 0, y: 0 } })
+    const { layout } = resolveOverlaps(cs, lay)
+    const rs = cs.map(c => ({ ...layout[c.key], h: cardHeight(c) }))
+    for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+      const a = rs[i]; const b = rs[j]
+      const sep = a.x + CW <= b.x || b.x + CW <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+      expect(sep, `${i} 與 ${j} 重疊`).toBe(true)
+    }
+  })
+
+  test('group 變大（多一個成員）後會推開下面的卡片', () => {
+    const m1 = model([], { r1: 'cub1', r2: 'cub1' })
+    const cs1 = cardsOf(m1, ids(4))
+    const lay = ensureLayout({}, cs1)
+    const g = cs1.find(c => c.key === 'cub1')!
+    const below = cs1.find(c => c.key === 'row:r3')!
+    lay.cub1 = { x: 0, y: 0 }
+    lay[below.key] = { x: 0, y: cardHeight(g) + 16 }
+    expect(resolveOverlaps(cs1, lay).changed).toBe(false)
+    const m2 = model([], { r1: 'cub1', r2: 'cub1', r4: 'cub1' })
+    const cs2 = cardsOf(m2, ids(4))
+    const lay2 = ensureLayout(lay, cs2)
+    const r = resolveOverlaps(cs2, lay2)
+    expect(r.layout.cub1).toEqual({ x: 0, y: 0 })
+    expect(r.layout['row:r3'].y).toBeGreaterThanOrEqual(cardHeight(cs2.find(c => c.key === 'cub1')!))
+  })
+
+  test('leavingHints：放在原 group 右邊', () => {
+    const m = model([], { r1: 'cub1' })
+    const h = leavingHints(m, { cub1: { x: 100, y: 50 } }, ['r1'])
+    expect(h['row:r1'].x).toBeGreaterThan(100 + CW)
+  })
+})
+
+test.describe('畫布視野（盲測 5）', () => {
+  const cs = cardsOf(emptyModel(), ids(99))
+  const lay = tidy(cs)
+  const b = contentBounds(cs, lay)!
+
+  test('contentBounds：涵蓋所有卡片；沒卡片回 null', () => {
+    expect(b.x).toBe(0)
+    expect(b.w).toBeGreaterThan(CW * 5)
+    expect(contentBounds([], {})).toBeNull()
+  })
+
+  test('fitView：整個內容都在畫面內，倍率不超過 1', () => {
+    const v = fitView(b, 900, 600)
+    expect(v.k).toBeLessThan(1)
+    expect(v.k).toBeGreaterThanOrEqual(MIN_K)
+    expect(rectVisible(b, v, 900, 600)).toBe(true)
+    expect(fitView(contentBounds(cardsOf(emptyModel(), ids(1)), tidy(cardsOf(emptyModel(), ids(1))))!, 900, 600).k).toBe(1)
+  })
+
+  test('homeView：內容左上角貼近畫面左上', () => {
+    const v = homeView(b, 0.5)
+    expect(v.x).toBe(20)
+    expect(v.y).toBe(20)
+    expect(v.k).toBe(0.5)
+  })
+
+  test('zoomAround：畫面中心的世界座標不變；倍率有上下限', () => {
+    const v0 = { x: 30, y: 40, k: 1 }
+    const v1 = zoomAround(v0, 1.25, 800, 600)
+    expect((400 - v1.x) / v1.k).toBeCloseTo((400 - v0.x) / v0.k)
+    expect((300 - v1.y) / v1.k).toBeCloseTo((300 - v0.y) / v0.k)
+    expect(zoomAround({ x: 0, y: 0, k: MAX_K }, 2, 800, 600).k).toBe(MAX_K)
+    expect(zoomAround({ x: 0, y: 0, k: MIN_K }, 0.1, 800, 600).k).toBe(MIN_K)
+  })
+
+  test('centerOnRect／rectVisible／viewIsEmpty', () => {
+    const r = { x: 3000, y: 100, w: CW, h: 40 }
+    const v0 = { x: 0, y: 0, k: 1 }
+    expect(rectVisible(r, v0, 800, 600)).toBe(false)
+    const v1 = centerOnRect(r, v0, 800, 600)
+    expect(rectVisible(r, v1, 800, 600)).toBe(true)
+    expect(v1.k).toBe(1)
+    expect(viewIsEmpty(b, v0, 800, 600)).toBe(false)
+    expect(viewIsEmpty(b, { x: -100000, y: 0, k: 1 }, 800, 600)).toBe(true)
+    expect(viewIsEmpty(b, { x: 0, y: 99999, k: 1 }, 800, 600)).toBe(true)
+    expect(viewIsEmpty(null, v0, 800, 600)).toBe(false)
+  })
+})
+
+test.describe('atomic 的次數（盲測 4；後端 E_ATOMIC_QUANTITY：成員 quantity ≤ 1）', () => {
+  // 與後端共用同一份案例表（tests/contract/lb/atomic_quantity_cases.json）；後端那邊由 test_atomic_quantity_parity.py 讀
+  interface QtyCase { name: string; frequency: number | null; simo: boolean; exported_quantity: number | null }
+  const CASES: QtyCase[] = JSON.parse(readFileSync(
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../tests/contract/lb/atomic_quantity_cases.json'), 'utf-8')).cases
+
+  test('共用案例表有內容', () => { expect(CASES.length).toBeGreaterThanOrEqual(8) })
+
+  for (const c of CASES) {
+    test(`quantityOf 與後端匯出一致：${c.name}`, () => {
+      expect(quantityOf(c.frequency, c.simo)).toBe(c.exported_quantity)
+      // 預警判斷（Q>1）與後端「匯出 quantity>1」同義；SIMO 從屬列不輸出，不算
+      const m = model([], { r1: 'cub1', r2: 'cub1' }, { r1: 'wcub1', r2: 'wcub1' })
+      const out = atomicQuantityIssues(m, id => (id === 'r1' ? { freq: c.frequency, simo: c.simo } : { freq: 1 }))
+      expect(out.length > 0).toBe((c.exported_quantity ?? 0) > 1)
+    })
+  }
+
+  test('atomicQuantityIssues：只列次數 > 1 的成員；沒問題回空；SIMO 從屬列不算', () => {
+    const m = model([], { r1: 'cub1', r2: 'cub1', r3: 'cub1' }, { r2: 'wcub1', r3: 'wcub1' })
+    const f: Record<string, number> = { r1: 4, r2: 1, r3: 6 }
+    const out = atomicQuantityIssues(m, id => ({ freq: f[id] }))
+    expect(out).toEqual([{ atomic: 'wcub1', bad: [{ id: 'r3', q: 6 }] }])   // r1 不在 atomic，不管
+    expect(atomicQuantityIssues(m, () => ({ freq: 1 }))).toEqual([])
+    expect(atomicQuantityIssues(m, id => ({ freq: f[id], simo: id === 'r3' }))).toEqual([])  // r3 是 SIMO 從屬列：後端不輸出
+  })
+
+  test('復原快照可帶動作設定（attrs）', () => {
+    const snap: Snapshot = { model: emptyModel(), layout: {}, attrs: { r1: { isGeneral: false } } }
+    const { snap: back } = popUndo(pushUndo([], snap))
+    expect(back?.attrs).toEqual({ r1: { isGeneral: false } })
+  })
+})
+
+test.describe('復原：動作設定（editAttrs）與位置存檔競態', () => {
+  // 假的動作設定（等同 level store 的 levelMap）：只測 precedenceStore 的行為
+  let attrs: Record<string, number> = {}
+  const setup = (): void => {
+    attrs = { a: 1 }
+    registerAttrsAccess({ get: () => attrs, set: v => { attrs = v as Record<string, number> } })
+    usePrecedenceStore.getState().reset()
+  }
+  const undoLen = (): number => usePrecedenceStore.getState().undo.length
+
+  test('結果沒變就不推復原', () => {
+    setup()
+    usePrecedenceStore.getState().editAttrs(() => { attrs = { ...attrs, a: 1 } })
+    expect(undoLen()).toBe(0)
+    usePrecedenceStore.getState().editAttrs(() => { attrs = { ...attrs, a: 2 } })
+    expect(undoLen()).toBe(1)
+  })
+
+  test('同一個聚焦期間（session）最多一筆；失焦後再改才有第二筆；一次 undo 回到聚焦前', () => {
+    setup()
+    const st = usePrecedenceStore.getState()
+    for (const v of [2, 23, 234]) st.editAttrs(() => { attrs = { ...attrs, a: v } }, 'pin:r1')
+    expect(undoLen()).toBe(1)
+    st.endAttrsSession()
+    st.editAttrs(() => { attrs = { ...attrs, a: 9 } }, 'pin:r1')
+    expect(undoLen()).toBe(2)
+    expect(usePrecedenceStore.getState().undoOnce([])).toBe(true)
+    expect(attrs.a).toBe(234)
+    expect(usePrecedenceStore.getState().undoOnce([])).toBe(true)
+    expect(attrs.a).toBe(1)
+  })
+
+  test('clearUndo 清空（存檔成功、重新載入後）', () => {
+    setup()
+    usePrecedenceStore.getState().editAttrs(() => { attrs = { ...attrs, a: 5 } })
+    expect(undoLen()).toBe(1)
+    usePrecedenceStore.getState().clearUndo()
+    expect(undoLen()).toBe(0)
+  })
+
+  test('markLayoutSaved：送出期間又拖動過就維持未存；沒動才清掉', () => {
+    setup()
+    const st = usePrecedenceStore.getState()
+    st.moveCard('cub1', 1, 1, false)
+    const sent = usePrecedenceStore.getState().layout
+    st.moveCard('cub1', 50, 50, false)           // 送出後、回應前又拖了一下
+    st.markLayoutSaved(sent)
+    expect(usePrecedenceStore.getState().layoutDirty).toBe(true)
+    st.markLayoutSaved(usePrecedenceStore.getState().layout)
+    expect(usePrecedenceStore.getState().layoutDirty).toBe(false)
   })
 })

@@ -13,14 +13,16 @@ import logging
 import re
 import uuid
 from collections.abc import Iterable
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ValidationError
+from ddm_v2.models.v2.audit import WorkflowAuditLog
 from ddm_v2.models.v2.worksheet import LevelEntry, MostWorksheet, ProcessVersion, WiRow, WiRowPredecessor
 from ddm_v2.schemas.v2.precedence import (
     PrecedenceAtomic,
@@ -36,6 +38,9 @@ from ddm_v2.services.v2.audit_service import log_audit
 from ddm_v2.services.v2.worksheet_revision import bump_worksheet_revision
 
 logger = logging.getLogger(__name__)
+
+# layout 存檔的審計節流：距上次 precedence_layout_save 超過這段時間才再寫一筆
+LAYOUT_AUDIT_INTERVAL = timedelta(minutes=10)
 
 MODE_LEVEL: Literal["level"] = "level"
 MODE_EXPLICIT: Literal["explicit"] = "explicit"
@@ -444,9 +449,18 @@ async def save_layout(
         raise ws_svc.NotEditable(f"版本狀態為 {pv.status if pv else '不存在'}，已凍結不可存（請另存新檔）")
     ws.precedence_layout = payload.layout.model_dump(mode="json")
     await session.flush()
-    await log_audit(
-        session, entity_type="process_version", entity_id=ws.process_version_id, action="precedence_layout_save",
-        from_status=pv.status, to_status=pv.status, actor=actor,
-        payload={"worksheet_id": str(worksheet_id), "cards": len(payload.layout.cards)},
-    )
+    # 位置每拖一下就存一次；每次都寫審計會膨脹。距上次紀錄超過間隔才寫一筆，只登記「大致何時有整理位置」。
+    last = (await session.execute(
+        select(func.max(WorkflowAuditLog.created_at)).where(
+            WorkflowAuditLog.entity_type == "process_version",
+            WorkflowAuditLog.entity_id == ws.process_version_id,
+            WorkflowAuditLog.action == "precedence_layout_save",
+        )
+    )).scalar_one_or_none()
+    if last is None or datetime.now(timezone.utc) - last.astimezone(timezone.utc) > LAYOUT_AUDIT_INTERVAL:
+        await log_audit(
+            session, entity_type="process_version", entity_id=ws.process_version_id, action="precedence_layout_save",
+            from_status=pv.status, to_status=pv.status, actor=actor,
+            payload={"worksheet_id": str(worksheet_id), "cards": len(payload.layout.cards)},
+        )
     return payload.layout

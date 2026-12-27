@@ -4,7 +4,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Row } from '../wi-workbench/store'
 import { usePrecedenceStore } from './precedenceStore'
-import { CW, HH, PAD, RH, cardsOf, lineage, nodeBoxes, predsOf, succsOf, edgeKey } from './precedenceLogic'
+import {
+  CW, HH, PAD, RH, MIN_K, MAX_K, cardsOf, lineage, nodeBoxes, predsOf, succsOf, edgeKey, cardHeight,
+  centerOnRect, contentBounds, fitView, homeView, rectVisible, viewIsEmpty, zoomAround, type View,
+} from './precedenceLogic'
 import { SENT_COLORS } from './PrecedenceLeft'
 import { sourceGroups } from './precedenceLogic'
 
@@ -22,6 +25,8 @@ interface Props {
   picked: Set<string>
   editable: boolean
   onConnect: (pred: string, row: string) => void
+  /** 次數有問題的 atomic（匯出會被擋）：方塊上標紅 */
+  qtyBad?: Set<string>
 }
 
 const trunc = (s: string, n: number): string => (s.length > n ? s.slice(0, n - 1) + '…' : s)
@@ -32,12 +37,13 @@ type Op =
   | { type: 'pan'; x: number; y: number; vx: number; vy: number; moved: boolean }
   | { type: 'line'; from: string }
 
-export function PrecedenceCanvas({ rows, narr, selection, setSelection, picked, editable, onConnect }: Props) {
+export function PrecedenceCanvas({ rows, narr, selection, setSelection, picked, editable, onConnect, qtyBad }: Props) {
   const { t } = useTranslation()
   const model = usePrecedenceStore(s => s.model)
   const layout = usePrecedenceStore(s => s.layout)
   const problem = usePrecedenceStore(s => s.cycle)
   const moveCard = usePrecedenceStore(s => s.moveCard)
+  const settleCard = usePrecedenceStore(s => s.settleCard)
 
   const order = useMemo(() => rows.map(r => r.id), [rows])
   const byId = useMemo(() => new Map(rows.map(r => [r.id, r])), [rows])
@@ -52,7 +58,9 @@ export function PrecedenceCanvas({ rows, narr, selection, setSelection, picked, 
   }, [rows])
 
   const svgRef = useRef<SVGSVGElement | null>(null)
-  const [view, setView] = useState({ x: 20, y: 20, k: 1 })
+  const [view, setView] = useState<View>({ x: 20, y: 20, k: 1 })
+  const [size, setSize] = useState({ w: 800, h: 600 })
+  const [q, setQ] = useState('')
   const viewRef = useRef(view)
   viewRef.current = view
   const op = useRef<Op | null>(null)
@@ -65,6 +73,45 @@ export function PrecedenceCanvas({ rows, narr, selection, setSelection, picked, 
     const v = viewRef.current
     return { x: (ev.clientX - r.left - v.x) / v.k, y: (ev.clientY - r.top - v.y) / v.k }
   }
+
+  useEffect(() => {
+    const el = svgRef.current
+    if (!el) return
+    const measure = () => { const r = el.getBoundingClientRect(); if (r.width > 0) setSize({ w: r.width, h: r.height }) }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const bounds = useMemo(() => contentBounds(cards, layout), [cards, layout])
+  const lost = viewIsEmpty(bounds, view, size.w, size.h)
+
+  const selRect = useMemo(() => {
+    if (selection?.type === 'node') return boxes.get(selection.id) ?? null
+    if (selection?.type === 'group') {
+      const c = cards.find(x => x.key === selection.key); const p = layout[selection.key]
+      return c && p ? { x: p.x, y: p.y, w: CW, h: cardHeight(c) } : null
+    }
+    return null
+  }, [selection, boxes, cards, layout])
+  const selKey = selection?.type === 'node' ? `n:${selection.id}` : selection?.type === 'group' ? `g:${selection.key}` : ''
+  // 選取動作（左欄、右欄、搜尋、錯誤清單的「去看」）時自動捲到視野內；已經看得到就不動
+  useEffect(() => {
+    if (!selKey || !selRect) return
+    const v = viewRef.current
+    if (!rectVisible(selRect, v, size.w, size.h)) setView(centerOnRect(selRect, v, size.w, size.h))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selKey])
+
+  const hits = useMemo(() => {
+    const f = q.trim().toLowerCase()
+    if (!f) return []
+    return rows.map((r, i) => ({ r, no: i + 1 }))
+      .filter(({ r, no }) => `#${no} ${narr(r)} ${r.sourceText ?? ''} ${r.wiGroup ?? ''}`.toLowerCase().includes(f))
+      .slice(0, 12)
+  }, [q, rows, narr])
 
   // 滾輪要 preventDefault，React 的 onWheel 是 passive，所以直接掛原生事件
   useEffect(() => {
@@ -79,7 +126,7 @@ export function PrecedenceCanvas({ rows, narr, selection, setSelection, picked, 
       }
       const r = el.getBoundingClientRect()
       const mx = ev.clientX - r.left; const my = ev.clientY - r.top
-      const k2 = Math.min(2.5, Math.max(0.3, v.k * (ev.deltaY < 0 ? 1.12 : 1 / 1.12)))
+      const k2 = Math.min(MAX_K, Math.max(MIN_K, v.k * (ev.deltaY < 0 ? 1.12 : 1 / 1.12)))
       setView({ x: mx - (mx - v.x) * k2 / v.k, y: my - (my - v.y) * k2 / v.k, k: k2 })
     }
     el.addEventListener('wheel', onWheel, { passive: false })
@@ -110,10 +157,9 @@ export function PrecedenceCanvas({ rows, narr, selection, setSelection, picked, 
         const n = (ev.target as Element | null)?.closest?.('[data-node]')
         if (n) onConnect(o.from, (n as HTMLElement).dataset.node!)
       } else if (o.type === 'move') {
-        if (!o.moved) {
-          if (o.key.startsWith('row:')) setSelection({ type: 'node', id: o.key.slice(4) })
-          else setSelection({ type: 'group', key: o.key })
-        }
+        if (o.moved) settleCard(o.key, order)
+        else if (o.key.startsWith('row:')) setSelection({ type: 'node', id: o.key.slice(4) })
+        else setSelection({ type: 'group', key: o.key })
       } else {
         if (!o.moved) setSelection(null)
         setPanning(false)
@@ -123,12 +169,12 @@ export function PrecedenceCanvas({ rows, narr, selection, setSelection, picked, 
     window.addEventListener('mouseup', onUp)
     return () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onConnect, moveCard, setSelection])
+  }, [onConnect, moveCard, settleCard, setSelection, order])
 
   const onMouseDown = (ev: React.MouseEvent) => {
     const tg = ev.target as Element
     const h = tg.closest('[data-handle]') as HTMLElement | null
-    if (h) { if (!editable) return; ev.stopPropagation(); op.current = { type: 'line', from: h.dataset.handle! }; return }
+    if (h) { if (!editable) return; op.current = { type: 'line', from: h.dataset.handle! }; return }
     const d = tg.closest('[data-drag]') as HTMLElement | null
     if (d) {
       const key = d.dataset.drag!
@@ -162,8 +208,44 @@ export function PrecedenceCanvas({ rows, narr, selection, setSelection, picked, 
     return f?.wiGroup || f?.sourceText || ''
   }
 
+  const btn = 'px-1.5 py-0.5 rounded border bg-white text-[11px] hover:bg-slate-50'
+  const goTo = (id: string) => { setSelection({ type: 'node', id }); setQ('') }
+
   return (
-    <div className={`relative h-full border rounded-lg bg-slate-50 overflow-hidden ${panning ? 'cursor-grabbing' : 'cursor-grab'}`} data-testid="prec-canvas">
+    <div className="h-full border rounded-lg bg-slate-50 flex flex-col min-h-0" data-testid="prec-canvas">
+      <div className="shrink-0 relative z-20 space-y-0.5 px-1 py-1 border-b bg-white rounded-t-lg" data-testid="prec-canvas-bar">
+        <div className="flex flex-wrap items-center gap-1">
+          <button type="button" data-testid="canvas-fit" className={btn} onClick={() => setView(fitView(bounds, size.w, size.h))}>{t('levelSystem.prec.canvas.fit')}</button>
+          <button type="button" data-testid="canvas-home" className={btn} onClick={() => setView(homeView(bounds, viewRef.current.k))}>{t('levelSystem.prec.canvas.home')}</button>
+          <button type="button" data-testid="canvas-zoom-out" className={btn} aria-label={t('levelSystem.prec.canvas.zoomOut')} onClick={() => setView(zoomAround(viewRef.current, 1 / 1.25, size.w, size.h))}>−</button>
+          <span data-testid="canvas-zoom-pct" className="text-[11px] w-10 text-center text-slate-600">{Math.round(view.k * 100)}%</span>
+          <button type="button" data-testid="canvas-zoom-in" className={btn} aria-label={t('levelSystem.prec.canvas.zoomIn')} onClick={() => setView(zoomAround(viewRef.current, 1.25, size.w, size.h))}>＋</button>
+          <div className="relative">
+            <input data-testid="canvas-search" value={q} onChange={e => setQ(e.target.value)} placeholder={t('levelSystem.prec.canvas.search')}
+              className="border rounded px-1.5 py-0.5 text-[11px] w-48 bg-white" />
+            {q.trim() !== '' && (
+              <ul data-testid="canvas-search-results" className="absolute left-0 top-full mt-0.5 w-72 max-h-64 overflow-auto bg-white border rounded shadow text-[11px]">
+                {hits.length === 0 && <li className="px-2 py-1 text-slate-500">{t('levelSystem.prec.canvas.searchNone')}</li>}
+                {hits.map(({ r, no }) => (
+                  <li key={r.id}>
+                    <button type="button" data-testid={`canvas-hit-${r.id}`} className="w-full text-left px-2 py-1 hover:bg-sky-50" onClick={() => goTo(r.id)}>
+                      <b>#{no}</b> {trunc(narr(r), 26)}<span className="block text-slate-500">{trunc(r.sourceText || r.wiGroup || '', 34)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className={`relative flex-1 min-h-0 overflow-hidden rounded-b-lg ${panning ? 'cursor-grabbing' : 'cursor-grab'}`}>
+        <div className="absolute left-1 bottom-1 z-10 text-[10px] text-slate-500 bg-white/80 rounded px-1 pointer-events-none" data-testid="canvas-tip">{t('levelSystem.prec.canvas.tip')}</div>
+      {lost && (
+        <button type="button" data-testid="canvas-back" className="absolute left-1/2 -translate-x-1/2 top-1/2 z-10 px-3 py-1.5 rounded bg-sky-600 text-white text-xs shadow"
+          onClick={() => setView(fitView(bounds, size.w, size.h))}>
+          {t('levelSystem.prec.canvas.backToContent')}
+        </button>
+      )}
       <svg ref={svgRef} className="w-full h-full block select-none" data-testid="prec-svg" onMouseDown={onMouseDown} onClick={onClick}>
         <defs>
           <marker id="prec-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#475569" /></marker>
@@ -192,10 +274,16 @@ export function PrecedenceCanvas({ rows, narr, selection, setSelection, picked, 
                   const y1 = p.y + HH + PAD + (Math.max(...ks) + 1) * RH + 2
                   return (
                     <g key={a} data-testid={`atomic-${a}`}>
-                      <rect x={p.x + 3} y={y0} width={CW - 6} height={y1 - y0} rx={6} fill="#faf5ff" stroke="#a855f7" strokeDasharray="5 3" strokeWidth={1.5} />
+                      <rect x={p.x + 3} y={y0} width={CW - 6} height={y1 - y0} rx={6} fill={qtyBad?.has(a) ? '#fffbeb' : '#faf5ff'} stroke={qtyBad?.has(a) ? '#d97706' : '#a855f7'} strokeDasharray="5 3" strokeWidth={qtyBad?.has(a) ? 2.5 : 1.5} data-qty-bad={qtyBad?.has(a) ? 'true' : undefined} />
                       <text transform={`translate(${p.x + 13},${(y0 + y1) / 2}) rotate(-90)`} textAnchor="middle" fontSize={10} fill="#7e22ce" fontWeight={700}>
                         {t('levelSystem.prec.canvas.atomicLabel', { n: noOf(a) })}
                       </text>
+                      {qtyBad?.has(a) && (
+                        <text x={p.x + CW - 12} y={y0 + 14} fontSize={12} fill="#b45309" textAnchor="end" data-testid={`atomic-qty-${a}`}>
+                          ⚠ {t('levelSystem.prec.qty.badge')}
+                          <title>{t('levelSystem.prec.qty.badgeTitle')}</title>
+                        </text>
+                      )}
                     </g>
                   )
                 })}
@@ -256,6 +344,7 @@ export function PrecedenceCanvas({ rows, narr, selection, setSelection, picked, 
           })()}
         </g>
       </svg>
+      </div>
     </div>
   )
 }

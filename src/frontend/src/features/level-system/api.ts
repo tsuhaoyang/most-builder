@@ -212,6 +212,12 @@ export const usePrecedence = (worksheetId: string) =>
 export const putPrecedence = (worksheetId: string, body: PutBody) =>
   apiPut<ApiPrecedence>(`/api/v2/worksheets/${worksheetId}/precedence`, body)
 
-/** PUT layout：只存畫面位置，不 bump revision。 */
-export const putPrecedenceLayout = (worksheetId: string, cards: Record<string, Pos>) =>
-  apiPut<{ layout: { cards: Record<string, Pos> } }>(`/api/v2/worksheets/${worksheetId}/precedence/layout`, { layout: { cards } })
+/** keepalive 請求的 body 瀏覽器上限是 64KB（含同時進行的其他 keepalive 請求）；留餘裕，超過就不帶 keepalive。 */
+export const KEEPALIVE_MAX_CHARS = 60000
+
+/** PUT layout：只存畫面位置，不 bump revision。keepalive 用於關頁前補存；body 太大時自動不帶（改為一般請求）。 */
+export const putPrecedenceLayout = (worksheetId: string, cards: Record<string, Pos>, opts?: { keepalive?: boolean }) => {
+  const body = { layout: { cards } }
+  const keepalive = !!opts?.keepalive && JSON.stringify(body).length <= KEEPALIVE_MAX_CHARS
+  return apiPut<{ layout: { cards: Record<string, Pos> } }>(`/api/v2/worksheets/${worksheetId}/precedence/layout`, body, keepalive ? { keepalive } : undefined)
+}

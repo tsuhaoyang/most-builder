@@ -3,10 +3,11 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Row } from '../wi-workbench/store'
 import { usePrecedenceStore } from './precedenceStore'
-import { dissolveGroup, membersOf, predsOf, reach, removeEdge, succsOf, type PModel } from './precedenceLogic'
+import { dissolveGroup, membersOf, type AtomicQtyIssue, predsOf, reach, removeEdge, succsOf, type PModel } from './precedenceLogic'
 import type { Selection } from './PrecedenceCanvas'
 import type { LbReport } from './api'
 import { RowAttrs } from './RowAttrs'
+import { qtyText } from './qtyText'
 
 const noOf = (key: string): string => key.replace(/^\D+/, '')
 const trunc = (s: string, n: number): string => (s.length > n ? s.slice(0, n - 1) + '…' : s)
@@ -22,9 +23,10 @@ interface Props {
   onAddEdge: (pred: string, row: string) => void
   onEdit: (fn: (m: PModel) => PModel) => void
   help: string
+  qtyIssues?: AtomicQtyIssue[]
 }
 
-export function PrecedencePanel({ rows, narr, model, selection, setSelection, editable, report, onAddEdge, onEdit, help }: Props) {
+export function PrecedencePanel({ rows, narr, model, selection, setSelection, editable, report, onAddEdge, onEdit, help, qtyIssues = [] }: Props) {
   const { t } = useTranslation()
   const [filter, setFilter] = useState('')
   const order = useMemo(() => rows.map(r => r.id), [rows])
@@ -32,6 +34,7 @@ export function PrecedencePanel({ rows, narr, model, selection, setSelection, ed
   const rowNo = useMemo(() => new Map(rows.map((r, i) => [r.id, i + 1])), [rows])
   const label = (id: string): string => `#${rowNo.get(id)} ${trunc(narr(byId.get(id)!), 32)}`
   const setProblem = usePrecedenceStore(s => s.setCycle)
+  const qtyOf = (i: AtomicQtyIssue): string => qtyText(t, i, rowNo)
 
   if (!selection) {
     return (
@@ -72,6 +75,9 @@ export function PrecedencePanel({ rows, narr, model, selection, setSelection, ed
         {ms.map(id => (
           <div key={id} className="text-xs">{label(id)}{model.atomicOf[id] && <span className="ml-1 px-1 rounded-full bg-purple-100 text-purple-800">A{noOf(model.atomicOf[id])}</span>}</div>
         ))}
+        {qtyIssues.filter(i => ms.some(m => model.atomicOf[m] === i.atomic)).map(i => (
+          <div key={i.atomic} data-testid="panel-qty-warn" className="mt-2 text-[11px] bg-amber-50 border border-amber-200 rounded p-1.5 text-amber-900">⚠ {qtyOf(i)}</div>
+        ))}
         {editable && (
           <>
             <button type="button" data-testid="prec-group-dissolve" className="mt-2 px-2 py-1 rounded border text-xs text-red-700"
@@ -110,6 +116,21 @@ export function PrecedencePanel({ rows, narr, model, selection, setSelection, ed
             : <span className="text-slate-500">{t('levelSystem.prec.panel.noGroup')}</span>}
           {ak && <span className="ml-1 px-1.5 rounded-full bg-purple-100 text-purple-800">{t('levelSystem.prec.panel.atomic', { n: noOf(ak) })}</span>}
         </div>
+      </div>
+      {qtyIssues.filter(i => i.atomic === ak).map(i => (
+        <div key={i.atomic} data-testid="panel-qty-warn" className="text-[11px] bg-amber-50 border border-amber-200 rounded p-1.5 text-amber-900">⚠ {qtyOf(i)}</div>
+      ))}
+      <div data-testid="panel-dir-help" className="text-[11px] bg-slate-50 border border-slate-200 rounded p-1.5 space-y-1">
+        <div className="font-semibold text-slate-600">{t('levelSystem.prec.panel.dirTitle')}</div>
+        <svg width="150" height="26" viewBox="0 0 150 26" aria-hidden>
+          <rect x="1" y="3" width="44" height="20" rx="4" fill="#dbeafe" stroke="#64748b" /><text x="23" y="17" fontSize="11" textAnchor="middle">#2</text>
+          <path d="M46,13 L100,13" stroke="#475569" strokeWidth="1.6" markerEnd="url(#dir-arr)" />
+          <defs><marker id="dir-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#475569" /></marker></defs>
+          <rect x="102" y="3" width="44" height="20" rx="4" fill="#ffedd5" stroke="#64748b" /><text x="124" y="17" fontSize="11" textAnchor="middle">#3</text>
+        </svg>
+        <div>{t('levelSystem.prec.panel.dirExample')}</div>
+        <div className="text-slate-500">{t('levelSystem.prec.panel.dirPreds')}</div>
+        <div className="text-slate-500">{t('levelSystem.prec.panel.dirSuccs')}</div>
       </div>
       <div>
         <h4 className="text-xs font-semibold">{t('levelSystem.prec.panel.succs', { count: succs.length })}</h4>

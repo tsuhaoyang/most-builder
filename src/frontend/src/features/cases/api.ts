@@ -101,12 +101,15 @@ export function useCases(params: {
   })
 }
 
+/** 歷程不顯示的低價值紀錄（拖一下方塊就一筆）；資料仍保留在資料庫，審計查得到。 */
+export const AUDIT_HIDDEN_ACTIONS = ['precedence_layout_save']
+
 export function useCaseAuditLog(processVersionId: string | null, enabled = true) {
   return useQuery({
     queryKey: ['audit-log', 'process_version', processVersionId],
     queryFn: () =>
       apiGet<AuditLogResponse>(
-        `/api/v2/audit-log?entity_type=process_version&entity_id=${processVersionId}`
+        `/api/v2/audit-log?entity_type=process_version&entity_id=${encodeURIComponent(String(processVersionId))}${AUDIT_HIDDEN_ACTIONS.map((a) => `&exclude_action=${encodeURIComponent(a)}`).join('')}`
       ),
     enabled: enabled && !!processVersionId,
   })

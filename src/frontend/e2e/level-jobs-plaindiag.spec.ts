@@ -1,6 +1,6 @@
 /**
  * F8 / §8.3(6)：plainDiag 診斷碼覆蓋。驗證 levelSystem.plain 兩語系逐碼對稱（ADR-044 移除 18 個工具／拆列相關碼、新增 7 碼；審查追加 E_GENERAL_QUANTITY／E_GENERAL_MACHINE），
- * 且 plainDiag 對每碼都能產出使用者語言句（HIDDEN_W 5 碼刻意為空字串 → fall back message）。
+ * 且 plainDiag 對每碼都能產出使用者語言句（HIDDEN_W 4 碼刻意為空字串 → fall back message）。
  * 純 node（直接 import src/），不需伺服器。
  */
 import { test, expect } from '@playwright/test'
@@ -37,7 +37,7 @@ test('levelSystem.plain: zh-TW 與 en 逐碼對稱（含 23 碼以上）', () =>
   }
 })
 
-test('plainDiag: 每碼可產句；HIDDEN_W 5 碼為空 → fall back message', () => {
+test('plainDiag: 每碼可產句；HIDDEN_W 4 碼為空 → fall back message', () => {
   // 用 zh-TW 的 plain 當 t()
   const t = (key: string, opts?: Record<string, unknown>): string => {
     const short = key.replace(/^levelSystem\.(plain|graphReason|generalCategory)\./, '')

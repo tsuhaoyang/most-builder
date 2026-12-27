@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import StringConstraints
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,10 +33,14 @@ router = APIRouter(prefix="/api/v2", tags=["v2-audit"])
 
 @router.get("/audit-log", response_model=AuditLogListOut)
 async def list_audit_log(
-    entity_type: Optional[str] = Query(None, description="精確比對 entity_type"),
+    entity_type: Optional[str] = Query(None, max_length=64, description="精確比對 entity_type"),
     entity_id: Optional[uuid.UUID] = Query(None, description="精確比對 entity_id"),
-    actor: Optional[str] = Query(None, description="精確比對員工編號"),
-    action: Optional[str] = Query(None, description="精確比對 action（approve/promote/publish/retire…）"),
+    actor: Optional[str] = Query(None, max_length=64, description="精確比對員工編號"),
+    action: Optional[str] = Query(None, max_length=64, description="精確比對 action（approve/promote/publish/retire…）"),
+    exclude_action: Optional[list[Annotated[str, StringConstraints(max_length=64)]]] = Query(
+        None, max_length=20,
+        description="排除這些 action（可重複，最多 20 個、每個最長 64 字元）；資料不刪，只是不回傳（例：precedence_layout_save）",
+    ),
     from_dt: Optional[datetime] = Query(None, description="created_at >= from_dt"),
     to_dt: Optional[datetime] = Query(None, description="created_at <= to_dt"),
     site_id: Optional[uuid.UUID] = Query(
@@ -64,6 +69,8 @@ async def list_audit_log(
         filters.append(WorkflowAuditLog.actor == actor)
     if action is not None:
         filters.append(WorkflowAuditLog.action == action)
+    if exclude_action:
+        filters.append(WorkflowAuditLog.action.notin_(exclude_action))
     if from_dt is not None:
         filters.append(WorkflowAuditLog.created_at >= from_dt)
     if to_dt is not None:

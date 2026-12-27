@@ -12,7 +12,8 @@ export interface PModel {
 }
 export interface Pos { x: number; y: number }
 export type Layout = Record<string, Pos>
-export interface Snapshot { model: PModel; layout: Layout }
+/** attrs：動作設定（離線、固定站、通用…；level store 的 levelMap）。與模型同一個復原堆疊，Ctrl+Z 一次還原。 */
+export interface Snapshot { model: PModel; layout: Layout; attrs?: unknown }
 
 export const emptyModel = (): PModel => ({ edges: [], groupOf: {}, atomicOf: {} })
 
@@ -282,7 +283,7 @@ export function cardsOf(m: PModel, order: string[]): Card[] {
 
 export const cardHeight = (c: Card): number => (c.gkey ? HH + c.ids.length * RH + PAD * 2 : RH)
 
-interface Rect { x: number; y: number; w: number; h: number }
+export interface Rect { x: number; y: number; w: number; h: number }
 const overlap = (a: Rect, b: Rect, m = 12): boolean =>
   a.x < b.x + b.w + m && b.x < a.x + a.w + m && a.y < b.y + b.h + m && b.y < a.y + a.h + m
 
@@ -311,6 +312,138 @@ export function ensureLayout(layout: Layout, cards: Card[], hints: Record<string
     occ.push({ ...p, w: CW, h: cardHeight(c) })
   }
   return out
+}
+
+/** 碰撞檢查用的外框（比實際卡片大一圈留白，文字才不會貼在一起）。 */
+const HIT_M = 4
+
+/**
+ * 把重疊的卡片推開：fixed 內的卡片（剛放開的那張）不動，其餘由上而下、由左而右處理，
+ * 壓到已放好的卡片就往下移到它下面，直到不重疊。沒重疊的卡片位置完全不變。
+ * 傳回新的 layout 與有沒有改動（沒改動時 layout 與輸入同一個物件）。
+ */
+export function resolveOverlaps(cards: Card[], layout: Layout, fixed: ReadonlySet<string> = new Set()): { layout: Layout; changed: boolean } {
+  const rect = (c: Card, p: Pos): Rect => ({ x: p.x, y: p.y, w: CW, h: cardHeight(c) })
+  const live = cards.filter(c => layout[c.key])
+  const out: Layout = { ...layout }
+  let changed = false
+  // placed 依 x 排序：卡片寬度固定，只有 x 相近的才可能重疊，用二分找出那一段再檢查（不必每次掃全部）
+  const placed: Rect[] = []
+  const span = CW + HIT_M * 2
+  const lowerBound = (x: number): number => {
+    let lo = 0; let hi = placed.length
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (placed[mid].x < x) lo = mid + 1; else hi = mid }
+    return lo
+  }
+  const insert = (r: Rect): void => { placed.splice(lowerBound(r.x), 0, r) }
+  const firstHit = (r: Rect): Rect | null => {
+    let hit: Rect | null = null
+    for (let i = lowerBound(r.x - span); i < placed.length && placed[i].x < r.x + span; i++) {
+      if (overlap(r, placed[i], HIT_M) && (!hit || placed[i].y < hit.y)) hit = placed[i]  // 取最上面的那張：往下推到第一個空隙
+    }
+    return hit
+  }
+  for (const c of live) if (fixed.has(c.key)) insert(rect(c, layout[c.key]))
+  const rest = live.filter(c => !fixed.has(c.key)).sort((a, b) => layout[a.key].y - layout[b.key].y || layout[a.key].x - layout[b.key].x)
+  for (const c of rest) {
+    let p = layout[c.key]
+    for (let guard = 0; guard < 10000; guard++) {
+      const hit = firstHit(rect(c, p))
+      if (!hit) break
+      p = { x: p.x, y: hit.y + hit.h + GAP }
+    }
+    if (p !== layout[c.key]) { out[c.key] = p; changed = true }
+    insert(rect(c, p))
+  }
+  return changed ? { layout: out, changed } : { layout, changed }
+}
+
+/** 離開 group 的動作變回單獨的方塊：位置建議放在原 group 旁邊（不去動別的方塊）。 */
+export function leavingHints(m: PModel, layout: Layout, ids: string[]): Record<string, Pos> {
+  const out: Record<string, Pos> = {}
+  ids.forEach((id, k) => {
+    const gp = m.groupOf[id] ? layout[m.groupOf[id]] : undefined
+    if (gp) out[looseKey(id)] = { x: gp.x + CW + 30, y: gp.y + k * (RH + 12) }
+  })
+  return out
+}
+
+// ── 畫布視野（純函式，方便測試）──
+export interface View { x: number; y: number; k: number }
+export const MIN_K = 0.1
+export const MAX_K = 2.5
+const clampK = (k: number): number => Math.min(MAX_K, Math.max(MIN_K, k))
+
+/** 所有卡片的外框；沒有卡片回 null。 */
+export function contentBounds(cards: Card[], layout: Layout): Rect | null {
+  let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity
+  for (const c of cards) {
+    const p = layout[c.key]
+    if (!p) continue
+    x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y)
+    x1 = Math.max(x1, p.x + CW); y1 = Math.max(y1, p.y + cardHeight(c))
+  }
+  return x0 === Infinity ? null : { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/** 整張放進畫面（最大 1 倍）。 */
+export function fitView(b: Rect | null, vw: number, vh: number, pad = 24): View {
+  if (!b || vw <= 0 || vh <= 0) return { x: 20, y: 20, k: 1 }
+  const k = clampK(Math.min(1, (vw - pad * 2) / b.w, (vh - pad * 2) / b.h))
+  return { k, x: (vw - b.w * k) / 2 - b.x * k, y: (vh - b.h * k) / 2 - b.y * k }
+}
+
+/** 回到最左上：內容左上角貼著畫面左上，倍率不變。 */
+export function homeView(b: Rect | null, k: number, pad = 20): View {
+  return { k, x: pad - (b?.x ?? 0) * k, y: pad - (b?.y ?? 0) * k }
+}
+
+/** 以畫面中心縮放。 */
+export function zoomAround(v: View, factor: number, vw: number, vh: number): View {
+  const k = clampK(v.k * factor)
+  const mx = vw / 2; const my = vh / 2
+  return { k, x: mx - (mx - v.x) * k / v.k, y: my - (my - v.y) * k / v.k }
+}
+
+/** 方塊是否完整在畫面內。 */
+export function rectVisible(r: Rect, v: View, vw: number, vh: number): boolean {
+  return r.x * v.k + v.x >= 0 && r.y * v.k + v.y >= 0 && (r.x + r.w) * v.k + v.x <= vw && (r.y + r.h) * v.k + v.y <= vh
+}
+
+/** 把方塊捲到畫面中央（倍率不變）。 */
+export function centerOnRect(r: Rect, v: View, vw: number, vh: number): View {
+  return { k: v.k, x: vw / 2 - (r.x + r.w / 2) * v.k, y: vh / 2 - (r.y + r.h / 2) * v.k }
+}
+
+/** 畫面上完全看不到內容（捲到空白處）。 */
+export function viewIsEmpty(b: Rect | null, v: View, vw: number, vh: number): boolean {
+  if (!b) return false
+  const x0 = b.x * v.k + v.x; const y0 = b.y * v.k + v.y
+  return x0 > vw || y0 > vh || x0 + b.w * v.k < 0 || y0 + b.h * v.k < 0
+}
+
+// ── atomic 的次數檢查（ADR-044／後端 validator E_ATOMIC_QUANTITY：成員匯出的 quantity 必須 ≤ 1）──
+// 這是「預警」：前端與後端各有一份規則，以後端匯出為權威。兩邊用 tests/contract/lb/atomic_quantity_cases.json 對齊。
+/** 動作匯出時的 quantity：非整數次數燙進時間、Q=1；整數次數 = Q（與 lb_projection/quantity.py 一致）。SIMO 從屬列後端不輸出 → null。 */
+export function quantityOf(freq: number | null | undefined, simo = false): number | null {
+  if (simo) return null
+  const f = freq || 1
+  if (Math.abs(f - Math.round(f)) >= 1e-9) return 1
+  return Math.max(1, Math.round(f))
+}
+
+export interface QtyInfo { freq?: number | null; simo?: boolean }
+export interface AtomicQtyIssue { atomic: string; bad: Array<{ id: string; q: number }> }
+
+/** 每個 atomic 裡次數大於 1 的成員（匯出會被 E_ATOMIC_QUANTITY 擋）。不輸出的 SIMO 從屬列不算。 */
+export function atomicQuantityIssues(m: PModel, infoOf: (id: string) => QtyInfo | undefined): AtomicQtyIssue[] {
+  const by = new Map<string, Array<{ id: string; q: number }>>()
+  for (const [id, a] of Object.entries(m.atomicOf)) {
+    const i = infoOf(id)
+    const q = quantityOf(i?.freq, !!i?.simo)
+    if (q !== null && q > 1) by.set(a, [...(by.get(a) ?? []), { id, q }])
+  }
+  return [...by].map(([atomic, bad]) => ({ atomic, bad })).sort((a, b) => keyNo(a.atomic) - keyNo(b.atomic))
 }
 
 /** 重新排整齊：只改位置，不改任何關係。一欄放不下就換下一欄。 */

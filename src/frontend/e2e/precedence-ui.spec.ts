@@ -6,6 +6,9 @@
 import { test, expect } from '@playwright/test'
 import { AUTH, createSheet, drag, edgeOf, getPrec, nodeOf, openPrecedence, publish, rowOf, seeded, tick } from './support/precedence'
 
+// 畫布上方多了一列工具列，預設 720 高的視窗放不下整個畫布：用高一點的視窗
+test.use({ viewport: { width: 1280, height: 900 } })
+
 test.afterEach(async ({ request }) => {
   const res = await request.patch('/api/v2/me/locale', { headers: AUTH, data: { locale: 'zh-TW' } })
   expect(res.ok(), `locale 還原失敗：${res.status()}`).toBeTruthy()
@@ -325,4 +328,173 @@ test('英文介面：說明與按鈕都是英文', async ({ page, request }) => 
   await expect(page.getByTestId('prec-help-line')).toContainText('must finish before')
   await expect(page.getByTestId('prec-mk-group')).toHaveText('New group')
   await expect(page.getByTestId('jobs-save')).toHaveText('Save')
+})
+
+
+// ── 盲測（UAT）修正 ──
+
+test('通用動作在 group 裡：先確認才移出；Ctrl+Z 一次還原 group 與「通用」', async ({ page, request }) => {
+  test.skip(!(await seeded(request)), 'demo worksheet 未種')
+  const { wsId, ids } = await createSheet(request, 3)
+  test.skip(!(await openPrecedence(page, wsId, 3)), '需 dev server 暴露 __ddmTest')
+
+  await tick(page, ids[0], ids[1]); await page.getByTestId('prec-mk-group').click()
+  await expect(rowOf(page, ids[0]).getByTestId('tag-g')).toHaveText('G1')
+  await nodeOf(page, ids[0]).locator('rect').first().click()
+  const sel = page.getByTestId('drawer-general-select')
+
+  // 取消：什麼都不變
+  let msg = ''
+  page.once('dialog', d => { msg = d.message(); void d.dismiss() })
+  await sel.selectOption('take_unit')
+  expect(msg).toContain('通用動作不能在 group 裡')
+  await expect(rowOf(page, ids[0]).getByTestId('tag-g')).toHaveText('G1')
+  await expect(sel).toHaveValue('')
+
+  // 確認：移出 group 並標成通用
+  page.once('dialog', d => { void d.accept() })
+  await sel.selectOption('take_unit')
+  await expect(rowOf(page, ids[0]).getByTestId('tag-g')).toHaveCount(0)
+  await expect(sel).toHaveValue('take_unit')
+
+  // Ctrl+Z 一次還原兩件事
+  await page.getByTestId('prec-svg').click({ position: { x: 5, y: 5 } })
+  await page.keyboard.press('Control+z')
+  await expect(rowOf(page, ids[0]).getByTestId('tag-g')).toHaveText('G1')
+  await nodeOf(page, ids[0]).locator('rect').first().click()
+  await expect(page.getByTestId('drawer-general-select')).toHaveValue('')
+})
+
+test('動作設定（離線）進同一個復原堆疊', async ({ page, request }) => {
+  test.skip(!(await seeded(request)), 'demo worksheet 未種')
+  const { wsId, ids } = await createSheet(request, 3)
+  test.skip(!(await openPrecedence(page, wsId, 3)), '需 dev server 暴露 __ddmTest')
+
+  await nodeOf(page, ids[0]).locator('rect').first().click()
+  await page.getByTestId('attr-offline').check()
+  await expect(page.getByTestId('attr-offline')).toBeChecked()
+  await page.getByTestId('prec-undo').click()
+  await nodeOf(page, ids[0]).locator('rect').first().click()
+  await expect(page.getByTestId('attr-offline')).not.toBeChecked()
+})
+
+// 以畫布左上角為原點（頁面上方內容高度不同時，螢幕座標會整體平移）
+const boxes = async (page: import('@playwright/test').Page, ids: string[]) => {
+  const o = (await page.getByTestId('prec-svg').boundingBox())!
+  return Promise.all(ids.map(async id => { const b = await nodeOf(page, id).locator('rect').first().boundingBox(); return b && { x: Math.round(b.x - o.x), y: Math.round(b.y - o.y) } }))
+}
+
+test('刪線後所有方塊位置不變', async ({ page, request }) => {
+  test.skip(!(await seeded(request)), 'demo worksheet 未種')
+  const { wsId, ids } = await createSheet(request, 8)
+  test.skip(!(await openPrecedence(page, wsId, 8)), '需 dev server 暴露 __ddmTest')
+
+  await drag(page, ids[0], ids[1])
+  await drag(page, ids[1], ids[2])
+  await expect(page.locator('[data-testid^="edge-"]')).toHaveCount(2)
+  const before = await boxes(page, ids)
+  await edgeOf(page, ids[0], ids[1]).dispatchEvent('click')
+  await page.getByTestId('prec-edge-delete').click()
+  await expect(page.locator('[data-testid^="edge-"]')).toHaveCount(1)
+  expect(await boxes(page, ids)).toEqual(before)
+  // 存檔、重新載入後也不動
+  await page.getByTestId('jobs-save').click()
+  await expect(page.getByTestId('prec-dirty')).toHaveCount(0)
+  await page.waitForTimeout(900)
+  await openPrecedence(page, wsId, 8)
+  expect(await boxes(page, ids)).toEqual(before)
+})
+
+test('載入時重疊的方塊被推開', async ({ page, request }) => {
+  test.skip(!(await seeded(request)), 'demo worksheet 未種')
+  const { wsId, ids } = await createSheet(request, 3)
+  const cards = Object.fromEntries(ids.map(id => [`row:${id}`, { x: 0, y: 0 }]))
+  const r = await request.put(`/api/v2/worksheets/${wsId}/precedence/layout`, { headers: AUTH, data: { layout: { cards } } })
+  expect(r.status(), await r.text()).toBe(200)
+  test.skip(!(await openPrecedence(page, wsId, 3)), '需 dev server 暴露 __ddmTest')
+
+  const bs = await Promise.all(ids.map(id => nodeOf(page, id).locator('rect').first().boundingBox()))
+  for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) {
+    const a = bs[i]!; const b = bs[j]!
+    expect(a.y + a.height <= b.y + 1 || b.y + b.height <= a.y + 1 || a.x + a.width <= b.x || b.x + b.width <= a.x, `#${i + 1} 與 #${j + 1} 重疊`).toBe(true)
+  }
+})
+
+test('atomic 成員次數大於 1：建的當下警告（不阻擋），方塊與右欄都有；匯出錯誤用名稱不帶 UUID，可「去看」', async ({ page, request }) => {
+  test.skip(!(await seeded(request)), 'demo worksheet 未種')
+  const { wsId, ids } = await createSheet(request, 4, { freqs: [1, 6, 1, 6] })
+  test.skip(!(await openPrecedence(page, wsId, 4)), '需 dev server 暴露 __ddmTest')
+
+  await tick(page, ids[0], ids[1]); await page.getByTestId('prec-mk-group').click()
+  await tick(page, ids[0], ids[1]); await page.getByTestId('prec-mk-atomic').click()
+  await expect(page.getByTestId('atomic-wcub1')).toBeVisible()   // 不阻擋
+  await expect(page.getByTestId('prec-toast')).toContainText('#2 做 6 次')
+  await expect(page.getByTestId('prec-toast')).toContainText('被擋')
+  await expect(page.getByTestId('prec-qty-warn-wcub1')).toContainText('#2 做 6 次')
+  await expect(page.getByTestId('atomic-qty-wcub1')).toBeVisible()
+  await nodeOf(page, ids[1]).locator('rect').first().click()
+  await expect(page.getByTestId('panel-qty-warn')).toContainText('#2 做 6 次')
+
+  // 存檔 → 匯出頁：錯誤清單用「#序號 名稱」，沒有 UUID；有「去看」
+  await page.getByTestId('jobs-save').click()
+  await expect(page.getByTestId('prec-dirty')).toHaveCount(0)
+  await page.getByTestId('subview-export').click()
+  const list = page.getByTestId('export-error-list')
+  await expect(list).toContainText('E_ATOMIC_QUANTITY', { timeout: 15000 })
+  await expect(list).toContainText('#2')
+  expect(await list.innerText()).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/)
+  await list.getByTestId('export-goto').first().click()
+  await expect(page.getByTestId('prec-node-panel')).toBeVisible()
+
+  // W_AUTO_GROUP_FOR_LOT：次數 > 1 又沒有 group 的 #4，白話說明會自動開 group（9000 起）
+  await expect(page.getByTestId('notices')).toContainText('9000')
+})
+
+test('畫布：整張放進畫面、回到最左上、縮放比例、搜尋跳到動作、視野捲到空白處有「回到內容」', async ({ page, request }) => {
+  test.skip(!(await seeded(request)), 'demo worksheet 未種')
+  const n = 40
+  const { wsId, ids } = await createSheet(request, n)
+  test.skip(!(await openPrecedence(page, wsId, n)), '需 dev server 暴露 __ddmTest')
+  const pct = async () => parseInt((await page.getByTestId('canvas-zoom-pct').innerText()).replace('%', ''), 10)
+
+  await expect(page.getByTestId('canvas-tip')).toContainText('Ctrl＋滾輪')
+  expect(await pct()).toBe(100)
+  await page.getByTestId('canvas-zoom-in').click()
+  expect(await pct()).toBe(125)
+  await page.getByTestId('canvas-zoom-out').click()
+  expect(await pct()).toBe(100)
+
+  await page.getByTestId('canvas-fit').click()
+  expect(await pct()).toBeLessThan(100)
+  const cb = (await page.getByTestId('prec-svg').boundingBox())!
+  for (const id of [ids[0], ids[n - 1]]) {
+    const b = (await nodeOf(page, id).locator('rect').first().boundingBox())!
+    expect(b.x >= cb.x - 1 && b.x + b.width <= cb.x + cb.width + 1 && b.y >= cb.y - 1 && b.y + b.height <= cb.y + cb.height + 1, `${id} 在畫面內`).toBe(true)
+  }
+  const fitPct = await pct()
+  await page.getByTestId('canvas-home').click()
+  expect(await pct()).toBe(fitPct)
+
+  // 搜尋：點一下跳到並選取（原本在畫面外）
+  await page.getByTestId('canvas-zoom-in').click()
+  await page.getByTestId('canvas-search').fill('#37')
+  await page.getByTestId(`canvas-hit-${ids[36]}`).dispatchEvent('click')
+  await expect(page.getByTestId('prec-node-panel')).toBeVisible()
+  const b37 = (await nodeOf(page, ids[36]).locator('rect').first().boundingBox())!
+  expect(b37.x >= cb.x - 1 && b37.x + b37.width <= cb.x + cb.width + 1, '選到的動作捲進視野').toBe(true)
+
+  // 捲到空白處 → 出現「回到內容」
+  await page.mouse.move(cb.x + cb.width / 2, cb.y + cb.height / 2)
+  await page.mouse.wheel(0, 200000)
+  await expect(page.getByTestId('canvas-back')).toBeVisible()
+  await page.getByTestId('canvas-back').click()
+  await expect(page.getByTestId('canvas-back')).toHaveCount(0)
+})
+
+test('說明：「要處理」有解釋；兩個方向有例句', async ({ page, request }) => {
+  test.skip(!(await seeded(request)), 'demo worksheet 未種')
+  const { wsId, ids } = await createSheet(request, 2)
+  test.skip(!(await openPrecedence(page, wsId, 2)), '需 dev server 暴露 __ddmTest')
+  await nodeOf(page, ids[0]).locator('rect').first().click()
+  await expect(page.getByTestId('panel-dir-help')).toContainText('#3 要先做完 #2，等於 #2 做完才能做 #3')
 })

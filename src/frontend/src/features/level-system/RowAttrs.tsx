@@ -6,7 +6,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { useLevelStore } from './store'
 import { usePrecedenceStore } from './precedenceStore'
 import { blankCell } from './logic'
-import { removeFromGroup } from './precedenceLogic'
+import { removeFromGroup, leavingHints } from './precedenceLogic'
 import { useWiStore } from '../wi-workbench/store'
 import type { LbReport, LbReportRow } from './api'
 
@@ -30,7 +30,9 @@ export function RowAttrs({ id, report, editable }: { id: string; report: LbRepor
   const rr: LbReportRow | undefined = report?.rows.find(r => r.wi_row_id === id)
   const offline = !!m?.offline
 
-  const toggleOffline = (on: boolean) => sameStationIds(id).forEach(x => patchCell(x, { offline: on }))
+  const tracked = usePrecedenceStore.getState().editAttrs  // 設定變更與線、group 同一個復原堆疊（沒變就不記）
+  const endSession = usePrecedenceStore.getState().endAttrsSession
+  const toggleOffline = (on: boolean) => tracked(() => sameStationIds(id).forEach(x => patchCell(x, { offline: on })))
 
   return (
     <div className="rounded border border-slate-200 p-2 space-y-2" data-testid="row-attrs">
@@ -49,7 +51,8 @@ export function RowAttrs({ id, report, editable }: { id: string; report: LbRepor
         <div className="text-[11px] text-slate-400">{t('levelSystem.jobs.q.pinHint')}</div>
         <input data-testid="attr-pin" type="number" min={1} className="mt-1 border rounded w-16 px-1 text-xs"
           placeholder={t('levelSystem.jobs.q.pinPlaceholder')} value={m?.stationPin ?? ''} disabled={!editable}
-          onChange={e => setStationPin(id, e.target.value === '' ? '' : Math.max(1, parseInt(e.target.value, 10) || 1))} />
+          onBlur={endSession}
+          onChange={e => tracked(() => setStationPin(id, e.target.value === '' ? '' : Math.max(1, parseInt(e.target.value, 10) || 1)), `pin:${id}`)} />
       </div>
       {editable && <SingleStepPanel id={id} rr={rr} />}
     </div>
@@ -67,6 +70,8 @@ function SingleStepPanel({ id, rr }: { id: string; rr: LbReportRow | undefined }
   const setMachineUnattended = useLevelStore(s => s.setMachineUnattended)
   const isCmMachine = (rr?.x_seconds ?? 0) >= 1
   const currentRole = m.isGeneral ? (m.generalRole || '') : ''
+  const tracked = usePrecedenceStore.getState().editAttrs
+  const endSession = usePrecedenceStore.getState().endAttrsSession
 
   return (
     <div className="space-y-2">
@@ -76,13 +81,20 @@ function SingleStepPanel({ id, rr }: { id: string; rr: LbReportRow | undefined }
         <select data-testid="drawer-general-select" className="mt-1 border rounded px-1 py-0.5 text-xs" value={currentRole}
           onChange={e => {
             const role = e.target.value
-            // 通用動作不屬於任何 group（後端 E_GENERAL_IN_GROUP）：選了角色就先移出 group
-            if (role && usePrecedenceStore.getState().model.groupOf[id]) {
-              usePrecedenceStore.getState().edit(pm => removeFromGroup(pm, [id]), useWiStore.getState().rows.map(r => r.id))
+            const apply = () => {
+              if (role && !m.isGeneral) toggleGeneral(id)
+              if (!role && m.isGeneral) toggleGeneral(id)
+              if (role) setGeneralRole(id, role)
             }
-            if (role && !m.isGeneral) toggleGeneral(id)
-            if (!role && m.isGeneral) toggleGeneral(id)
-            if (role) setGeneralRole(id, role)
+            const ps = usePrecedenceStore.getState()
+            // 通用動作不屬於任何 group（後端 E_GENERAL_IN_GROUP）：先問，確認才移出 group；
+            // 移出與標記放在同一筆復原，Ctrl+Z 一次還原 group 與「通用」
+            if (role && ps.model.groupOf[id]) {
+              if (!window.confirm(t('levelSystem.prec.generalConfirm'))) return
+              ps.edit(pm => removeFromGroup(pm, [id]), useWiStore.getState().rows.map(r => r.id), leavingHints(ps.model, ps.layout, [id]), apply)
+              return
+            }
+            tracked(apply)
           }}>
           <option value="">{t('levelSystem.jobs.general.no')}</option>
           {GENERAL_ROLES.map(role => <option key={role} value={role}>{t(`levelSystem.roles.${role}` as const)}</option>)}
@@ -90,25 +102,27 @@ function SingleStepPanel({ id, rr }: { id: string; rr: LbReportRow | undefined }
       </div>
       <Collapsible title={t('levelSystem.jobs.adv.title')}>
         <label className="flex items-center gap-2 text-[11px] text-slate-600">
-          <input type="checkbox" checked={!!m.mergeLock} onChange={() => toggleMergeLock(id)} />
+          <input type="checkbox" checked={!!m.mergeLock} onChange={() => tracked(() => toggleMergeLock(id))} />
           {t('levelSystem.jobs.adv.mergeLock')}
         </label>
         <div className="flex items-center gap-2 mt-1">
           <label className="text-[11px] text-slate-600">{t('levelSystem.jobs.adv.coefficient')}</label>
           <input type="number" step="0.1" className="border rounded w-16 px-1 text-xs" value={m.coefficient ?? 1}
-            onChange={e => patchCell(id, { coefficient: Number(e.target.value) || 1 })} />
+            onBlur={endSession}
+            onChange={e => tracked(() => patchCell(id, { coefficient: Number(e.target.value) || 1 }), `coef:${id}`)} />
         </div>
         <div className="flex items-center gap-2 mt-1">
           <label className="text-[11px] text-slate-600">{t('levelSystem.jobs.adv.actionType')}</label>
           <input className="border rounded w-28 px-1 text-xs" value={m.actionType ?? ''}
-            onChange={e => setActionType(id, e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_'))} />
+            onBlur={endSession}
+            onChange={e => tracked(() => setActionType(id, e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_')), `atype:${id}`)} />
         </div>
         {isCmMachine && (
           <div className="mt-1">
             <label className="text-[11px] text-slate-600 block">{t('levelSystem.jobs.adv.machineAttendance')}</label>
             <select data-testid="drawer-machine-select" className="border rounded px-1 py-0.5 text-xs mt-0.5"
               value={m.machineUnattended === null || m.machineUnattended === undefined ? '' : m.machineUnattended ? 'unattended' : 'attended'}
-              onChange={e => setMachineUnattended(id, e.target.value === '' ? null : e.target.value === 'unattended')}>
+              onChange={e => tracked(() => setMachineUnattended(id, e.target.value === '' ? null : e.target.value === 'unattended'))}>
               <option value="">{t('levelSystem.jobs.adv.machineUnknown')}</option>
               <option value="attended">{t('levelSystem.jobs.adv.machineAttendedOpt')}</option>
               <option value="unattended">{t('levelSystem.jobs.adv.machineUnattendedOpt')}</option>

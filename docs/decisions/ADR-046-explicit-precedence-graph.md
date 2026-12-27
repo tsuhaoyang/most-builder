@@ -92,6 +92,14 @@
 
 **2026-12-24，依審查建議，Howard 授權**：`from-module`（`POST /worksheets/{id}/rows/from-module`）與 Excel 匯入只**新增**列，不刪既有列，所以 explicit 工時表的線與 group／atomic 不受影響。新增的列沒有 `countersignature`／`worker_cub`，**不屬於任何 group、不在任何線上**，使用者要到工序關係畫面把它放進 group、拉線（沒有線的動作匯出時由 `W_FLOATING_TASK` 提醒）。整合測試：`test_from_module_on_explicit_worksheet_keeps_lines_and_groups`（explicit 工時表實體化模組後線、group、atomic 都在，新列不在其中）。
 
+### 實作追記（2026-12-27，依審查建議，Howard 授權）
+
+- **atomic 次數預警（前端）與匯出（後端）**：前端 `quantityOf`／`atomicQuantityIssues` 是刻意的預警，後端匯出（`plan_quantity`、`E_ATOMIC_QUANTITY`）為權威。SIMO 從屬列後端不輸出，預警不算。兩邊共用案例表 `tests/contract/lb/atomic_quantity_cases.json`（後端 `test_atomic_quantity_parity.py`、前端 `precedence-logic.spec.ts` 同讀）。
+- **復原堆疊**：動作設定與線、group 共用；入口都經 `editAttrs`，結果沒變不推，文字／數字輸入一次聚焦最多一筆；存檔成功與 hydrate 清空復原。
+- **通用動作移出 group 先確認**：通用動作不得在 group 內（`E_GENERAL_IN_GROUP`），改成通用時若在 group 內，確認後移出，同一筆復原。
+- **畫布與位置存檔**：畫布工具列、載入／編輯後推開重疊卡片、`pagehide` 補存（`keepalive`，body > 60000 字元不帶）。`markLayoutSaved(sent)` 只在送出的位置仍是現在位置時清未存，失敗維持未存。
+- **layout 存檔的審計節流**：`precedence_layout_save` 距上次同一版本的同名紀錄超過 10 分鐘才寫一筆，只登記大致何時整理過位置。`GET /audit-log` 新增 `exclude_action`（最多 20 個、單項 64 字元；`action`、`entity_type`、`actor` 也有 64 字元上限），歷程畫面用它隱藏 `precedence_layout_save`。
+
 ## 後果
 
 - **使用者**：要自己拉線。轉換後的線是傳遞縮減後的最小集合，與原來匯出的 predecessors 相同。
