@@ -639,6 +639,13 @@ domains:
       - "src/frontend/e2e/simple-login.spec.ts"
       - "src/frontend/e2e/users-add.spec.ts"
       - "tests/integration/test_simple_login.py"
+      # ADR-047 5b：工時表擁有者與可見範圍（守門、路由表走訪、真值表、擁有者指派腳本）
+      - "tests/unit/test_worksheet_access_routes.py"
+      - "tests/unit/test_worksheet_access_rules.py"
+      - "tests/unit/test_search_valid_types.py"
+      - "src/ddm_v2/services/v2/access_rules.py"
+      - "tests/integration/test_worksheet_access.py"
+      - "scripts/assign_worksheet_owner.py"
       - "tests/integration/test_admin_users.py"
       - "tests/unit/test_session_cookie.py"
       # tests：outbox 的整合與單元測試（其餘 auth-rbac 測試不在此列）
@@ -656,6 +663,7 @@ domains:
       - docs/decisions/ADR-019-worksheet-access-control.md
       - docs/architecture/rbac-spec.md
       - docs/decisions/ADR-048-simple-employee-login.md
+      - docs/decisions/ADR-047-layout-per-worksheet-version.md
       - docs/decisions/ADR-027-domain-evolution-versioning-and-ai-readiness.md
       - docs/decisions/ADR-037-ai-service-integration.md
     keywords: [auth, rbac, 權限, role, viewer, analyst, approver, ie, manager, admin, x-username, forwardauth, audit, 稽核, outbox, login, 登入, 開通, simple, session, cookie]
@@ -664,4 +672,12 @@ domains:
       - simple 模式（ADR-048）：員編登入無密碼、須已開通、不 JIT、不讀 X-Username；cookie 認證的狀態改變請求須帶 X-Requested-With 且 Origin 同源；只適合內網
       - shared/api/client.ts 是唯一 API 入口；shared/types/api.d.ts 由 OpenAPI 產生、不可手改
       - 編輯區全端點 analyst+，viewer 含 GET 都 403（ADR-038；rbac-spec 讀取例外）
+      - 工時表可見範圍（2026-12-28，ADR-047 D4 步驟 5b，依審查建議，Howard 授權）：擁有者＝`process_versions.owner_employee_no`；草稿只有擁有者、approver、admin 看得到（viewer 可讀有擁有者的草稿、不能寫），已核准／已退役人人可讀，擁有者 NULL 的草稿只有 approver／admin；無權一律 404、與不存在同形，且先於 `require_role` 解析。所有帶 `{worksheet_id}`／`{wi_row_id}`／`{draft_id}`／`{import_id}`／`{run_id}` 的端點必須在裝飾器宣告 `Depends(worksheet_access)` 系列（`auth/worksheet_access.py`），`tests/unit/test_worksheet_access_routes.py` 走訪路由表，漏掛即紅；body／query 帶 id 者在處理函式內呼叫 `require_worksheet`／`require_wi_row`；清單（`/skus/{id}/worksheets`、`/cases`）用 `visibility_clause` 過濾。新增端點不得用「讀取刻意全開」當理由跳過守門；不做使用者轉讓，舊資料用 `scripts/assign_worksheet_owner.py`（被指派者至少 analyst）
+      - 可見範圍規則在不依賴 FastAPI 的 `services/v2/access_rules.py`（`can_access`、`can_see_drafts`、`visibility_clause`）；`auth/worksheet_access.py` 只留 FastAPI 依賴。服務層的 `viewer` 參數是 keyword-only 必填 `CurrentUser`；不過濾的內部呼叫用明確的 `_unfiltered`
+      - 匯入批次只有上傳者或 approver／admin 可用（含 `blank-from-import`）；沒綁工時表也沒綁匯入的 AI 解析紀錄只有建立者或 approver／admin
+      - 編輯區草稿不隨核准公開：未確認草稿只有擁有者與 approver／admin 讀得到（`can_see_drafts`，與工時表狀態無關），其他人 `drafts`、`drafts/objects`、`work-rows`（只回已寫入的列）、`candidate-vocab` 看不到草稿，`rows/{id}/events`、`worksheet-drafts/{id}` 對草稿 404
+      - 設置版本照所屬工時表過濾：`GET /layouts/{id}` 反查 `process_version_id` 過 `can_access`，`GET /skus/{id}/layouts` 用 `visibility_clause`；`process_version_id` 為 NULL 的孤兒公開
+      - SKU 層候選詞彙共用（ADR-047 Q7 已知限制）；候選名稱可能呈現他人草稿用語；合併、改類別會改到同 SKU 他人草稿
+      - 搜尋 `/search` 的 `VALID_TYPES` 只列實際有索引的類型（目前只有 `motion_module`），新增索引類型要同步改 `tests/unit/test_search_valid_types.py` 並檢查逐筆可見範圍
+      - 路由走訪測試靠 `require_role` 內層函式的 `__role_guard__` 標記與 `__worksheet_guard__` 標記，並掃 query／body 欄位名含 worksheet、wi_row、import 的端點（須列入 `INLINE_GUARDED`）
       - 角色判斷只用 `CurrentUser.has` 或 `require_role`，不得另立角色表或比對角色字串；依角色分流（而非拒絕）的端點須在 rbac-spec 註明（例：`POST /worksheets/nl-draft`，viewer 得 200＋rule_based）
