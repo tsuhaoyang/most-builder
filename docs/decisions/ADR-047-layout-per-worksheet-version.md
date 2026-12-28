@@ -207,3 +207,18 @@ migration（預計 `v2_0066`）；`ddm_accept` 現有 2 份設置、142 筆物�
 - **錯誤形狀**：`LayoutNotInWorksheet` 對外與不存在同一回應（404 `LAYOUT_NOT_FOUND`，固定訊息，不帶 reason 與版本 id），原因只寫 log。擷取先核對 session（`LAYOUT_SESSION_EXPIRED`）再檢查草稿。
 - **410 舊路徑**：三個舊 SKU 路徑不收 body、路徑參數不驗格式，只查 `require_role("analyst")`，之後一律 410；`GoneError` handler 沒給 code 時用 `LAYOUT_MOVED`。
 - **後續清理項**：`ensure_pinned(session, ws, pv)` 的 `session` 參數已不使用（呼叫端空傳），步驟 4 或之後一併移除。
+
+## 實作追記（2026-12-28，步驟 4，依審查建議，Howard 授權）
+
+另存新版 A／B（D3、D7、Q1、Q8）已實作。
+
+- **API**：`POST /worksheets/{id}/clone` 收選填 body `{"layout_mode": "carry" | "fresh"}`；沒帶 body 或沒帶欄位＝`carry`，其他值 422。回應加法新增 `layout_mode`（實際結果：來源沒有設置時 `carry` 回 `fresh`）。`GET /skus/{id}/worksheets` 每筆加 `has_layout`（bool），前端靠它決定要不要顯示 A／B 單選。
+- **carry**：`layout_service.copy_version_for_clone` 把來源釘的版本複製成新工時表版本自己的一份（`process_version_id`＝新版本、`version_no=1`、`base_version_id`＝來源版本；區域、歸區、作業員、`scene`、`scene_hash` 原樣；`created_at` 用 `NOW()`，與版本同交易，同 v2_0066 回填）。預設治具依區域編號（且同類別）帶到複本。距離建議不複製（維持原 clone 行為，由計算重產生）；列的 `distance_status` 全部保留。
+- **fresh**：不釘版、不複製設置與歸區、預設治具清空；列的 `distance_status` 只把 `confirmed`（系統算出、人確認）改回未算（NULL），`manual`、`not_applicable`（人填或人判斷，與設置無關）保留（Q8）。列上的距離數值（cycle 槽位）不改。
+- **兩種模式共通**：新版本的 `owner_employee_no`＝另存的人（D4）；已核准、已退役的來源都可另存。
+- **畫面**：`NewCaseModal` 的「從最新版複製」（目前唯一的另存入口）加兩個單選，預設沿用上一版；來源沒有設置時不顯示單選，只顯示「來源還沒有工作站設置，新版也需要到 DSX 擺放」。
+- **對步驟 3 的影響**：clone 後的草稿釘在自己的複本，DSX 底、`layouts` 清單、擷取（接在複本之後成第 2 版）都按「自己的版本」走；步驟 3 測試中「clone 沿用來源釘版」的斷言已改。
+- **Q8 追記（審查後）**：fresh 只把列的 `distance_status` 的 `confirmed` 改回 NULL，**cycle 槽位上的距離數值（`a0`／`a3`／`m3` 等 `distance_cm`、`reach_cm`）原樣留著**，這是殘留值：它是舊設置算出來的，新設置下需要重算（算距離後由使用者再確認）。`manual`、`not_applicable` 是人填或人判斷，與設置無關，刻意保留。測試鎖住「數值不變、狀態為 NULL」。
+- **審查修正**：`copy_version_for_clone` 收 `new_pv_id`（呼叫前新版本須已 flush），來源版本不存在拋 `LayoutNotFound`（clone 回 404 `LAYOUT_NOT_FOUND`，不回 500）。複製的欄位清單是常數（`_CLONE_*_COLS`），測試比對三張表的欄位，新增欄位漏複製會失敗。`created_by` 沿用來源擷取者，版本擁有者是另存的人。治具區類別對不上的分支在複製時不會發生（類別原樣複製），只有傳入別的版本的區域才得 None，測試以直接呼叫覆蓋。clone 回應有 `WorksheetCloneOut`（加法）。`NewCaseModal` 換 SKU 或產線時單選回到沿用，來源沒有設置時一律送 carry。
+- **未做**：「`ensure_pinned` 的 `session` 參數移除」清理項仍留待後續（呼叫端多，與本步驟無關）。
+
