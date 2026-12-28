@@ -89,6 +89,7 @@ const errorsEn: ErrorCatalog = {
   LAYOUT_NOT_FOUND: 'Station layout version not found',
   NO_LAYOUT: 'This SKU has no station layout yet; open DSX in the Station step, adjust it and press "Capture current layout"',
   LAYOUT_SESSION_EXPIRED: 'The DSX session has expired or was closed; open it again',
+  LAYOUT_MOVED: 'This DSX endpoint moved under the worksheet; reload the page and try again',
   LAYOUT_SESSION_READ_ONLY: 'This is a read-only view and cannot be saved as a new version; open "Adjust" to change the layout',
   // ── Workspace drafts (ADR-038 D3) ───────────────────────────────────────
   DRAFT_INCOMPLETE: 'Some drafts were parsed incompletely; fill them in before confirming',

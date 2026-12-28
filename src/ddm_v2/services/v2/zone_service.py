@@ -77,8 +77,8 @@ async def set_worksheet_object_zones(
     session: AsyncSession, worksheet_id: uuid.UUID, items: Sequence[tuple[uuid.UUID, uuid.UUID | None]], *, actor: str,
 ) -> tuple[uuid.UUID, uuid.UUID, list[SkuObjectZone]]:
     """一次設定多個物件的區域（zone_id=None＝取消歸區），記在這份工時表釘住的版本。同一請求內同一物件以最後一筆為準。"""
-    # 鎖順序：先工時表、再 SKU（與改用新版相同，不會互等）。歸區是版本層級、同版本的工時表共用的資料，
-    # 所以只有草稿版本能改（和改用新版一致）；凍結的版本只能讀
+    # 鎖順序：先工時表、再 SKU（與改用新版相同，不會互等）。歸區記在釘住的設置版本上（ADR-047 D1：版本屬於一個工時表版本，複本各自獨立），
+    # 只有草稿版本能改（和改用新版一致）；凍結的版本只能讀
     ws, pv = await ls.worksheet_context(session, worksheet_id, lock=True)
     if pv.status != "draft":
         raise ls.NotEditable(f"版本狀態為 {pv.status}，已凍結不可修改（請另存新檔）")

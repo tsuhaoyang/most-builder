@@ -93,6 +93,7 @@ const errorsZh: ErrorCatalog = {
   LAYOUT_NOT_FOUND: '找不到這個工作站設置版本',
   NO_LAYOUT: '這個 SKU 還沒有工作站設置，請先在「工作站」步驟開 DSX 調整並按「擷取目前設置」',
   LAYOUT_SESSION_EXPIRED: 'DSX 的調整畫面已逾時或已關閉，請重新開啟',
+  LAYOUT_MOVED: '這個 DSX 入口已搬到工時表底下，請重新整理頁面後再試',
   LAYOUT_SESSION_READ_ONLY: '這是唯讀的檢視畫面，不能存成新版本；要調整請改開「調整」',
   // ── 編輯區草稿（ADR-038 D3）────────────────────────────────────────────
   DRAFT_INCOMPLETE: '有草稿解析不完整，請先補齊再確認',

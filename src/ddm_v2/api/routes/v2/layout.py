@@ -2,15 +2,17 @@
 
 GET    /api/v2/skus/{sku_id}/layouts                          版本清單，新的在前（viewer）
 GET    /api/v2/layouts/{layout_id}                            版本明細：區域與作業員（viewer）
-POST   /api/v2/skus/{sku_id}/layout-sessions                  請 DSX 開編輯或唯讀的 session（edit 要 analyst，view viewer）
-DELETE /api/v2/skus/{sku_id}/layout-sessions/{session_id}     關閉 session（analyst）
-POST   /api/v2/skus/{sku_id}/layouts/capture                  把 DSX session 目前的設置存成新版本（analyst）
-GET    /api/v2/worksheets/{worksheet_id}/layout               這份工時表釘住的版本（viewer）
+POST   /api/v2/worksheets/{worksheet_id}/layout-sessions      請 DSX 開編輯或唯讀的 session（edit 要 analyst 且草稿版本，view viewer；ADR-047 D5）
+DELETE /api/v2/worksheets/{worksheet_id}/layout-sessions/{session_id}  關閉 session（analyst、自己開的）
+POST   /api/v2/worksheets/{worksheet_id}/layouts/capture      把 DSX session 目前的設置存成這份工時表的新版本並自動釘版（analyst、草稿、自己開的）
+（廢止）POST／DELETE /skus/{sku_id}/layout-sessions…、POST /skus/{sku_id}/layouts/capture：回 410 `LAYOUT_MOVED`，一個 release 後移除
+GET    /api/v2/worksheets/{worksheet_id}/layout               這份工時表釘住的版本（viewer；沒釘＝layout 為 null）
+GET    /api/v2/worksheets/{worksheet_id}/layouts              這份工時表版本自己的設置版本清單（viewer；ADR-047）
 POST   /api/v2/worksheets/{worksheet_id}/layout-version       改用另一版設置（草稿版本，analyst）
 
 瀏覽器不直連 DSX 的 API（只有 iframe 載入 DSX 回的、且已確認和 DSX 同源的 `embed_url`）。DSX 的失敗分開回報：
 整合沒開 503 `DSX_DISABLED`、連不到或回應看不懂 502 `DSX_UNREACHABLE`、場景未就緒 409 `DSX_NOT_READY`、
-session 逾時 409 `LAYOUT_SESSION_EXPIRED`、唯讀 session 擷取 409 `LAYOUT_SESSION_READ_ONLY`。
+session 逾時（含不是自己開的、屬於別份工時表）409 `LAYOUT_SESSION_EXPIRED`、凍結版本 409 `CONFLICT`、唯讀 session 擷取 409 `LAYOUT_SESSION_READ_ONLY`。
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import (
     BadGatewayError,
     ConflictError,
+    GoneError,
     NotFoundError,
     RateLimitedError,
     ServiceUnavailableError,
@@ -61,8 +64,12 @@ def _map(exc: Exception) -> Exception:
         return NotFoundError(f"SKU 不存在：{exc}", detail={"code": ErrorCode.NOT_FOUND, "resource": "sku"})
     if isinstance(exc, svc.WorksheetNotFound):
         return NotFoundError(f"worksheet 不存在：{exc}", detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet"})
+    if isinstance(exc, svc.LayoutNotInWorksheet):
+        # 對外和「不存在」同一形狀（不洩漏存在與否、不帶 id）；原因只寫 log
+        logger.info("layout not in worksheet: %s reason=%s", exc, exc.reason)
+        return NotFoundError("設置版本不存在", detail={"code": ErrorCode.LAYOUT_NOT_FOUND})
     if isinstance(exc, svc.LayoutNotFound):
-        return NotFoundError(f"設置版本不存在：{exc}", detail={"code": ErrorCode.LAYOUT_NOT_FOUND})
+        return NotFoundError("設置版本不存在", detail={"code": ErrorCode.LAYOUT_NOT_FOUND})
     if isinstance(exc, svc.NotEditable):
         return ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT})
     if isinstance(exc, svc.ViewNeedsVersion):
@@ -119,6 +126,21 @@ async def list_layouts(
     return LayoutVersionListOut(sku_id=sku_id, versions=[LayoutVersionOut(**svc.version_out(v)) for v in versions])
 
 
+@router.get("/worksheets/{worksheet_id}/layouts", response_model=LayoutVersionListOut)
+async def list_worksheet_layouts(
+    worksheet_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    _: CurrentUser = Depends(current_user),
+) -> LayoutVersionListOut:
+    """這份工時表版本自己的設置版本（新到舊；別份工時表的不會出現；ADR-047 D1）。"""
+    try:
+        _, pv = await svc.worksheet_context(session, worksheet_id)
+        versions = await svc.list_versions_of_worksheet(session, pv.id)
+    except _DOMAIN as exc:
+        raise _map(exc) from None
+    return LayoutVersionListOut(sku_id=pv.sku_id, versions=[LayoutVersionOut(**svc.version_out(v)) for v in versions])
+
+
 @router.get("/layouts/{layout_id}", response_model=LayoutDetailOut)
 async def get_layout(
     layout_id: uuid.UUID,
@@ -132,9 +154,9 @@ async def get_layout(
     return _detail(v, await svc.zones_of(session, layout_id))
 
 
-@router.post("/skus/{sku_id}/layout-sessions", response_model=LayoutSessionOut)
+@router.post("/worksheets/{worksheet_id}/layout-sessions", response_model=LayoutSessionOut)
 async def open_layout_session(
-    sku_id: uuid.UUID,
+    worksheet_id: uuid.UUID,
     payload: LayoutSessionIn,
     session: AsyncSession = Depends(get_db_session, scope="function"),
     user: CurrentUser = Depends(current_user),
@@ -143,11 +165,11 @@ async def open_layout_session(
     if payload.mode == "edit":
         await _require_analyst(user)
     try:
-        opened = await svc.open_session(session, sku_id, mode=payload.mode, layout_version_id=payload.layout_version_id,
-                                        actor=user.employee_no)
+        opened = await svc.open_session(session, worksheet_id, mode=payload.mode,
+                                        layout_version_id=payload.layout_version_id, actor=user.employee_no)
     except _DOMAIN as exc:
         raise _map(exc) from None
-    logger.info("layout session opened: sku=%s mode=%s by=%s", sku_id, payload.mode, user.employee_no)
+    logger.info("layout session opened: ws=%s mode=%s by=%s", worksheet_id, payload.mode, user.employee_no)
     return LayoutSessionOut(session_id=opened.session_id, embed_url=opened.embed_url, mode=payload.mode,
                             base_version_id=opened.base_version_id)
 
@@ -157,35 +179,60 @@ async def _require_analyst(user: CurrentUser) -> None:
     await require_role("analyst")(user)
 
 
-@router.delete("/skus/{sku_id}/layout-sessions/{session_id}", status_code=204)
+@router.delete("/worksheets/{worksheet_id}/layout-sessions/{session_id}", status_code=204)
 async def close_layout_session(
-    sku_id: uuid.UUID,
+    worksheet_id: uuid.UUID,
     session_id: str = _SESSION_ID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
-    _: CurrentUser = Depends(require_role("analyst")),
+    user: CurrentUser = Depends(require_role("analyst")),
 ) -> Response:
     try:
-        await svc.close_session(session, sku_id, session_id)
+        await svc.close_session(session, worksheet_id, session_id, user.employee_no)
     except _DOMAIN as exc:
         raise _map(exc) from None
     return Response(status_code=204)
 
 
-@router.post("/skus/{sku_id}/layouts/capture", response_model=CaptureOut)
+@router.post("/worksheets/{worksheet_id}/layouts/capture", response_model=CaptureOut)
 async def capture_layout(
-    sku_id: uuid.UUID,
+    worksheet_id: uuid.UUID,
     payload: CaptureIn,
     session: AsyncSession = Depends(get_db_session, scope="function"),
     user: CurrentUser = Depends(require_role("analyst")),
 ) -> CaptureOut:
     try:
-        r = await svc.capture(session, sku_id, session_id=payload.session_id, actor=user.employee_no)
+        r = await svc.capture(session, worksheet_id, session_id=payload.session_id, actor=user.employee_no)
     except _DOMAIN as exc:
         raise _map(exc) from None
-    logger.info("layout captured: sku=%s version=%s unchanged=%s by=%s", sku_id, r.version.version_no, r.unchanged,
+    logger.info("layout captured: ws=%s version=%s unchanged=%s by=%s", worksheet_id, r.version.version_no, r.unchanged,
                 user.employee_no)
-    return CaptureOut(detail=_detail(r.version, r.zones), unchanged=r.unchanged, based_on_latest=r.based_on_latest,
+    return CaptureOut(detail=_detail(r.version, r.zones), unchanged=r.unchanged, repinned=r.repinned, based_on_latest=r.based_on_latest,
                       carried_assignments=r.carried, dropped_assignments=r.dropped)
+
+
+# ── 廢止的 SKU 路徑（ADR-047 D5、ADR-011）：設置改以工時表版本為範圍，SKU 層級沒有對應的工時表可開／存。
+# 保留一個 release 回 410 並指向新路徑；唯一消費者是同版部署的前端（已改用工時表路徑）。
+def _moved(new_path: str) -> GoneError:
+    return GoneError("此路徑已廢止，DSX 設置改以工時表為範圍",
+                     detail={"code": ErrorCode.LAYOUT_MOVED, "use": new_path})
+
+
+# 不收 body、路徑參數不驗格式：先查權限（analyst），之後一律 410（格式錯誤也是）
+@router.post("/skus/{sku_id}/layout-sessions", deprecated=True, status_code=410)
+async def open_layout_session_sku_moved(sku_id: str, _: CurrentUser = Depends(require_role("analyst"))) -> Response:
+    raise _moved("/api/v2/worksheets/{worksheet_id}/layout-sessions")
+
+
+@router.delete("/skus/{sku_id}/layout-sessions/{session_id}", deprecated=True, status_code=410)
+async def close_layout_session_sku_moved(
+    sku_id: str, session_id: str, _: CurrentUser = Depends(require_role("analyst")),
+) -> Response:
+    raise _moved("/api/v2/worksheets/{worksheet_id}/layout-sessions/{session_id}")
+
+
+@router.post("/skus/{sku_id}/layouts/capture", deprecated=True, status_code=410)
+async def capture_layout_sku_moved(sku_id: str, _: CurrentUser = Depends(require_role("analyst"))) -> Response:
+    raise _moved("/api/v2/worksheets/{worksheet_id}/layouts/capture")
 
 
 @router.get("/worksheets/{worksheet_id}/layout", response_model=WorksheetLayoutOut)

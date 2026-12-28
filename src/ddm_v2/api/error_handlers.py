@@ -27,6 +27,7 @@ from ddm_v2.exceptions import (
     DomainError,
     ForbiddenError,
     GatewayTimeoutError,
+    GoneError,
     NotFoundError,
     PayloadTooLargeError,
     RateLimitedError,
@@ -97,6 +98,11 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def unauthorized_error_handler(request: Request, exc: UnauthorizedError) -> JSONResponse:
         error_code = (exc.detail or {}).get("code") or ErrorCode.UNAUTHORIZED
         return _envelope(error_code, exc.message, exc.detail, status.HTTP_401_UNAUTHORIZED)
+
+    @app.exception_handler(GoneError)
+    async def gone_handler(request: Request, exc: GoneError) -> JSONResponse:
+        error_code = (exc.detail or {}).get("code") or ErrorCode.LAYOUT_MOVED  # 目前唯一的 410 用途；新用途要自帶 code
+        return _envelope(error_code, exc.message, exc.detail, status.HTTP_410_GONE)
 
     @app.exception_handler(RateLimitedError)
     async def rate_limited_handler(request: Request, exc: RateLimitedError) -> JSONResponse:

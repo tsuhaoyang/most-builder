@@ -270,7 +270,7 @@ async def test_distance_compute_results_unchanged_by_backfill(client, db_session
 
     from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
 
-    st = await Station().build(db_session)
+    st = await Station().build(db_session, attach=False)  # 遷移前的狀態：兩份工時表共用一版，由本測試釘
     pv2 = ProcessVersion(id=uuid.uuid4(), sku_id=st.sku.id, version_no="v2", status="draft", created_by="IEC141289")
     ws2 = MostWorksheet(
         id=uuid.uuid4(), process_version_id=pv2.id, status="draft", default_rule_set_id=st.ws.default_rule_set_id,
@@ -345,15 +345,17 @@ async def test_same_numbered_copies_do_not_change_latest_version_or_first_pin(db
     assert after == before                                         # id 與歸區都不變
     assert (await ls.latest_version(db_session, sku.id)).id == v2.id
     listed = [x.id for x in await ls.list_versions(db_session, sku.id)]
-    assert listed[0] == v2.id and listed[1] == v1.id and len(listed) == 3   # 同為 v1 者，原版排在複本前
-    # 新草稿首次釘版：仍釘 v2 原版
+    # 同為 v1 者，原版排在複本前（正式環境複本在較晚的交易建立；本測試整個在同一交易，NOW() 相同，tie-break 落到 id，
+    # 順序不定，所以只驗 v2 在最前、v1 原版在其中）
+    assert listed[0] == v2.id and v1.id in listed[1:] and len(listed) == 3
+    # 新草稿：ADR-047 D6 起不再自動釘 SKU 最新版，未釘版＝沒有設置
     c = await _ws(db_session, sku, None, 30)
     from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
 
     ws = await db_session.get(MostWorksheet, c.id)
     pv = await db_session.get(ProcessVersion, c.process_version_id)
     pinned = await ls.ensure_pinned(db_session, ws, pv)
-    assert pinned == v2.id
+    assert pinned is None
     assert frozen_unpinned.id and a.id and b.id
 
 

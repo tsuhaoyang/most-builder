@@ -93,9 +93,10 @@ class ErrorCode(str, Enum):
     ZONE_NOT_IN_LAYOUT = "ZONE_NOT_IN_LAYOUT"  # 422：區域不屬於這份工時表釘住的設置版本（ADR-041 §3.5 修訂）
     ZONE_KIND_MISMATCH = "ZONE_KIND_MISMATCH"  # 422：物件類別不能歸到這種區域（零件只能拿料區、工具只能工具區、手不歸區；ADR-043 D1）
     FIXTURE_ZONE_INVALID = "FIXTURE_ZONE_INVALID"  # 422：預設治具不是這份工時表釘住設置版本裡的治具區（ADR-043 D2）
-    LAYOUT_NOT_FOUND = "LAYOUT_NOT_FOUND"  # 404：設置版本不存在（或屬於別的 SKU）
-    NO_LAYOUT = "NO_LAYOUT"  # 409：這個 SKU 還沒有任何工作站設置（先在步驟 1 開 DSX 調整並擷取）
+    LAYOUT_NOT_FOUND = "LAYOUT_NOT_FOUND"  # 404：設置版本不存在（或不屬於這份工時表版本；兩者對外同一回應）
+    NO_LAYOUT = "NO_LAYOUT"  # 409：這份工時表還沒有任何工作站設置（先在步驟 1 開 DSX 調整並擷取）
     LAYOUT_SESSION_EXPIRED = "LAYOUT_SESSION_EXPIRED"  # 409：DSX 說這個 session 不存在或已逾時，請重新開啟
+    LAYOUT_MOVED = "LAYOUT_MOVED"  # 410：SKU 範圍的 DSX session／擷取路徑已搬到 /worksheets/{id}/…（ADR-047 D5）
     LAYOUT_SESSION_READ_ONLY = "LAYOUT_SESSION_READ_ONLY"  # 409：唯讀（檢視歷史）的 session 不能存成新版本
 
     # --- 編輯區草稿（ADR-038 D3，W3）---

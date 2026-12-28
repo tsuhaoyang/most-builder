@@ -34,7 +34,6 @@ from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
 from ddm_v2.models.v2.zone import SkuObjectZone
 from ddm_v2.services.v2 import distance_service as dist
-from ddm_v2.services.v2 import layout_service as ls
 
 Severity = Literal["block", "auto", "hint"]
 RowKind = Literal["draft", "row"]
@@ -220,11 +219,8 @@ def blocking(issues: Iterable[Issue]) -> list[Issue]:
 # ── 情境 ──
 
 async def build_context(session: AsyncSession, ws: MostWorksheet, pv: ProcessVersion) -> CheckContext:
-    """唯讀：釘住的設置版本（還沒釘就看最新版，不寫入）、這一版已歸區的物件、計算指紋要用的定位器與政策。"""
+    """唯讀：釘住的設置版本（還沒釘＝沒有設置，不回退 SKU 最新版；ADR-047 D6）、這一版已歸區的物件、計算指紋要用的定位器與政策。"""
     layout_id = ws.layout_version_id
-    if layout_id is None:
-        latest = await ls.latest_version(session, pv.sku_id)
-        layout_id = latest.id if latest else None
     zoned = set((await session.execute(
         select(SkuObjectZone.vocab_item_id).where(SkuObjectZone.layout_version_id == layout_id)
     )).scalars()) if layout_id else set()

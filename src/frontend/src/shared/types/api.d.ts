@@ -2351,6 +2351,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/worksheets/{worksheet_id}/layouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Worksheet Layouts
+         * @description 這份工時表版本自己的設置版本（新到舊；別份工時表的不會出現；ADR-047 D1）。
+         */
+        get: operations["list_worksheet_layouts_api_v2_worksheets__worksheet_id__layouts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/layouts/{layout_id}": {
         parameters: {
             query?: never;
@@ -2368,7 +2388,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v2/skus/{sku_id}/layout-sessions": {
+    "/api/v2/worksheets/{worksheet_id}/layout-sessions": {
         parameters: {
             query?: never;
             header?: never;
@@ -2378,7 +2398,61 @@ export interface paths {
         get?: never;
         put?: never;
         /** Open Layout Session */
-        post: operations["open_layout_session_api_v2_skus__sku_id__layout_sessions_post"];
+        post: operations["open_layout_session_api_v2_worksheets__worksheet_id__layout_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/worksheets/{worksheet_id}/layout-sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Close Layout Session */
+        delete: operations["close_layout_session_api_v2_worksheets__worksheet_id__layout_sessions__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/worksheets/{worksheet_id}/layouts/capture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Capture Layout */
+        post: operations["capture_layout_api_v2_worksheets__worksheet_id__layouts_capture_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/skus/{sku_id}/layout-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open Layout Session Sku Moved
+         * @deprecated
+         */
+        post: operations["open_layout_session_sku_moved_api_v2_skus__sku_id__layout_sessions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2395,8 +2469,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Close Layout Session */
-        delete: operations["close_layout_session_api_v2_skus__sku_id__layout_sessions__session_id__delete"];
+        /**
+         * Close Layout Session Sku Moved
+         * @deprecated
+         */
+        delete: operations["close_layout_session_sku_moved_api_v2_skus__sku_id__layout_sessions__session_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2411,8 +2488,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Capture Layout */
-        post: operations["capture_layout_api_v2_skus__sku_id__layouts_capture_post"];
+        /**
+         * Capture Layout Sku Moved
+         * @deprecated
+         */
+        post: operations["capture_layout_sku_moved_api_v2_skus__sku_id__layouts_capture_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2791,6 +2871,11 @@ export interface components {
             detail: components["schemas"]["LayoutDetailOut"];
             /** Unchanged */
             unchanged: boolean;
+            /**
+             * Repinned
+             * @default false
+             */
+            repinned: boolean;
             /** Based On Latest */
             based_on_latest: boolean;
             /** Carried Assignments */
@@ -3656,10 +3741,7 @@ export interface components {
              * Format: uuid
              */
             sku_id: string;
-            /**
-             * Process Version Id
-             * Format: uuid
-             */
+            /** Process Version Id */
             process_version_id?: string | null;
             /** Version No */
             version_no: number;
@@ -5714,7 +5796,7 @@ export interface components {
         };
         /**
          * WorksheetLayoutOut
-         * @description 這份工時表釘住的設置版本。SKU 還沒有任何設置時 layout 為 null。
+         * @description 這份工時表釘住的設置版本。這份工時表還沒釘設置時 layout 為 null。
          */
         WorksheetLayoutOut: {
             /**
@@ -9357,6 +9439,8 @@ export interface operations {
                 actor?: string | null;
                 /** @description 精確比對 action（approve/promote/publish/retire…） */
                 action?: string | null;
+                /** @description 排除這些 action（可重複，最多 20 個、每個最長 64 字元）；資料不刪，只是不回傳（例：precedence_layout_save） */
+                exclude_action?: string[] | null;
                 /** @description created_at >= from_dt */
                 from_dt?: string | null;
                 /** @description created_at <= to_dt */
@@ -10827,6 +10911,37 @@ export interface operations {
             };
         };
     };
+    list_worksheet_layouts_api_v2_worksheets__worksheet_id__layouts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LayoutVersionListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_layout_api_v2_layouts__layout_id__get: {
         parameters: {
             query?: never;
@@ -10858,12 +10973,12 @@ export interface operations {
             };
         };
     };
-    open_layout_session_api_v2_skus__sku_id__layout_sessions_post: {
+    open_layout_session_api_v2_worksheets__worksheet_id__layout_sessions_post: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                sku_id: string;
+                worksheet_id: string;
             };
             cookie?: never;
         };
@@ -10893,12 +11008,12 @@ export interface operations {
             };
         };
     };
-    close_layout_session_api_v2_skus__sku_id__layout_sessions__session_id__delete: {
+    close_layout_session_api_v2_worksheets__worksheet_id__layout_sessions__session_id__delete: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                sku_id: string;
+                worksheet_id: string;
                 session_id: string;
             };
             cookie?: never;
@@ -10923,12 +11038,12 @@ export interface operations {
             };
         };
     };
-    capture_layout_api_v2_skus__sku_id__layouts_capture_post: {
+    capture_layout_api_v2_worksheets__worksheet_id__layouts_capture_post: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                sku_id: string;
+                worksheet_id: string;
             };
             cookie?: never;
         };
@@ -10945,6 +11060,100 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaptureOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    open_layout_session_sku_moved_api_v2_skus__sku_id__layout_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sku_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    close_layout_session_sku_moved_api_v2_skus__sku_id__layout_sessions__session_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sku_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    capture_layout_sku_moved_api_v2_skus__sku_id__layouts_capture_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sku_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
