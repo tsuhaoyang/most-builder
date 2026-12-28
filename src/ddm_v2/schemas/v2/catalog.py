@@ -77,6 +77,7 @@ class WorksheetSummaryOut(BaseModel):
     status: str
     analyst: str | None
     model_label: str | None
+    has_layout: bool = False  # 這份工時表是否已釘工作站設置
 
 
 class WorksheetCreateOut(BaseModel):

@@ -5766,6 +5766,41 @@ export interface components {
                 [key: string]: number;
             };
         };
+        /**
+         * WorksheetCloneIn
+         * @description 另存新版（ADR-047 D3）。`carry`＝沿用上一版的工作站設置（預設）；`fresh`＝從 DSX 預設工作站重新開始。
+         */
+        WorksheetCloneIn: {
+            /**
+             * Layout Mode
+             * @default carry
+             * @enum {string}
+             */
+            layout_mode: "carry" | "fresh";
+        };
+        /**
+         * WorksheetCloneOut
+         * @description 另存新版的回應。`layout_mode`＝實際結果（來源沒有設置時要求 carry 也回 fresh）。
+         */
+        WorksheetCloneOut: {
+            /** New Worksheet Id */
+            new_worksheet_id: string;
+            /** Version No */
+            version_no: string;
+            /** Status */
+            status: string;
+            /** Source Version No */
+            source_version_no: string;
+            /** Revision No */
+            revision_no: number;
+            /** Content Hash */
+            content_hash?: string | null;
+            /**
+             * Layout Mode
+             * @enum {string}
+             */
+            layout_mode: "carry" | "fresh";
+        };
         /** WorksheetCreateIn */
         WorksheetCreateIn: {
             /** Model Label */
@@ -5926,6 +5961,11 @@ export interface components {
             analyst: string | null;
             /** Model Label */
             model_label: string | null;
+            /**
+             * Has Layout
+             * @default false
+             */
+            has_layout: boolean;
         };
         /** XSlot */
         XSlot: {
@@ -6346,7 +6386,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WorksheetCloneIn"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -6354,9 +6398,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorksheetCloneOut"];
                 };
             };
             /** @description Validation Error */

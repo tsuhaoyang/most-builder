@@ -844,7 +844,8 @@ async def test_distance_uses_the_pinned_version_not_the_latest(client, db_sessio
     assert vid == str(v2.id) and d == pytest.approx(((100 - 40) ** 2 + 10**2) ** 0.5, abs=0.1)
 
 
-async def test_save_as_copy_keeps_the_same_layout_version(client, db_session, dsx):
+async def test_save_as_copy_gets_its_own_copy_of_the_layout_version(client, db_session, dsx):
+    """ADR-047 D3（步驟 4）：另存預設沿用上一版＝複製成新工時表版本自己的一份，不再共用同一版。"""
     sku, _ = await _sku(db_session)
     ws = await _ws(db_session, sku)
     v1 = (await _first_version(client, db_session, dsx, ws))["detail"]["version"]
@@ -854,8 +855,9 @@ async def test_save_as_copy_keeps_the_same_layout_version(client, db_session, ds
     r = await client.post(f"/api/v2/worksheets/{ws.id}/clone")
     assert r.status_code in (200, 201), r.text
     new_id = r.json()["new_worksheet_id"]
-    # 另存新檔（步驟 4 之前）仍沿用被另存那份釘住的版本
-    assert (await client.get(f"/api/v2/worksheets/{new_id}/layout")).json()["layout"]["version"]["id"] == v2["id"]
+    own = (await client.get(f"/api/v2/worksheets/{new_id}/layout")).json()["layout"]["version"]
+    assert own["id"] not in (v1["id"], v2["id"]) and own["scene_bytes"] == v2["scene_bytes"]
+    assert (own["version_no"], own["base_version_id"]) == (1, v2["id"])
 
 
 # ═════════ 審查修正（ADR-047 步驟 3a／3b） ═════════
@@ -917,8 +919,8 @@ async def test_approval_during_the_dsx_wait_blocks_opening_an_edit_session(clien
         LayoutSession.process_version_id == ws.process_version_id))).scalar_one() == 0
 
 
-async def test_cloned_draft_keeps_the_source_pin_and_can_open_view_capture_and_pin_its_own(client, db_session, dsx):
-    """clone 在步驟 4 前仍沿用來源釘版（其 process_version_id 是來源的）：預設底與 view 要能還原，擷取落在自己的工時表版本。"""
+async def test_cloned_draft_has_its_own_copy_and_can_open_view_capture_and_pin_its_own(client, db_session, dsx):
+    """clone（預設 carry）後新草稿釘在自己的複本：預設底與 view 要能還原，擷取接在複本之後（第 2 版）。"""
     sku, _ = await _sku(db_session)
     ws = await _ws(db_session, sku)
     v1 = (await _first_version(client, db_session, dsx, ws))["detail"]
@@ -929,10 +931,11 @@ async def test_cloned_draft_keeps_the_source_pin_and_can_open_view_capture_and_p
     r = await client.post(f"/api/v2/worksheets/{ws.id}/clone")
     assert r.status_code in (200, 201), r.text
     new_id = uuid.UUID(r.json()["new_worksheet_id"])
-    pinned = v1["version"]["id"]
-    assert await _pinned_id(client, new_id) == pinned
-    assert (await client.get(f"/api/v2/worksheets/{new_id}/layouts")).json()["versions"] == [], "清單只列自己的版本"
-    # 預設底＝自己釘的（來源的）版本
+    pinned = await _pinned_id(client, new_id)
+    assert pinned not in (None, v1["version"]["id"])
+    listed = (await client.get(f"/api/v2/worksheets/{new_id}/layouts")).json()["versions"]
+    assert [v["id"] for v in listed] == [pinned], "清單只列自己的版本（就是這份複本）"
+    # 預設底＝自己的複本
     r = await _open(client, new_id)
     assert r.status_code == 200 and r.json()["base_version_id"] == pinned, r.text
     sent = dsx.created[-1]["base"]
@@ -943,10 +946,12 @@ async def test_cloned_draft_keeps_the_source_pin_and_can_open_view_capture_and_p
     other = await _ws(db_session, sku)
     foreign = (await make_layout(db_session, sku.id, [("Z", "pick", (1, 1, 1))], worksheet_id=other.id))[0]
     assert (await _open(client, new_id, version=foreign.id)).status_code == 404
-    # 改釘到已釘的同一版：不驗歸屬、unchanged
+    # 來源（clone 前）的版本也不是這份的：404
+    assert (await _open(client, new_id, version=v1["version"]["id"])).status_code == 404
+    # 改釘到已釘的同一版：unchanged
     r = await client.post(f"/api/v2/worksheets/{new_id}/layout-version", json={"layout_version_id": pinned})
     assert r.status_code == 200 and r.json()["unchanged"] is True
-    # 擷取：新版落在自己的工時表版本，釘到自己的新版，歸區從來源釘版補帶
+    # 擷取：接在自己的複本之後成第 2 版，釘到它，歸區沿用
     dsx.zones[0]["center_cm"]["x"] = 71
     sid = (await _open(client, new_id)).json()["session_id"]
     r = await _capture(client, new_id, sid)
@@ -954,11 +959,10 @@ async def test_cloned_draft_keeps_the_source_pin_and_can_open_view_capture_and_p
     out = r.json()
     new_pv = (await db_session.execute(select(MostWorksheet.process_version_id).where(MostWorksheet.id == new_id))).scalar_one()
     assert out["detail"]["version"]["process_version_id"] == str(new_pv) != str(ws.process_version_id)
-    assert out["detail"]["version"]["version_no"] == 1 and out["based_on_latest"] is False
+    assert out["detail"]["version"]["version_no"] == 2 and out["based_on_latest"] is True
     assert out["detail"]["version"]["base_version_id"] == pinned
     assert (out["carried_assignments"], out["dropped_assignments"]) == (1, 0)
     assert await _pinned_id(client, new_id) == out["detail"]["version"]["id"]
-    assert await _pinned_id(client, ws.id) == pinned, "來源工時表不受影響"
 
 
 async def test_pinned_layout_with_null_worksheet_version_is_still_the_default_base(client, db_session, dsx):

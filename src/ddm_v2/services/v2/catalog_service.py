@@ -130,7 +130,8 @@ async def list_worksheets_by_sku(session: AsyncSession, sku_id: uuid.UUID) -> li
         if ws is None:
             continue
         out.append({"worksheet_id": ws.id, "version_no": pv.version_no, "status": pv.status,
-                    "analyst": ws.analyst, "model_label": ws.model_label})
+                    "analyst": ws.analyst, "model_label": ws.model_label,
+                    "has_layout": ws.layout_version_id is not None})  # 另存新版要不要問沿用／重來（ADR-047 D3）
     return out
 
 

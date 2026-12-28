@@ -1163,6 +1163,71 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(page.getByTestId('case-context-bar').getByText(/版本 v4/)).toBeVisible()
   })
 
+  async function openCloneDialog(page: Page, worksheets: unknown[], extra?: () => Promise<void>) {
+    await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT, worksheets)
+    await extra?.()
+    await gotoAndWait(page)
+    await clickNavAndWait(page, /工時表/)
+    await page.getByRole('button', { name: '＋ 新增工時表' }).click()
+    const dialog = page.getByRole('dialog', { name: '新增工時表' })
+    await dialog.getByTestId('new-ws-product').selectOption('p1')
+    await dialog.getByTestId('new-ws-sku').selectOption('sk1')
+    await dialog.getByTestId('new-ws-line').fill('L1 線')
+    return dialog
+  }
+
+  test('G-03-2c2: 另存新版 A／B：有設置時預設沿用；改成重新開始時請求帶 fresh', async ({ page }) => {
+    const bodies: unknown[] = []
+    page.on('request', (r) => { if (r.url().endsWith('/clone')) bodies.push(r.postDataJSON()) })
+    const dialog = await openCloneDialog(page, [{ ...MOCK_SKU_WORKSHEETS[0], has_layout: true }, MOCK_SKU_WORKSHEETS[2]])
+    await expect(dialog.getByTestId('new-ws-layout-none')).toHaveCount(0)
+    await expect(dialog.getByTestId('new-ws-layout-carry')).toBeChecked()
+    await expect(dialog.getByTestId('new-ws-layout-mode')).toContainText('沿用上一版的工作站設置')
+    await expect(dialog.getByTestId('new-ws-layout-mode')).toContainText('從 DSX 預設工作站重新開始')
+    await dialog.getByTestId('new-ws-layout-fresh').check()
+    await dialog.getByTestId('new-ws-clone').click()
+    await page.waitForLoadState('networkidle')
+    expect(bodies).toEqual([{ layout_mode: 'fresh' }])
+  })
+
+  test('G-03-2c3: 另存新版不動單選＝帶 carry', async ({ page }) => {
+    const bodies: unknown[] = []
+    page.on('request', (r) => { if (r.url().endsWith('/clone')) bodies.push(r.postDataJSON()) })
+    const dialog = await openCloneDialog(page, [{ ...MOCK_SKU_WORKSHEETS[0], has_layout: true }, MOCK_SKU_WORKSHEETS[2]])
+    await dialog.getByTestId('new-ws-clone').click()
+    await page.waitForLoadState('networkidle')
+    expect(bodies).toEqual([{ layout_mode: 'carry' }])
+  })
+
+  test('G-03-2c5: 選重新開始後換 SKU：單選回到預設沿用，請求帶 carry', async ({ page }) => {
+    const bodies: unknown[] = []
+    page.on('request', (r) => { if (r.url().endsWith('/clone')) bodies.push(r.postDataJSON()) })
+    const withLayout = [{ ...MOCK_SKU_WORKSHEETS[0], has_layout: true }, MOCK_SKU_WORKSHEETS[2]]
+    const dialog = await openCloneDialog(page, withLayout, async () => {
+      // 後註冊的路由優先：SKU 清單多一個 sk2，其工時表同樣有設置
+      await page.route(/\/api\/v2\/skus\?/, (route) => route.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify([
+          { id: 'sk1', product_id: 'p1', sku_code: 'SKU001', name_zh: '機種一', name_en: null, is_active: true },
+          { id: 'sk2', product_id: 'p1', sku_code: 'SKU002', name_zh: '機種二', name_en: null, is_active: true }]) }))
+      await page.route(/\/api\/v2\/skus\/sk2\/worksheets/, (route) => route.fulfill({ status: 200,
+        contentType: 'application/json', body: JSON.stringify(withLayout) }))
+    })
+    await dialog.getByTestId('new-ws-layout-fresh').check()
+    await expect(dialog.getByTestId('new-ws-layout-fresh')).toBeChecked()
+    await dialog.getByTestId('new-ws-sku').selectOption('sk2')
+    await dialog.getByTestId('new-ws-line').fill('L1 線')
+    await expect(dialog.getByTestId('new-ws-layout-carry')).toBeChecked()
+    await dialog.getByTestId('new-ws-clone').click()
+    await page.waitForLoadState('networkidle')
+    expect(bodies).toEqual([{ layout_mode: 'carry' }])
+  })
+
+  test('G-03-2c4: 來源沒有設置時不顯示單選，只說新版也要到 DSX 擺放', async ({ page }) => {
+    const dialog = await openCloneDialog(page, [MOCK_SKU_WORKSHEETS[0], MOCK_SKU_WORKSHEETS[2]])
+    await expect(dialog.getByTestId('new-ws-layout-mode')).toHaveCount(0)
+    await expect(dialog.getByTestId('new-ws-layout-none')).toHaveText('來源還沒有工作站設置，新版也需要到 DSX 擺放。')
+  })
+
   test('G-03-2d2: 較舊的草稿＋較新的核准版 → 預設從核准版複製，另可繼續較舊草稿', async ({ page }) => {
     const mixed = [
       { worksheet_id: 'ws-201', version_no: 'v1', status: 'draft', analyst: null, model_label: null },

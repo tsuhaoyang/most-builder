@@ -728,8 +728,13 @@ async def publish_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, acto
     return await _version_info(session, worksheet_id)
 
 
-async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor: str | None = None) -> dict[str, Any]:
-    """另存新檔：深拷貝 version+worksheet+rows+cycles+level → 新 draft 版本。"""
+async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor: str | None = None,
+                          layout_mode: str = "carry") -> dict[str, Any]:
+    """另存新檔：深拷貝 version+worksheet+rows+cycles+level → 新 draft 版本。
+
+    `layout_mode`（ADR-047 D3）：`carry` 把來源釘的設置複製成新版自己的一份（來源沒有設置時等同 fresh）；
+    `fresh` 不帶設置、歸區、預設治具，並清掉自動算出（confirmed）的距離狀態，保留人填的（manual、not_applicable）。
+    """
     ws = await session.get(MostWorksheet, worksheet_id)
     if ws is None:
         raise WorksheetNotFound(str(worksheet_id))
@@ -739,7 +744,8 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
     version_no = await next_version_no(session, pv.sku_id)
 
     new_pv = ProcessVersion(id=uuid.uuid4(), sku_id=pv.sku_id, version_no=version_no,
-                            status="draft", source_version_id=pv.id, created_by=actor)
+                            status="draft", source_version_id=pv.id, created_by=actor,
+                            owner_employee_no=actor)  # ADR-047 D4：另存的人是新版的擁有者
     new_ws = MostWorksheet(id=uuid.uuid4(), process_version_id=new_pv.id, model_label=ws.model_label,
                            analyst=ws.analyst, study_date=ws.study_date, default_rule_set_id=ws.default_rule_set_id,
                            modeling_policy_version_id=ws.modeling_policy_version_id,
@@ -748,13 +754,18 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
                            revision_no=1, content_hash=None,
                            distance_check_required=ws.distance_check_required,
                            precedence_mode=ws.precedence_mode,  # 畫面位置在下面換成新列 id 後補上
-                           # 另存新檔沿用同一版 SKU 設置（距離與歸區的依據不變）
-                           layout_version_id=ws.layout_version_id,
-                           default_fixture_zone_id=ws.default_fixture_zone_id,  # 同一版設置的預設治具（ADR-043 D2）
+                           layout_version_id=None, default_fixture_zone_id=None,  # carry 時在下面釘到自己的複本
                            last_edited_by=actor, last_edited_at=datetime.now(timezone.utc))
     session.add(new_pv)
     session.add(new_ws)
     await session.flush()
+    carry = layout_mode == "carry" and ws.layout_version_id is not None
+    if carry:  # 新版自己的一份設置（與版本同交易）；預設治具依區域編號帶過去（ADR-043 D2）
+        from ddm_v2.services.v2 import layout_service as layout
+
+        new_ws.layout_version_id, new_ws.default_fixture_zone_id = await layout.copy_version_for_clone(
+            session, ws.layout_version_id, new_pv.id, ws.default_fixture_zone_id)
+        await session.flush()
 
     wrs = (await session.execute(select(WiRow).where(WiRow.worksheet_id == worksheet_id).order_by(WiRow.seq_no))).scalars().all()
     # 來源版本指到的詞彙之後被合併或改類別另建（ADR-043）：新草稿改指保留者，格位放不下保留者的類別時沿用原值
@@ -785,7 +796,9 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
                           tool_vocab_id=_vid("tool_vocab_id", wr.tool_vocab_id),
                           component_vocab_id=_vid("component_vocab_id", wr.component_vocab_id),
                           frequency=wr.frequency, simo_group_id=wr.simo_group_id,
-                          wi_group=wr.wi_group, distance_status=wr.distance_status,
+                          wi_group=wr.wi_group,
+                          # fresh：距離依據沒了，系統算出並確認的（confirmed）回到未算；人填的保留（ADR-047 Q8）
+                          distance_status=None if (not carry and wr.distance_status == "confirmed") else wr.distance_status,
                           provenance=wr.provenance, source_row_id=wr.id,
                           source_text=wr.source_text, source_group_key=wr.source_group_key,
                           source_row_no=wr.source_row_no))
@@ -827,6 +840,7 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
         "source_version_no": pv.version_no,
         "revision_no": 1,
         "content_hash": ch,
+        "layout_mode": "carry" if carry else "fresh",  # 實際結果：來源沒有設置時 carry 會是 fresh
     }
 
 
