@@ -35,6 +35,8 @@ const errorsEn: ErrorCatalog = {
     motion_template: 'You do not have permission to {{action}} this motion template',
   },
   UNAUTHORIZED: 'You are not signed in, or authentication failed',
+  CSRF_REJECTED: 'The request origin check failed; reload the page and try again',
+  USER_NOT_PROVISIONED: 'Your account is not activated yet; contact an administrator',
   // ── Conflict (CONFLICT) ─────────────────────────────────────────────────
   CONFLICT: {
     default: 'Resource conflict; the operation could not be completed',

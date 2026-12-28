@@ -148,3 +148,9 @@ worksheet → SKU → Product → Site 解析出 `site_id`，檢查 `site_id ∈
 3. **provenance 敏感度升級**：`source_module_*` 或客戶專屬製程被認定為機密資訊 → 至少對非同 site 者做欄位級遮蔽或升級 C。
 4. **有人再度提交半套 ownership check**：出現「只掛部分端點的 owner/created_by 檢查」PR → 這是本 ADR 明令避免的假安全，退回並引用本 ADR。
 5. **site_ids 開始被其它功能使用**：一旦 site_ids 進入任何存取決策，讀取側應同步納入同一 scoping 模型，避免半套隔離。
+
+---
+
+## 追記（2026-12-28，簡易登入，依審查建議，Howard 授權）
+
+[ADR-048](ADR-048-simple-employee-login.md) 新增 `DDM_AUTH_MODE=simple`（員編登入、無密碼、須已開通、不 JIT）。本 ADR 的存取模型（讀取開放、寫入看角色）不變；只是「現在是誰」多一種來源。無密碼表示身分是自己宣告的，只適合內網；平台整合後由完整 RBAC／ABAC 取代。

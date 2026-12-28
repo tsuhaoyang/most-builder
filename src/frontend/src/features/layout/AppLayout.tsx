@@ -3,7 +3,9 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Sidebar } from './Sidebar'
 import { LocaleSwitcher } from './LocaleSwitcher'
+import { useQueryClient } from '@tanstack/react-query'
 import type { Me } from '../../shared/auth/useMe'
+import { logout, useAuthMe } from '../../shared/auth/useSession'
 
 interface AppLayoutProps {
   activeTab: string
@@ -33,6 +35,8 @@ export function AppLayout({
 }: AppLayoutProps) {
   const [mobileOpen, setMobileOpen] = useState(false)
   const { t } = useTranslation()
+  const qc = useQueryClient()
+  const { data: auth } = useAuthMe()
 
   return (
     <div
@@ -64,6 +68,11 @@ export function AppLayout({
             {me?.employee_no ?? '…'}
             {me ? ` · ${me.roles.join(',') || 'viewer'}` : ''}
           </span>
+          {auth?.session_login && (
+            <button className="text-xs text-white/80 hover:text-white underline" onClick={() => void logout(qc)}>
+              {t('header.logout')}
+            </button>
+          )}
         </div>
       </header>
 

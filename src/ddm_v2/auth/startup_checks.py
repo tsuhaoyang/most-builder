@@ -90,7 +90,30 @@ def _warn_if_dev_identity_override() -> None:
     )
 
 
+def _warn_if_simple_login() -> None:
+    """`DDM_AUTH_MODE=simple`（ADR-048）：員編登入沒有密碼，身分是自己宣告的 → WARNING。
+
+    simple＋`AUTH_DEV_USER`＋ENV 不是明確的 development → 拒絕啟動。
+    production 沒設 `DDM_SESSION_SECRET` 直接拒絕啟動（RuntimeError；cookie 簽章密鑰不可是每次重啟的隨機值）。
+    """
+    if os.getenv("DDM_AUTH_MODE", "gateway").lower() != "simple":
+        return
+    from ddm_v2.auth.session import SECRET_ENV, get_secret
+
+    dev_user = (os.getenv(DEV_USER_ENV) or "").strip()
+    if dev_user and os.getenv("ENV", "").strip().lower() != "development":
+        raise RuntimeError(f"DDM_AUTH_MODE=simple 且 {DEV_USER_ENV} 有值：只有 ENV=development 才允許"
+                           "（否則等於免登入的後門），請移除它或明確設 ENV=development")
+    get_secret()  # production 且缺密鑰 → RuntimeError；非 production 會警告並用進程內隨機密鑰
+    logger.warning(
+        "DDM_AUTH_MODE=simple：員工編號登入**沒有密碼**，身分是使用者自己宣告的；只有「員編已由管理者開通」"
+        "這一道關卡。只適合內網，port 不可對外；對外請改用 gateway/verify 或平台整合後的完整 RBAC。"
+        "session 簽章密鑰由 %s 提供。", SECRET_ENV,
+    )
+
+
 def warn_if_identity_config_insecure() -> None:
     """所有入口（`create_app()` 與任何自組 app 的 script）都必須呼叫的啟動期告警。"""
     _warn_if_gateway_trust_unconfirmed()
     _warn_if_dev_identity_override()
+    _warn_if_simple_login()

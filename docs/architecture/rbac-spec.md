@@ -226,3 +226,12 @@ JIT：第一次出現的員工編號 → 自動建一筆 **viewer**（無 MOST �
 ---
 
 *本規格為動工依據；先建「本地授權 + GatewayHeaderProvider/DevProvider + 守門」骨架（dev override 可離線測），部署到 Traefik 後即生效。*
+
+---
+
+## 追記（2026-12-28，簡易登入，依審查建議，Howard 授權）
+
+- 認證來源新增 **simple** 模式（`DDM_AUTH_MODE=simple`，[ADR-048](../decisions/ADR-048-simple-employee-login.md)）：員編登入、無密碼、簽章 HttpOnly cookie；員編須已由 admin 開通（`POST /api/v2/admin/users`，角色含 `viewer`），不 JIT。身分解析順序 `AUTH_DEV_USER` → cookie，**不讀 `X-Username`**。
+- `DDM_AUTH_JIT=off` 可在 gateway／verify 模式關閉 JIT（預設行為不變）。
+- 新端點：`POST /api/v2/auth/login`、`POST /api/v2/auth/logout`、`GET /api/v2/auth/me`（登入與 logout 不需角色；`me` 未登入 401）。
+- 角色階層、權限矩陣、`app_users` 模型不變。已知限制：無密碼＝身分自己宣告，只適合內網。

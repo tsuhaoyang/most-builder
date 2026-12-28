@@ -47,3 +47,21 @@ class AppUserOut(BaseModel):
     roles: list[str]
     site_ids: list[uuid.UUID]
     is_active: bool
+    created: bool | None = None  # 僅 POST /admin/users：True＝新建；False＝更新既有員編
+    reactivated: bool | None = None  # 僅 POST /admin/users：True＝原本停用、這次重新啟用
+
+
+class LoginIn(BaseModel):
+    """`POST /api/v2/auth/login`（ADR-048）：只有員工編號，沒有密碼。"""
+    employee_no: str = Field(min_length=1, max_length=64)
+
+
+class AuthMeOut(BaseModel):
+    """`GET /api/v2/auth/me`／`POST /api/v2/auth/login` 回應。
+
+    `session_login`：True＝身分來自簡易登入 cookie（頁首才顯示「登出」）；dev／gateway／verify 為 False。
+    """
+    employee_no: str
+    roles: list[str]
+    display_name: str | None
+    session_login: bool

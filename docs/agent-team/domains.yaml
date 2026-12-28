@@ -616,6 +616,7 @@ domains:
       - "src/ddm_v2/services/v2/audit_service.py"
       - "src/ddm_v2/services/v2/outbox_service.py"
       - "src/ddm_v2/api/routes/v2/admin_users.py"
+      - "src/ddm_v2/api/routes/v2/auth_session.py"
       - "src/ddm_v2/api/routes/v2/audit_log.py"
       - "src/ddm_v2/api/routes/v2/search.py"
       - "src/ddm_v2/models/v2/auth.py"
@@ -625,6 +626,7 @@ domains:
       - "src/ddm_v2/schemas/v2/audit.py"
       - "src/ddm_v2/search/**"
       - "src/frontend/src/features/users/**"
+      - "src/frontend/src/features/auth/**"
       - "src/frontend/src/features/layout/**"
       - "src/frontend/src/features/dashboard/**"
       - "src/frontend/src/shared/api/**"
@@ -633,6 +635,12 @@ domains:
       # e2e：角色可見性斷言（viewer 看不到使用者管理／DSX 入口、覆核頁權限）
       - "src/frontend/e2e/ux-compliance.spec.ts"
       - "src/frontend/e2e/i18n-review.spec.ts"
+      # ADR-048：簡易登入的前端流程與使用者管理新增（皆 mock）、後端登入測試
+      - "src/frontend/e2e/simple-login.spec.ts"
+      - "src/frontend/e2e/users-add.spec.ts"
+      - "tests/integration/test_simple_login.py"
+      - "tests/integration/test_admin_users.py"
+      - "tests/unit/test_session_cookie.py"
       # tests：outbox 的整合與單元測試（其餘 auth-rbac 測試不在此列）
       - "tests/integration/test_outbox_api.py"
       - "tests/unit/test_outbox.py"
@@ -647,11 +655,13 @@ domains:
     docs:
       - docs/decisions/ADR-019-worksheet-access-control.md
       - docs/architecture/rbac-spec.md
+      - docs/decisions/ADR-048-simple-employee-login.md
       - docs/decisions/ADR-027-domain-evolution-versioning-and-ai-readiness.md
       - docs/decisions/ADR-037-ai-service-integration.md
-    keywords: [auth, rbac, 權限, role, viewer, analyst, approver, ie, manager, admin, x-username, forwardauth, audit, 稽核, outbox]
+    keywords: [auth, rbac, 權限, role, viewer, analyst, approver, ie, manager, admin, x-username, forwardauth, audit, 稽核, outbox, login, 登入, 開通, simple, session, cookie]
     invariants:
       - 角色階層 viewer < analyst < approver < admin（程式 auth/deps.py ROLE_ORDER；口語 IE＝analyst、manager＝approver）；gateway 模式信任入站 X-Username，只綁 loopback（ADR-019、ADR-023 D7b）
+      - simple 模式（ADR-048）：員編登入無密碼、須已開通、不 JIT、不讀 X-Username；cookie 認證的狀態改變請求須帶 X-Requested-With 且 Origin 同源；只適合內網
       - shared/api/client.ts 是唯一 API 入口；shared/types/api.d.ts 由 OpenAPI 產生、不可手改
       - 編輯區全端點 analyst+，viewer 含 GET 都 403（ADR-038；rbac-spec 讀取例外）
       - 角色判斷只用 `CurrentUser.has` 或 `require_role`，不得另立角色表或比對角色字串；依角色分流（而非拒絕）的端點須在 rbac-spec 註明（例：`POST /worksheets/nl-draft`，viewer 得 200＋rule_based）
