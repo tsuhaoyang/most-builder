@@ -47,6 +47,10 @@ const errorsZh: ErrorCatalog = {
     rule_set: '規則版本代碼已存在：{{rule_set_code}}',
     option: '字典選項衝突：{{id}}',
     project: '專案衝突：{{project_code}}',
+    sku: '這個 SKU 代碼已經存在，請改用別的代碼',
+    last_admin: '至少要保留一位啟用中的管理者，不能把最後一位降權或停用',
+    cannot_remove_own_admin: '不能拿掉自己的管理者角色，請另一位管理者幫你調整',
+    cannot_deactivate_self: '不能停用自己的帳號，請另一位管理者幫你調整',
   },
   VALIDATION_ERROR: '資料驗證失敗',
   BAD_REQUEST: '請求格式不正確',
@@ -74,12 +78,13 @@ const errorsZh: ErrorCatalog = {
   SYNONYM_PRIORITY_COLLISION: '同義詞優先序衝突',
   OPTION_CODE_NOT_FOUND: '找不到字典選項代碼',
   // ── Level System 驗證 ──────────────────────────────────────────────────
-  LEVEL_POLICY_MISMATCH: 'Level 政策不一致',
-  LEVEL_VALIDATION_FAILED: 'Level System 驗證未通過',
-  LEVEL_VALIDATION_REQUIRED: '需先通過 Level System 驗證',
+  LEVEL_POLICY_MISMATCH: '這份工時表的工序關係規則和系統現行的不一致，請聯絡管理者',
+  LEVEL_VALIDATION_FAILED: '工序關係有問題，不能核准。請到步驟 5「工序關係」看哪裡要改，改完按「儲存」再核准',
+  LEVEL_VALIDATION_REQUIRED: '工序關係還沒整理好。請到步驟 5「工序關係」確認後按「儲存」，再回來核准',
   // ── 距離完成檢查（ADR-038 D6）──────────────────────────────────────────
+  WORKSHEET_EMPTY: '工時表還沒有任何動作，不能核准。請先到步驟 2 輸入動作，並在步驟 4 寫入工時表',
   WORKSHEET_NOT_LATEST: '這不是該線別的最新版，只能核准最新版（目前最新是 {{latest_version_no}}）',
-  DISTANCE_STATUS_MISSING: '有列尚未標示距離狀態，無法核准',
+  DISTANCE_STATUS_MISSING: '有動作還沒標距離狀態，不能核准。請到步驟 4「距離」處理',
   // ── 候選物件（ADR-040 D2）────────────────────────────────────────────
   VOCAB_CANDIDATE_OTHER_SKU: '有列用到別的 SKU 的候選物件，請重新選擇物件',
   VOCAB_MERGE_INVALID: '只能把候選物件合併到相容類別的正式詞彙（零件與地點可互併；工具只併工具；手只併手）',

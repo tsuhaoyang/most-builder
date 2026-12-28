@@ -9,9 +9,10 @@ import json
 import uuid
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ConflictError, ValidationError
 from ddm_v2.models.v2.level_validation import LevelValidationRun
 from ddm_v2.models.v2.policy import LevelPolicyVersion
@@ -189,6 +190,14 @@ async def assert_publishable(session: AsyncSession, worksheet_id: uuid.UUID) -> 
     ws = await session.get(MostWorksheet, worksheet_id)
     if ws is None:
         raise WorksheetNotFound(str(worksheet_id))
+
+    # 空工時表沒有可驗證的內容：先講白話原因，不落到任何 Level／前置圖錯誤（含留著的舊失敗 run）。
+    # 直接數 wi_rows；explicit 模式的 load_level_rows 恆空，不能拿來判斷。
+    row_count = (
+        await session.execute(select(func.count()).select_from(WiRow).where(WiRow.worksheet_id == worksheet_id))
+    ).scalar_one()
+    if row_count == 0:
+        raise ConflictError("工時表還沒有任何動作，無法核准", detail={"code": ErrorCode.WORKSHEET_EMPTY})
 
     # ADR-046：explicit 工時表沒有 R1–R9，改驗前置圖本身（環、atomic 跨 group、列不屬於本表…）
     from ddm_v2.services.v2.precedence_service import assert_explicit_graph_valid

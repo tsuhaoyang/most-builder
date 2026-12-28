@@ -1027,17 +1027,14 @@ async def test_provenance_read_back_after_instantiate(client):
 
 # ── ADR-019 Option A 迴歸測試 ──────────────────────────────────────────────
 
-async def test_viewer_can_read_any_worksheet(client):
-    """ADR-019 Option A: 任何已登入使用者（viewer）可讀 worksheet（讀=viewer+全開）。
-
-    迴歸防護：確保 ADR-019 Option A 決策不被回歸為 Option C（site scoping）或其他存取管控。
-    若日後改為 Option C，此測試應與 test_read_worksheet_idor_blocked_pending_adr 一同重構。
-    """
+async def test_viewer_cannot_read_others_draft_worksheet(client):
+    """ADR-047 D4（取代 ADR-019 Option A）；2026-12-29 Q2 改判：viewer 與 analyst 同規則，
+    讀不到別人的草稿工時表（404）；已核准／已退役人人可讀（見 test_worksheet_access.py）。"""
     ws_id = await _clone_demo_ws(client)
     # 用非擁有者的 viewer 身份讀取（ZZZMMVIEWER999 為 JIT viewer，與 worksheet 擁有者無關）
     h = {"X-Username": "ZZZMMVIEWER999"}
     r = await client.get(f"/api/v2/worksheets/{ws_id}", headers=h)
-    assert r.status_code == 200, r.text
+    assert r.status_code == 404, r.text
 
 
 # ── GAP-1 補充：approver gate 負向測試 ───────────────────────────────────────

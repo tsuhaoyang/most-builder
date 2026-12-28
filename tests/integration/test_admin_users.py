@@ -16,7 +16,10 @@ async def test_users_lifecycle_and_guards(client):
     assert (await client.patch(f"/api/v2/admin/users/{emp}", json={"roles": ["wizard"]})).status_code == 422
     # 不可移除自己的 admin / 停用自己
     assert (await client.patch("/api/v2/admin/users/IEC141289", json={"roles": ["analyst"]})).status_code == 409
-    assert (await client.patch("/api/v2/admin/users/IEC141289", json={"is_active": False})).status_code == 409
+    r = await client.patch("/api/v2/admin/users/IEC141289", json={"is_active": False})
+    assert r.status_code == 409
+    # 前端依 resource 顯示白話訊息（只有一位 admin 時先撞到 last_admin）
+    assert r.json()["error"]["detail"]["resource"] in {"cannot_deactivate_self", "last_admin"}
     assert (await client.patch("/api/v2/admin/users/NOPE_NOBODY", json={"roles": ["analyst"]})).status_code == 404
 
 

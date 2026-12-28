@@ -32,11 +32,11 @@ async def test_get_level_mode_with_bad_level_reports_issue_and_no_edges(client):
     assert g["mode"] == "level" and g["edges"] == [] and g["derive_issue"] == "E_LEVEL_DISCRETE_UNSUPPORTED"
 
 
-async def test_get_404_and_viewer_can_read(client):
+async def test_get_404_and_viewer_cannot_read_others_draft(client):
     assert (await client.get(f"/api/v2/worksheets/{uuid.uuid4()}/precedence")).status_code == 404
     ws = await _new_ws(client, [_gm(1)])
     r = await client.get(f"/api/v2/worksheets/{ws}/precedence", headers={"X-Username": "viewer_user"})
-    assert r.status_code == 200
+    assert r.status_code == 404  # Q2 改判（2026-12-29）：viewer 看不到別人的草稿
 
 
 # ── PUT ──
@@ -146,7 +146,7 @@ async def test_put_requires_analyst_and_existing_worksheet(client):
     ws = await _new_ws(client, [_gm(1)])
     g = await _get(client, ws)
     r = await _put(client, ws, _put_body(g), headers={"X-Username": "viewer_user"})
-    assert r.status_code == 403
+    assert r.status_code == 404  # Q2 改判：守門先於角色門檻
     r = await client.put(f"/api/v2/worksheets/{uuid.uuid4()}/precedence", json=_put_body(g))
     assert r.status_code == 404
 
@@ -196,7 +196,7 @@ async def test_layout_validation_and_permission(client):
     assert bad.status_code == 422
     viewer = await client.put(f"/api/v2/worksheets/{ws}/precedence/layout", json={"layout": {"cards": {}}},
                               headers={"X-Username": "viewer_user"})
-    assert viewer.status_code == 403
+    assert viewer.status_code == 404  # Q2 改判：守門先於角色門檻
     assert (await client.put(f"/api/v2/worksheets/{uuid.uuid4()}/precedence/layout",
                              json={"layout": {"cards": {}}})).status_code == 404
 

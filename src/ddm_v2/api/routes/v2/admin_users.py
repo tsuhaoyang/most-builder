@@ -68,7 +68,7 @@ async def _ensure_admin_remains(session: AsyncSession, u: AppUser, *, stays_admi
         AppUser.is_active.is_(True), AppUser.roles.contains(["admin"]), AppUser.employee_no != emp))).scalar_one()
     if n < 1:
         raise ConflictError("不可移除最後一位啟用中的 admin", detail={"code": ErrorCode.CONFLICT,
-                                                                 "reason": "last_admin"})
+                                                                 "reason": "last_admin", "resource": "last_admin"})
 
 
 @router.get("/users", response_model=list[AppUserOut])
@@ -87,7 +87,7 @@ async def upsert_user(payload: AppUserUpsertIn, session: AsyncSession = Depends(
     roles = _norm_roles(payload.roles)
     if emp == actor.employee_no and "admin" not in roles:
         raise ConflictError("不可移除自己的 admin 角色", detail={"code": ErrorCode.CONFLICT,
-                                                          "reason": "cannot_remove_own_admin"})
+                                                          "reason": "cannot_remove_own_admin", "resource": "cannot_remove_own_admin"})
     await _check_site_ids(session, payload.site_ids)
     u = (await session.execute(select(AppUser).where(AppUser.employee_no == emp).with_for_update())).scalar_one_or_none()
     created = u is None
@@ -126,7 +126,7 @@ async def patch_user(employee_no: str, payload: AppUserPatchIn, session: AsyncSe
         # 防呆：不可移除自己的 admin（避免鎖死）
         if u.employee_no == actor.employee_no and "admin" not in payload.roles:
             raise ConflictError("不可移除自己的 admin 角色", detail={"code": ErrorCode.CONFLICT,
-                                                              "reason": "cannot_remove_own_admin"})
+                                                              "reason": "cannot_remove_own_admin", "resource": "cannot_remove_own_admin"})
         u.roles = payload.roles
     if payload.site_ids is not None:
         u.site_ids = payload.site_ids
@@ -135,7 +135,7 @@ async def patch_user(employee_no: str, payload: AppUserPatchIn, session: AsyncSe
     if payload.is_active is not None:
         if u.employee_no == actor.employee_no and payload.is_active is False:
             raise ConflictError("不可停用自己", detail={"code": ErrorCode.CONFLICT,
-                                                    "reason": "cannot_deactivate_self"})
+                                                    "reason": "cannot_deactivate_self", "resource": "cannot_deactivate_self"})
         u.is_active = payload.is_active
     await session.flush()
     audit_logger.info("app_user patch: actor=%s employee_no=%s changes=%s", actor.employee_no, u.employee_no,

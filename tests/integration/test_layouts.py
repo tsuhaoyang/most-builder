@@ -288,14 +288,15 @@ async def test_roles_for_sessions_and_reading_versions(client, db_session, dsx):
     ws = await _ws(db_session, sku)
     v1 = (await _first_version(client, db_session, dsx, ws))["detail"]["version"]
     viewer = await _user(client, None)
-    assert (await _open(client, ws.id, headers=viewer)).status_code == 403, "調整要 analyst"
-    assert (await _open(client, ws.id, mode="view", version=v1["id"], headers=viewer)).status_code == 200
+    # viewer 看不到別人的草稿（Q2 改判 2026-12-29）：這份草稿的所有 layout 端點都是 404，守門先於角色門檻
+    assert (await _open(client, ws.id, headers=viewer)).status_code == 404
+    assert (await _open(client, ws.id, mode="view", version=v1["id"], headers=viewer)).status_code == 404
     assert (await client.get(f"/api/v2/skus/{sku.id}/layouts", headers=viewer)).status_code == 200
-    assert (await client.get(f"/api/v2/layouts/{v1['id']}", headers=viewer)).status_code == 200
-    assert (await _capture(client, ws.id, "s-1", headers=viewer)).status_code == 403
-    assert (await _close(client, ws.id, "s-1", headers=viewer)).status_code == 403
+    assert (await client.get(f"/api/v2/layouts/{v1['id']}", headers=viewer)).status_code == 404
+    assert (await _capture(client, ws.id, "s-1", headers=viewer)).status_code == 404
+    assert (await _close(client, ws.id, "s-1", headers=viewer)).status_code == 404
     assert (await client.post(f"/api/v2/worksheets/{ws.id}/layout-version", headers=viewer,
-                              json={"layout_version_id": v1["id"]})).status_code == 403
+                              json={"layout_version_id": v1["id"]})).status_code == 404
 
 
 async def test_dsx_failures_on_open_are_distinct(client, db_session, dsx, monkeypatch):

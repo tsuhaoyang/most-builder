@@ -17,11 +17,11 @@ def _u(role: str | None) -> CurrentUser:
 # (角色, status, owner) → 可見
 TABLE = [
     # draft、自己擁有
-    ("admin", "draft", ME, True), ("approver", "draft", ME, True), ("analyst", "draft", ME, True), (None, "draft", ME, True),
+    ("admin", "draft", ME, True), ("approver", "draft", ME, True), ("analyst", "draft", ME, True), (None, "draft", ME, True),  # viewer 自己的（實際不會有）
     # draft、別人擁有
     ("admin", "draft", OTHER, True), ("approver", "draft", OTHER, True),
     ("analyst", "draft", OTHER, False),
-    (None, "draft", OTHER, True),  # viewer 可讀全部草稿（寫入由角色門檻擋）
+    (None, "draft", OTHER, False),  # viewer 同 analyst：不讀別人的草稿（2026-12-29 Q2 改判）
     # draft、擁有者 NULL（舊資料）
     ("admin", "draft", None, True), ("approver", "draft", None, True),
     ("analyst", "draft", None, False), (None, "draft", None, False),
@@ -48,7 +48,7 @@ def test_multi_role_user_uses_highest_role():
 
 @pytest.mark.parametrize("role,expect", [
     ("admin", "true"), ("approver", "true"),
-    ("analyst", "owner_employee_no = "), (None, "owner_employee_no IS NOT NULL"),
+    ("analyst", "owner_employee_no = "), (None, "owner_employee_no = "),
 ])
 def test_visibility_clause_shape_follows_the_same_rule(role, expect):
     sql = str(visibility_clause(_u(role)).compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))

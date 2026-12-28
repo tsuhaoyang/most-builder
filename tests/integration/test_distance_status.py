@@ -294,6 +294,6 @@ async def test_roles(client, db_session):
     r = await client.put(f"/api/v2/worksheets/{ws.id}",
                          json={"rows": [_save_row(str(uuid.uuid4()), 1, rs.code, distance_status="manual")]},
                          headers=viewer)
-    assert r.status_code == 403, r.text
+    assert r.status_code == 404, r.text  # viewer 看不到別人的草稿（Q2 改判 2026-12-29）；守門先於角色門檻
     p = await client.post(f"/api/v2/worksheets/{ws.id}/publish", headers=analyst)
     assert p.status_code == 403, p.text

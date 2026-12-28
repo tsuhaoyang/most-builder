@@ -185,11 +185,12 @@ async def test_roles(client, db_session):
     ws = await _ws(db_session, sku)
     await make_layout(db_session, sku.id, [("Z1", "pick", (1, 2, 3))])
     viewer = await _user(client, None)
-    assert (await client.get(f"/api/v2/worksheets/{ws.id}/object-zones", headers=viewer)).status_code == 200
-    assert (await client.get(f"/api/v2/worksheets/{ws.id}/objects", headers=viewer)).status_code == 200
+    # viewer 看不到別人的草稿（Q2 改判 2026-12-29）：讀寫都是 404，守門先於角色門檻
+    assert (await client.get(f"/api/v2/worksheets/{ws.id}/object-zones", headers=viewer)).status_code == 404
+    assert (await client.get(f"/api/v2/worksheets/{ws.id}/objects", headers=viewer)).status_code == 404
     r = await client.put(f"/api/v2/worksheets/{ws.id}/object-zones", headers=viewer,
                          json={"items": [{"vocab_item_id": str(uuid.uuid4()), "zone_id": None}]})
-    assert r.status_code == 403
+    assert r.status_code == 404
 
 
 # ═════════ migration、不可變 ═════════

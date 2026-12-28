@@ -88,7 +88,12 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const [saveMsg, setSaveMsg] = useState('')
   // ADR-035 D10 F7：新列的「作業」（wi_group）名稱；add() 帶入並保留（連續加同一作業的多列）
   const [curWiGroup, setCurWiGroup] = useState('')
-  const editable = canEdit(me)
+  // 已核准／已退役的工時表只能看（要改請另存新版）；editable＝能不能寫入，下面所有寫入鈕都看它
+  const status = wsData?.status
+  const locked = status === 'approved' || status === 'retired'
+  const roleCanEdit = canEdit(me)
+  const editable = roleCanEdit && !locked
+  const lockedNote = roleCanEdit && locked ? t(`cases.page.locked.${status}`) : undefined
   // ── [ADR-038] 工作區：輸入方式、正在編輯的草稿 ───────────────────────────────
   const [inputMode, setInputMode] = useState<InputMode>('manual')
   const setStep = useWorkspace(s => s.setWorksheetStep)
@@ -314,6 +319,9 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
 
       {/* ═══ [ADR-023 §3.4-4] 下架規則版本警示（工序表情境頂部）═══ */}
       {step <= 4 && <RetiredRuleSetBadge drs={wsData?.default_rule_set} />}
+      {lockedNote && (step === 3 || step === 4) && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="ws-locked-note-top">{lockedNote}</p>
+      )}
 
       {/* 右側抽屜不隨步驟卸載：切步驟不會悄悄丟掉沒套用的修改（關閉、切列時才問） */}
       {activeWs && drawer?.kind === 'draft' && (
@@ -325,7 +333,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer} onDirtyChange={onDrawerDirty} />
       )}
       {/* ═══ ADR-041 步驟 1：工作站（DSX 調整畫面、擷取設置、歷史版本）═══ */}
-      {step === 1 && activeWs && <StationStep worksheetId={activeWs} editable={editable} />}
+      {step === 1 && activeWs && <StationStep worksheetId={activeWs} editable={roleCanEdit} lockedNote={lockedNote} />}
 
       {/* ═══ ADR-041 步驟 3：物件歸區（歸區後自動算 A、B）═══ */}
       {step === 3 && activeWs && (<>
@@ -357,6 +365,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           <UploadInput worksheetId={activeWs} ruleSetCode={wsData?.default_rule_set?.code ?? opts.code} />
         )}
 
+        {/* 手動編輯器只在「手動」分頁顯示（單句、整份上傳不顯示）；唯讀時也顯示（停用），內容一直掛著不遺失 */}
+        <div className={editable && inputMode !== 'manual' ? 'hidden' : 'space-y-3'} data-testid="manual-editor">
         {/* ADR-040 V4：交錯句型列＋摘要列（舊「MOST 工作台」的版面）；格位內容仍由下方格位視窗編輯 */}
         <h2 className="font-semibold">{t('workbench.wiEditor.editorTitle')}</h2>
         <CycleEditor cur={cur} setCur={setCur} opts={opts} vocab={vocab} editable={editable}
@@ -384,7 +394,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           </span>
           {editable && <button onClick={saveAsTemplate} className="px-2 py-1.5 border rounded">{t('workbench.wiEditor.saveAsTemplate')}</button>}
           <button disabled={!editable || tmu == null || createDrafts.isPending} onClick={add}
-            data-testid="editor-add"
+            data-testid="editor-add" title={lockedNote ?? (roleCanEdit ? undefined : t('workbench.wiEditor.noEditPermission'))}
             className="px-3 py-1.5 bg-blue-600 text-white rounded-lg disabled:opacity-40">
             {t('workbench.drafts.addToDrafts')}
           </button>
@@ -393,7 +403,9 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           <p role="status" data-testid="editor-msg"
             className={`text-xs ${editorMsg.kind === 'ok' ? 'text-emerald-700' : 'text-red-600'}`}>{editorMsg.text}</p>
         )}
-        {!editable && <p className="text-xs text-amber-600">{t('workbench.wiEditor.noEditPermission')}</p>}
+        </div>
+        {!roleCanEdit && <p className="text-xs text-amber-600">{t('workbench.wiEditor.noEditPermission')}</p>}
+        {lockedNote && <p className="text-xs text-amber-700" data-testid="ws-locked-note">{lockedNote}</p>}
       </div>
       {/* 步驟 2 下方只顯示這次輸入產生的列與解析結果（ADR-041 §2.4），整張表在步驟 4 */}
       {step === 2 && activeWs && <ParsedStep worksheetId={activeWs} />}

@@ -34,7 +34,10 @@ async def test_product_sku_worksheet_flow(client):
     sid = s.json()["id"]
     assert any(x["id"] == sid for x in (await client.get(f"/api/v2/skus?product_id={pid}")).json())
     # 重複 sku_code → 409
-    assert (await client.post("/api/v2/skus", json={"product_id": pid, "sku_code": f"UTSKU-{sfx}"})).status_code == 409
+    dup = await client.post("/api/v2/skus", json={"product_id": pid, "sku_code": f"UTSKU-{sfx}"})
+    assert dup.status_code == 409
+    # 加法（ADR-011）：前端依 resource=sku 顯示「這個 SKU 代碼已經存在」
+    assert dup.json()["error"]["detail"] == {"code": "CONFLICT", "resource": "sku", "field": "sku_code"}
     # 建立工序表
     w = await client.post(f"/api/v2/skus/{sid}/worksheets", json={"model_label": "UT-LINE", "analyst": "IEC141289"})
     assert w.status_code == 201, w.text

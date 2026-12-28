@@ -3,11 +3,12 @@ import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { useUsers, useUpsertUser, usePatchUser } from './api'
 import { useMe, isAdmin } from '../../shared/auth/useMe'
+import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 
 const ROLES = ['analyst', 'approver', 'admin'] as const
 
 export function UsersPanel() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   // 角色代碼本身（analyst/approver/admin）是後端的穩定鍵，兩語都原樣顯示；
   // 只有「沒有任何角色」這個空集合需要一個可翻譯的說法。
   const roleLabel = (rs: string[]) => rs.length ? rs.join(' · ') : t('users.viewerRole')
@@ -21,7 +22,7 @@ export function UsersPanel() {
 
   const admin = isAdmin(me)
   const refresh = () => qc.invalidateQueries({ queryKey: ['admin-users'] })
-  const fail = (e: unknown) => setMsg(t('users.failed', { message: (e as Error).message }))
+  const fail = (e: unknown) => setMsg(t('users.failed', { message: resolveErrorMessage(e, i18n) }))
   const toggle = (arr: string[], r: string) => arr.includes(r) ? arr.filter(x => x !== r) : [...arr, r]
 
   if (!admin) return <div className="bg-white rounded-xl border p-6 text-amber-600">{t('users.adminOnly', { employee: me?.employee_no, roles: roleLabel(me?.roles ?? []) })}</div>

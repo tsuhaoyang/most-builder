@@ -6,6 +6,7 @@ import os
 import uuid
 
 import pytest
+from _publishable import put_one_row
 from sqlalchemy import select, text
 
 if not os.getenv("DATABASE_URL"):
@@ -141,13 +142,16 @@ async def test_clone_resets_revision_to_1(client, db_session):
 @pytest.mark.asyncio
 async def test_publish_does_not_bump_revision(client, db_session):
     ws, _rs = await _seed_ws(db_session, revision_no=3)
+    await put_one_row(client, ws.id, base_revision=3)  # 空工時表不能核准；存檔後 revision=4
+    await db_session.refresh(ws)
+    rev_before = int(ws.revision_no)
     v = await client.post(f"/api/v2/worksheets/{ws.id}/level/validate")
     assert v.status_code == 200, v.text
     assert v.json()["valid"] is True
     p = await client.post(f"/api/v2/worksheets/{ws.id}/publish")
     assert p.status_code == 200, p.text
     await db_session.refresh(ws)
-    assert int(ws.revision_no) == 3
+    assert int(ws.revision_no) == rev_before
 
 
 # ── bump 的 session 快取語意（P0 迴歸）────────────────────────────────────────

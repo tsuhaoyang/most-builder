@@ -1,7 +1,10 @@
 // 工時表頁步驟 6：審核發布（ADR-041 §2.8；沿用 ADR-039 D5 的核准與匯出）。
 //
 // 檢查清單只是提示（以畫面上的列為準，含未存檔）；能不能核准一律由後端決定。
-// 核准被擋時依錯誤碼指回對應步驟：DISTANCE_STATUS_MISSING → 步驟 4（列出列號）；level 相關 → 步驟 5。
+// 核准被擋時依錯誤碼指回對應步驟：WORKSHEET_EMPTY → 步驟 2；DISTANCE_STATUS_MISSING → 步驟 4（列出列號）；工序關係相關 → 步驟 5。
+// 畫面上已知會擋下的條件（沒有動作、有列沒標距離、有未存檔修改）會先停用「核准」並列出原因；
+// 編輯區還有沒寫入的列後端不擋（ADR-038 I2：草稿不進核准流程），只顯示提示橫幅、不停用「核准」；
+// 不一定完整（例如工序關係的問題要核准時才知道），詳細原因以後端為準。
 // 核准只在該線別最新版上（守則 §1；後端同樣擋，BL-ENG-25）；退役不限。
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../shared/api/client'
@@ -24,6 +27,7 @@ const LEVEL_CODES = new Set(['LEVEL_VALIDATION_FAILED', 'LEVEL_VALIDATION_REQUIR
 function approveBlock(e: unknown): { step: WorksheetStep; rows?: { list: string; count: number }; ids?: string[] } | null {
   if (!(e instanceof ApiError)) return null
   if (LEVEL_CODES.has(e.code ?? '')) return { step: 5 }
+  if (e.code === 'WORKSHEET_EMPTY') return { step: 2 }
   if (e.code !== 'DISTANCE_STATUS_MISSING') return null
   const d = (e.detail as { detail?: { rows?: Array<{ seq_no: number; wi_row_id?: string }>; missing_count?: number } } | null)?.detail
   const ids = (d?.rows ?? []).map((r) => r.wi_row_id).filter((x): x is string => typeof x === 'string')
@@ -63,6 +67,12 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
   const block = approve.isError ? approveBlock(approve.error) : null
 
   const canApprove = status === 'draft' && canPublish(me) && latest
+  // 已知會擋下核准的條件（資料還在載入時不判斷，免得閃一下錯誤提示）
+  const loaded = !!wsData && !!drafts
+  const blockers: Array<{ key: string; text: string; step: WorksheetStep; ids?: string[] }> = []
+  if (loaded && (wsData?.rows.length ?? 0) === 0) blockers.push({ key: 'empty', text: t('cases.step4.block.empty'), step: 2 })
+  if (loaded && unmarked > 0) blockers.push({ key: 'distance', text: t('cases.step4.block.distance', { count: unmarked }), step: 4,
+    ids: rows.filter((r) => !r.distanceStatus).map((r) => r.id) })
   // 退役不限最新版：核准新版不會自動退役舊的已核准版（BL-ENG-25）
   const canRetire = status === 'approved' && isAdmin(me)
 
@@ -113,9 +123,33 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
         {/* 核准的是伺服器上的版本：表上還有未存檔修改時先存檔 */}
         {canApprove && unsaved && <p className="text-sm text-amber-700" data-testid="step4-save-first">{levelOnly ? t('cases.step4.saveFirstLevel') : t('cases.step4.saveFirst')}</p>}
         {status === 'draft' && !canPublish(me) && <p className="text-xs text-slate-500">{t('cases.step4.needApprover')}</p>}
+        {canApprove && loaded && openDrafts > 0 && (
+          <div className="rounded border border-sky-200 bg-sky-50 p-2 text-sm text-sky-900 flex items-center gap-2" data-testid="approve-drafts-note">
+            <span className="flex-1">{t('cases.step4.block.drafts', { count: openDrafts })}</span>
+            <button type="button" className="text-xs text-sky-700 underline" data-testid="approve-drafts-go"
+              onClick={() => setStep(4)}>{t('cases.step4.goStep', { step: 4 })}</button>
+          </div>
+        )}
+        {canApprove && blockers.length > 0 && (
+          <div className="rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900" data-testid="approve-blockers">
+            <p className="font-medium">{t('cases.step4.block.title')}</p>
+            <ul className="mt-1 space-y-0.5">
+              {blockers.map((b) => (
+                <li key={b.key} className="flex items-center gap-2" data-testid={`approve-blocker-${b.key}`}>
+                  <span className="flex-1">・{b.text}</span>
+                  <button type="button" className="text-xs text-sky-700 underline" onClick={() => { useWorkspace.getState().setFocusRowIds(b.ids ?? []); setStep(b.step) }}
+                    data-testid={`approve-blocker-go-${b.key}`}>
+                    {t('cases.step4.goStep', { step: b.step })}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div className="flex flex-wrap gap-2">
           {canApprove && (
-            <button type="button" disabled={approve.isPending || unsaved} data-testid="step4-approve"
+            <button type="button" disabled={approve.isPending || unsaved || blockers.length > 0} data-testid="step4-approve"
+              title={blockers.length ? t('cases.step4.block.title') : undefined}
               onClick={() => approve.mutate(undefined, { onSuccess: () => syncMeta('approved') })}
               className="px-3 py-1.5 bg-emerald-600 text-white rounded text-sm disabled:opacity-40 hover:bg-emerald-700">
               {approve.isPending ? t('cases.detail.processing') : t('cases.detail.approve')}

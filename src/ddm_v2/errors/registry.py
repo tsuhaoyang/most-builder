@@ -80,6 +80,7 @@ class ErrorCode(str, Enum):
 
     # --- 版本流轉（守則 §1；BL-ENG-25）---
     WORKSHEET_NOT_LATEST = "WORKSHEET_NOT_LATEST"  # 409：只能核准同 SKU＋同線別的最新版
+    WORKSHEET_EMPTY = "WORKSHEET_EMPTY"  # 409：工時表還沒有任何動作（列），不能核准
 
     # --- 候選物件（ADR-040 D2，V2）---
     VOCAB_CANDIDATE_OTHER_SKU = "VOCAB_CANDIDATE_OTHER_SKU"  # 422：列指到別的 SKU 的候選物件

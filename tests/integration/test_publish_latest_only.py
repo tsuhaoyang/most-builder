@@ -102,3 +102,47 @@ async def test_older_approved_can_still_be_retired(client, db_session):
     assert clone.status_code == 200, clone.text
     r = await client.post(f"/api/v2/worksheets/{ws.id}/retire")
     assert r.status_code == 200, r.text
+
+
+async def test_empty_worksheet_cannot_be_approved_with_plain_code(client, db_session):
+    """空工時表：回 WORKSHEET_EMPTY（白話原因），不是 Level 驗證的技術訊息。"""
+    ws, _rs = await _seed_ws(db_session)
+    r = await client.post(f"/api/v2/worksheets/{ws.id}/publish")
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["detail"]["code"] == "WORKSHEET_EMPTY"
+
+
+async def test_empty_worksheet_with_old_failed_run_still_returns_worksheet_empty(client, db_session):
+    """空表留著舊的失敗 run：仍先回 WORKSHEET_EMPTY，不是 LEVEL_VALIDATION_FAILED。"""
+    from ddm_v2.models.v2.level_validation import LevelValidationRun
+
+    ws, _rs = await _seed_ws(db_session)
+    db_session.add(LevelValidationRun(
+        id=uuid.uuid4(), worksheet_id=ws.id, worksheet_revision=ws.revision_no,
+        level_policy_version_id=ws.level_policy_version_id, input_hash="stale", valid=False,
+        issues_json=[{"code": "R1"}], output_contract_version="v1", trigger="save", created_by="IEC141289",
+    ))
+    await db_session.commit()
+    r = await client.post(f"/api/v2/worksheets/{ws.id}/publish")
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["detail"]["code"] == "WORKSHEET_EMPTY"
+
+
+async def test_explicit_worksheet_with_rows_and_no_run_is_not_reported_empty(client, db_session):
+    """explicit 模式 load_level_rows 恆空；有列的表不可被誤報 WORKSHEET_EMPTY。"""
+    from sqlalchemy import delete, update
+
+    from ddm_v2.models.v2.level_validation import LevelValidationRun
+    from ddm_v2.models.v2.worksheet import MostWorksheet
+
+    ws, rs = await _seed_ws(db_session)
+    r = await _save(client, ws.id, [_save_row(str(uuid.uuid4()), 1, rs.code)], 1)
+    assert r.status_code == 200, r.text
+    await db_session.execute(delete(LevelValidationRun).where(LevelValidationRun.worksheet_id == ws.id))
+    await db_session.execute(
+        update(MostWorksheet).where(MostWorksheet.id == ws.id).values(precedence_mode="explicit")
+    )
+    await db_session.commit()
+    r = await client.post(f"/api/v2/worksheets/{ws.id}/publish")
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["detail"]["code"] == "LEVEL_VALIDATION_REQUIRED"

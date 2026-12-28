@@ -248,7 +248,7 @@ async def test_sentence_needs_analyst_and_an_editable_worksheet(client, db_sessi
     ws, _ = await _seed_ws(db_session)
     viewer = await _user(client, None)
     r = await client.post(f"/api/v2/worksheets/{ws.id}/drafts/from-sentence", json={"text": "拿起"}, headers=viewer)
-    assert r.status_code == 403, r.text
+    assert r.status_code == 404, r.text  # Q2 改判：viewer 看不到別人的草稿
     approved, _ = await _seed_ws(db_session, status="approved")
     r = await _from_sentence(client, approved.id)
     assert r.status_code == 409, r.text

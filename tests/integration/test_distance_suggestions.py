@@ -291,10 +291,11 @@ async def test_only_draft_versions_and_roles(client, db_session):
 
     await set_owner(db_session, st2.ws.id, analyst["X-Username"])  # ADR-047 5b：analyst 要擁有這份草稿才算得了
     url = f"/api/v2/worksheets/{st2.ws.id}/distance-suggestions"
-    assert (await client.get(url, headers=viewer)).status_code == 200
-    assert (await client.post(f"{url}/compute", headers=viewer)).status_code == 403
+    # viewer 看不到別人的草稿（Q2 改判 2026-12-29）：讀寫都是 404，守門先於角色門檻
+    assert (await client.get(url, headers=viewer)).status_code == 404
+    assert (await client.post(f"{url}/compute", headers=viewer)).status_code == 404
     assert (await client.post(f"{url}/apply", json={"base_revision": 1, "wi_row_ids": [str(uuid.uuid4())]},
-                              headers=viewer)).status_code == 403
+                              headers=viewer)).status_code == 404
     assert (await client.post(f"{url}/compute", headers=analyst)).status_code == 200
     body = {"reach_foot_threshold_cm": 60, "person_offset_cm": [0, 0, 130]}
     assert (await client.post("/api/v2/modeling-policy/distance-settings", json=body, headers=analyst)).status_code == 403

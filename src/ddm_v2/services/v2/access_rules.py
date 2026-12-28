@@ -3,7 +3,7 @@
 | 工時表狀態 | 擁有者 | admin／approver | analyst | viewer（含無角色） |
 |---|---|---|---|---|
 | approved／retired | 任意（含 NULL） | 可 | 可 | 可 |
-| draft | 有值 | 可 | 只有擁有者本人 | 可（唯讀；寫入由各端點的角色門檻擋） |
+| draft | 有值 | 可 | 只有擁有者本人 | 只有擁有者本人（同 analyst；實際上 viewer 不擁有草稿，等於只看得到 approved／retired） |
 | draft | NULL（舊資料） | 可 | 不可 | 不可 |
 
 編輯區的未確認草稿另有一層（`can_see_drafts`）：不隨工時表核准公開，只有擁有者與 approver／admin 看得到。
@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, or_, select, true
+from sqlalchemy import or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.errors.registry import ErrorCode
@@ -36,8 +36,7 @@ def can_access(user: CurrentUser, status: str, owner_employee_no: str | None) ->
         return True
     if owner_employee_no is None:  # 舊資料草稿：待 admin 指派，只有 approver／admin
         return False
-    if not user.has("analyst"):  # viewer：可讀全部有擁有者的草稿
-        return True
+    # analyst、viewer 一律只看自己的草稿（2026-12-29 Q2 改判：viewer 不再讀別人的草稿）
     return owner_employee_no == user.employee_no
 
 
@@ -55,10 +54,7 @@ def visibility_clause(user: CurrentUser) -> Any:
     """`can_access` 的 SQL 版（清單過濾用；欄位取 ProcessVersion）。兩者必須同語意，unit 測試對照。"""
     if user.has("approver"):
         return true()
-    owner_ok = ProcessVersion.owner_employee_no.is_not(None)
-    if user.has("analyst"):
-        owner_ok = ProcessVersion.owner_employee_no == user.employee_no
-    return or_(ProcessVersion.status != "draft", and_(ProcessVersion.owner_employee_no.is_not(None), owner_ok))
+    return or_(ProcessVersion.status != "draft", ProcessVersion.owner_employee_no == user.employee_no)
 
 
 def worksheet_not_found(worksheet_id: uuid.UUID | str) -> NotFoundError:

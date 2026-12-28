@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser
+from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ConflictError, NotFoundError
 from ddm_v2.models.v2.org import Product, Site, Sku
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
@@ -87,13 +88,17 @@ async def list_skus(session: AsyncSession, product_id: uuid.UUID | None) -> list
     return [_sku(s) for s in (await session.execute(q)).scalars().all()]
 
 
+# 加法（ADR-011）：前端依 resource=sku 顯示「這個 SKU 代碼已經存在」，field 指出是哪個欄位
+_SKU_DUP = {"code": ErrorCode.CONFLICT, "resource": "sku", "field": "sku_code"}
+
+
 async def create_sku(session: AsyncSession, payload) -> dict:
     if await session.get(Product, payload.product_id) is None:
         raise NotFoundError(f"product 不存在：{payload.product_id}")
     dup = (await session.execute(select(Sku).where(
         Sku.product_id == payload.product_id, Sku.sku_code == payload.sku_code))).scalar_one_or_none()
     if dup:
-        raise ConflictError(f"此產品下 sku_code 已存在：{payload.sku_code}")
+        raise ConflictError(f"此產品下 sku_code 已存在：{payload.sku_code}", detail=_SKU_DUP)
     s = Sku(id=uuid.uuid4(), product_id=payload.product_id, sku_code=payload.sku_code,
             name_zh=payload.name_zh, name_en=payload.name_en)
     try:
@@ -102,7 +107,7 @@ async def create_sku(session: AsyncSession, payload) -> dict:
             session.add(s)
             await session.flush()
     except IntegrityError:
-        raise ConflictError(f"此產品下 sku_code 已存在：{payload.sku_code}") from None
+        raise ConflictError(f"此產品下 sku_code 已存在：{payload.sku_code}", detail=_SKU_DUP) from None
     return _sku(s)
 
 

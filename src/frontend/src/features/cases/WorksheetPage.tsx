@@ -3,7 +3,8 @@
 // 步驟可自由切換（不是精靈）；每頁底部有「下一步」，分頁標題旁顯示該步是否完成。
 // 步驟 1–4 由 WiWorkbench 畫（切到 5／6 時 WiWorkbench 仍掛著，表上的未存檔修改與編輯器內容不會消失；
 // 重新掛載的 Level 也不會用伺服器資料蓋掉未存檔修改，見 useWorksheetWorkspace）。
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
 import { useWiStore } from '../wi-workbench/store'
@@ -12,13 +13,14 @@ import { usePrecedenceStore } from '../level-system/precedenceStore'
 import { useWorksheet } from '../wi-workbench/api'
 import { ApiError } from '../../shared/api/client'
 import { useDraftObjects, useDrafts } from '../wi-workbench/drafts/api'
-import { useWorksheetLayouts } from '../wi-workbench/distance/api'
+import { useWorksheetLayout, useWorksheetLayouts } from '../wi-workbench/distance/api'
 import { useWorkRows } from '../wi-workbench/drafts/workRowsApi'
 import { canEdit, useMe } from '../../shared/auth/useMe'
 import { WiWorkbench } from '../wi-workbench/WiWorkbench'
 import { LevelSystem } from '../level-system/LevelSystem'
 import { StatusBadge } from './status'
 import { Step4Panel } from './Step4Panel'
+import { SaveAsModal } from './SaveAsModal'
 
 const STEPS: WorksheetStep[] = [1, 2, 3, 4, 5, 6]
 const LAST: WorksheetStep = 6
@@ -66,6 +68,7 @@ function useProgress(ws: string) {
     hasVersion,
     hasContent: drafts != null && ((drafts.items ?? []).length > 0 || rows.length > 0),
     approved: wsData?.status === 'approved',
+    locked: wsData?.status === 'approved' || wsData?.status === 'retired',
     unzoned,
     unmarked: checkRequired ? unmarked : 0,
     // 完成標示只看已知條件；工序關係（Level）的完整性由核准檢查把關，這裡不標
@@ -91,6 +94,7 @@ type GuideState = 'todo' | 'done' | 'info'
  *  不硬擋：條件沒滿足仍可切到下一步，只是清楚提示還差什麼。文字不得承諾系統沒有的行為（ADR-041 F6 追記）。 */
 function nextAction(step: WorksheetStep, p: Progress, unsaved: boolean): { key: string; values?: Record<string, number>; state: GuideState } {
   if (!p.editor) return { key: 'cases.guide.readOnly', state: 'info' }
+  if (p.locked && step < 6) return { key: 'cases.guide.locked', state: 'info' }  // 已核准／已退役：只能看，要改請另存新版
   switch (step) {
     case 1:
       return p.hasVersion ? { key: 'cases.guide.s1Done', state: 'done' } : { key: 'cases.guide.s1', state: 'todo' }
@@ -140,6 +144,21 @@ export function WorksheetPage() {
   // ADR-047 5b：工時表不存在與無權都是 404（後端刻意不讓人分辨）；同一句話，不顯示步驟
   const wsQuery = useWorksheet(ws)
   const notFound = wsQuery.error instanceof ApiError && wsQuery.error.status === 404
+  const qc = useQueryClient()
+  const { data: me } = useMe()
+  const layoutQ = useWorksheetLayout(ws)
+  const [saveAsOpen, setSaveAsOpen] = useState(false)
+  // 「編輯區還有 N 列」→ 步驟 4 並捲到確認區（WiWorkbench 一直掛著，commit 後區塊已在 DOM）
+  const workbenchRef = useRef<HTMLDivElement>(null)
+  const [scrollToConfirm, setScrollToConfirm] = useState(false)
+  useEffect(() => {
+    if (!scrollToConfirm || step !== 4) return
+    workbenchRef.current?.querySelector('[data-testid="section-confirm"]')?.scrollIntoView({ block: 'start' })
+    setScrollToConfirm(false)
+  }, [scrollToConfirm, step])
+  // 另存新版：已核准／已退役的工時表頂端一律看得到；唯讀身分停用並說明
+  const showSaveAs = p.locked
+  const canSaveAs = canEdit(me) && !!layoutQ.data?.sku_id
 
   const goList = () => {
     if (unsaved && !window.confirm(t('cases.page.unsavedConfirm'))) return
@@ -175,18 +194,25 @@ export function WorksheetPage() {
         {meta ? (
           <>
             <span className="font-medium text-slate-800">{meta.processName}</span>
-            <span className="text-xs text-slate-500">
-              {t('cases.contextBar.meta', { product: meta.productName, sku: meta.skuName, version: meta.versionNo })}
+            <span className="text-xs text-slate-500" data-testid="ws-version-label">
+              {t('cases.contextBar.meta', { product: meta.productName, sku: meta.skuName, version: meta.versionNo, rev: wsQuery.data?.revision_no ?? 1 })}
             </span>
             <StatusBadge status={meta.status} />
           </>
         ) : (
           <span className="text-xs text-slate-400">{t('cases.contextBar.editingContext')}</span>
         )}
+        {showSaveAs && (
+          <button type="button" data-testid="ws-save-as" disabled={!canSaveAs} onClick={() => setSaveAsOpen(true)}
+            title={canEdit(me) ? t('cases.saveAs.tip') : t('cases.page.viewerTip')}
+            className="px-2.5 py-1 rounded bg-blue-600 text-white text-xs hover:bg-blue-700 disabled:opacity-40">
+            {t('cases.saveAs.button')}
+          </button>
+        )}
         <span className="ml-auto flex flex-wrap items-center gap-2 text-xs" data-testid="ws-todo">
           {unsaved && <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800" data-testid="ws-unsaved">{t('cases.page.unsaved')}</span>}
           {p.openDrafts > 0 && (
-            <button type="button" className="text-sky-700 underline" onClick={() => setStep(4)} data-testid="ws-todo-drafts">
+            <button type="button" className="text-sky-700 underline" onClick={() => { setStep(4); setScrollToConfirm(true) }} data-testid="ws-todo-drafts">
               {t('cases.page.todoDrafts', { count: p.openDrafts })}
             </button>
           )}
@@ -231,8 +257,24 @@ export function WorksheetPage() {
         )
       })()}
 
+      {saveAsOpen && ws && layoutQ.data?.sku_id && (
+        <SaveAsModal worksheetId={ws} skuId={layoutQ.data.sku_id} versionNo={meta?.versionNo ?? ''}
+          hasLayout={!!layoutQ.data.layout} onClose={() => setSaveAsOpen(false)}
+          onCloned={(r) => {
+            setSaveAsOpen(false)
+            void qc.invalidateQueries({ queryKey: ['cases'] })
+            const m = useWorkspace.getState().activeCaseMeta
+            // 明確行為：切到新版後一律回步驟 1（不沿用舊版停留的步驟）
+            useWorkspace.getState().setWorksheetStep(1)
+            useWorkspace.getState().setActiveCase(r.new_worksheet_id, {
+              processName: m?.processName ?? '', productName: m?.productName ?? '', skuName: m?.skuName ?? '',
+              versionNo: r.version_no, status: r.status,
+            })
+          }} />
+      )}
+
       {/* 步驟 1–4：WiWorkbench 一直掛著 */}
-      <WiWorkbench step={step} />
+      <div ref={workbenchRef}><WiWorkbench step={step} /></div>
       {step === 5 && <LevelSystem />}
       {step === LAST && <Step4Panel worksheetId={ws} />}
 

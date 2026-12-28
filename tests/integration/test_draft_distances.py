@@ -118,7 +118,7 @@ async def test_objects_list_merges_and_counts_drafts(client, db_session):
     assert got[str(w.v_mid.id)]["zone_id"] == str(w.z_mid_id)
     assert body["drafts_without_object"] == 1
     assert (await client.get(f"/api/v2/worksheets/{w.ws_id}/drafts/objects",
-                             headers=await _viewer(client))).status_code == 403
+                             headers=await _viewer(client))).status_code == 404  # viewer 看不到別人的草稿（Q2 改判）
 
 
 async def test_compute_fills_a_and_b_and_confirms_distance(client, db_session):
@@ -199,7 +199,7 @@ async def test_unfilled_incomplete_draft_stays_blocked_after_compute(client, db_
 async def test_compute_needs_analyst_and_draft_version(client, db_session):
     w = await World().build(db_session)
     assert (await client.post(f"/api/v2/worksheets/{w.ws_id}/drafts/compute-distances", json={},
-                              headers=await _viewer(client))).status_code == 403
+                              headers=await _viewer(client))).status_code == 404  # 守門先於角色門檻（Q2 改判）
     frozen = await World().build(db_session, status="approved")
     r = await _compute(client, frozen.ws_id)
     assert r.status_code == 409, r.text

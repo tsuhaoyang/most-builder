@@ -4,6 +4,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from _publishable import clone_with_row
 
 pytestmark = pytest.mark.integration
 
@@ -38,17 +39,17 @@ async def test_clone_then_publish_has_validation_evidence(client):
     """clone 會寫 revalidate run → publish 可過 gate。"""
     if not await _seeded(client):
         pytest.skip("demo worksheet 未種")
-    new = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]
+    new = await clone_with_row(client, WS)
     v = await client.post(f"/api/v2/worksheets/{new}/level/validate")
     assert v.status_code == 200, v.text
     assert v.json()["valid"] is True
-    assert v.json()["worksheet_revision"] == 1
+    assert v.json()["worksheet_revision"] == 2  # clone 的 revision 1，補一列存檔後 2
     p = await client.post(f"/api/v2/worksheets/{new}/publish")
     assert p.status_code == 200, p.text
 
 
 async def test_publish_without_validation_run_409(client, db_session):
-    """手動建 worksheet（無 run）→ publish 409 LEVEL_VALIDATION_REQUIRED。"""
+    """手動建 worksheet（無 run、無列）→ publish 409 WORKSHEET_EMPTY（白話原因；有列但無 run 才是 LEVEL_VALIDATION_REQUIRED）。"""
     from ddm_v2.models.v2.org import Product, Site, Sku
     from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
     from ddm_v2.services.v2.policy_service import LEVEL_FACTORY_V1_ID, MODELING_FACTORY_V1_ID
@@ -82,7 +83,7 @@ async def test_publish_without_validation_run_409(client, db_session):
     assert r.status_code == 409, r.text
     body = r.json()
     code = body.get("error", {}).get("code") or body.get("detail")
-    assert code == "LEVEL_VALIDATION_REQUIRED" or "LEVEL_VALIDATION_REQUIRED" in str(body)
+    assert code == "WORKSHEET_EMPTY" or "WORKSHEET_EMPTY" in str(body)
 
 
 async def test_save_invalid_level_then_publish_422(client):

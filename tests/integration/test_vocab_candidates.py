@@ -400,7 +400,7 @@ async def test_candidate_list_needs_analyst_and_counts_drafts_separately(client,
     out = await _parsed(db_session, ws.id, [{"action_id": "a1", "object_text": _uniq("只在草稿")}])
     cid = out[0].content["object_vocab_id"]
     assert (await client.get(f"/api/v2/worksheets/{ws.id}/candidate-vocab",
-                             headers=await _viewer(client))).status_code == 403
+                             headers=await _viewer(client))).status_code == 404  # Q2 改判（2026-12-29）：viewer 看不到別人的草稿
     listed = (await client.get(f"/api/v2/worksheets/{ws.id}/candidate-vocab")).json()
     assert [(c["id"], c["row_count"], c["draft_row_count"]) for c in listed] == [(cid, 0, 1)]
 

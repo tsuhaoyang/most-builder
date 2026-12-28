@@ -331,7 +331,7 @@ test('調整並擷取設置 → 歸區 → 算距離 → 套用 → 標無距離
   await expect(page.getByTestId('case-context-bar')).toContainText('已核准')
 })
 
-test('缺距離狀態時核准被擋，並指出是哪一列', async ({ page }) => {
+test('缺距離狀態時核准鈕停用、列出原因，並指出是哪一列', async ({ page }) => {
   const fake = new FakeDistance()
   fake.rows[0].distance_status = 'manual'
   await install(page, fake)
@@ -342,11 +342,12 @@ test('缺距離狀態時核准被擋，並指出是哪一列', async ({ page }) 
   await page.getByRole('button', { name: '編輯工時表' }).click()
   await page.getByTestId('ws-step-6').click()
   await expect(page.getByTestId('check-distance')).toHaveAttribute('data-ok', 'false')
-  await page.getByTestId('step4-approve').click()
-  await expect(page.getByTestId('approve-error')).toContainText('共 1 列還沒標距離狀態：#2')
+  // 畫面已知有列沒標距離 → 核准鈕停用並列原因（不用等後端擋）
+  await expect(page.getByTestId('step4-approve')).toBeDisabled()
+  await expect(page.getByTestId('approve-blocker-distance')).toContainText('還有 1 列沒標距離狀態')
   expect(fake.status).toBe('draft')
-  // 指回步驟 2
-  await page.getByTestId('approve-error-go').click()
+  // 指回步驟 4
+  await page.getByTestId('approve-blocker-go-distance').click()
   await expect(page.getByTestId('ws-step-4')).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByTestId('distance-panel')).toBeVisible()
   // 指到該列：r1 有標 manual，r2 缺 → 第 2 列被標出

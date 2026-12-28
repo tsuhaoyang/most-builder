@@ -8,7 +8,8 @@ import {
 } from './api'
 import { MsgLine, type Msg } from './messages'
 
-export function LayoutBlock({ ws, editable }: { ws: string; editable: boolean }) {
+/** `lockedNote`：這份工時表已核准／退役（只能看）。寫入鈕停用並顯示這句說明；有值時不能改用別的設置版本。 */
+export function LayoutBlock({ ws, editable, lockedNote }: { ws: string; editable: boolean; lockedNote?: string }) {
   const { t, i18n } = useTranslation()
   const wl = useWorksheetLayout(ws)
   const versions = useWorksheetLayouts(ws)
@@ -83,13 +84,14 @@ export function LayoutBlock({ ws, editable }: { ws: string; editable: boolean })
           )}
           {editable && (
             <button type="button" className="text-xs px-2 py-1 bg-sky-600 text-white rounded disabled:opacity-40" data-testid="layout-open-edit"
-              disabled={m.open.isPending} onClick={() => void open('edit')}>
+              disabled={m.open.isPending || !!lockedNote} title={lockedNote} onClick={() => void open('edit')}>
               {m.open.isPending ? t('workbench.distance.layout.opening') : t('workbench.distance.layout.adjust')}
             </button>
           )}
         </span>
       </div>
       <p className="text-xs text-slate-500">{t('workbench.distance.layout.hint')}</p>
+      {editable && lockedNote && <p className="text-xs text-amber-700" data-testid="layout-locked-note">{lockedNote}</p>}
       <MsgLine msg={msg} id="layout-msg" />
       {pinned && (
         <p className="text-xs text-slate-600" data-testid="layout-operator">
@@ -131,7 +133,7 @@ export function LayoutBlock({ ws, editable }: { ws: string; editable: boolean })
                   {v.id === pinned?.id && <span className="px-1 rounded bg-emerald-100 text-emerald-800" data-testid="layout-version-pinned">{t('workbench.distance.layout.inUse')}</span>}
                   <button type="button" className="px-2 py-0.5 border rounded" data-testid={`layout-view-${v.version_no}`}
                     disabled={m.open.isPending} onClick={() => void open('view', v.id)}>{t('workbench.distance.layout.view')}</button>
-                  {editable && v.id !== pinned?.id && (
+                  {editable && !lockedNote && v.id !== pinned?.id && (
                     <button type="button" className="px-2 py-0.5 border rounded" data-testid={`layout-use-${v.version_no}`}
                       disabled={m.repin.isPending} onClick={() => void repin(v.id)}>{t('workbench.distance.layout.use')}</button>
                   )}

@@ -61,6 +61,8 @@ interface CaseItemProps {
   onSelectVersion: (v: CaseVersionBrief) => void
   /** approver 以上：清單加「擁有者」（ADR-047 5b：他們看得到所有人的草稿，要分得出是誰的） */
   showOwner?: boolean
+  /** 點「編輯區還有 N 列沒寫入」直接打開這份工時表的步驟 4 */
+  onOpenTodo?: () => void
 }
 
 /**
@@ -68,7 +70,7 @@ interface CaseItemProps {
  * 摘要顯示代表版；version_count > 1 時給「N 版」徽章＋展開鈕，展開後可點選歷史版。
  */
 function CaseItem({
-  item, selected, expanded, viewingVersionId, onSelect, onToggleExpand, onSelectVersion, showOwner,
+  item, selected, expanded, viewingVersionId, onSelect, onToggleExpand, onSelectVersion, showOwner, onOpenTodo,
 }: CaseItemProps) {
   const { t, i18n } = useTranslation()
   const multi = item.version_count > 1
@@ -100,7 +102,13 @@ function CaseItem({
           {/* 待辦（ADR-039 D3）：編輯區沒寫入的列、開了距離檢查時未標距離的列 */}
           {((item.open_draft_count ?? 0) > 0 || (item.unmarked_count ?? 0) > 0) && (
             <div className="mt-0.5 flex flex-wrap gap-2 text-xs" data-testid="case-row-todo">
-              {(item.open_draft_count ?? 0) > 0 && <span className="text-sky-700">{t('cases.page.todoDrafts', { count: item.open_draft_count })}</span>}
+              {(item.open_draft_count ?? 0) > 0 && (
+                <span role="link" tabIndex={0} className="text-sky-700 underline cursor-pointer" data-testid="case-row-todo-drafts"
+                  onClick={(e) => { e.stopPropagation(); onOpenTodo?.() }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); onOpenTodo?.() } }}>
+                  {t('cases.page.todoDrafts', { count: item.open_draft_count })}
+                </span>
+              )}
               {(item.unmarked_count ?? 0) > 0 && <span className="text-red-600">{t('cases.page.todoDistance', { count: item.unmarked_count })}</span>}
             </div>
           )}
@@ -170,6 +178,8 @@ interface DetailPanelProps {
   /** 目前檢視的版本（預設＝代表版，可由左側展開列指定歷史版） */
   view: CaseVersionBrief
   onOpenWorkbench: (item: CaseOut, view: CaseVersionBrief) => void
+  /** 唯讀身分（viewer）：寫入入口停用並說明，只留「檢視」 */
+  readOnly?: boolean
 }
 
 /**
@@ -177,7 +187,7 @@ interface DetailPanelProps {
  * 可用性仍沿用既有 status 規則（歷史版通常非 draft/approved 代表版狀態，自然不可操作），
  * 不自創權限。
  */
-function DetailPanel({ item, view, onOpenWorkbench }: DetailPanelProps) {
+function DetailPanel({ item, view, onOpenWorkbench, readOnly }: DetailPanelProps) {
   const { t, i18n } = useTranslation()
 
   const isLatest = view.process_version_id === item.process_version_id
@@ -238,14 +248,22 @@ function DetailPanel({ item, view, onOpenWorkbench }: DetailPanelProps) {
       <div className="flex flex-wrap gap-2">
         {/* 歷史版唯讀：直接停用入口，而非讓使用者編輯到存檔才撞後端 NotEditable */}
         <button
-          disabled={!isLatest}
+          disabled={!isLatest || readOnly}
+          data-testid="detail-edit"
           onClick={() => onOpenWorkbench(item, view)}
-          title={isLatest ? undefined : t('cases.detail.historyReadonlyTip')}
+          title={readOnly ? t('cases.page.viewerTip') : isLatest ? undefined : t('cases.detail.historyReadonlyTip')}
           className="px-3 py-1.5 bg-violet-600 text-white rounded text-sm disabled:opacity-40 disabled:cursor-not-allowed hover:bg-violet-700 transition-colors"
         >
           {t('cases.detail.editWorksheet')}
         </button>
-        {!isLatest && (
+        {readOnly && (
+          <button onClick={() => onOpenWorkbench(item, view)} data-testid="detail-view"
+            className="px-3 py-1.5 border rounded text-sm hover:bg-slate-50 transition-colors">
+            {t('cases.detail.viewWorksheet')}
+          </button>
+        )}
+        {readOnly && <span className="self-center text-xs text-slate-500">{t('cases.page.viewerTip')}</span>}
+        {!readOnly && !isLatest && (
           <span className="self-center text-xs text-slate-500">{t('cases.detail.historyReadonlyTip')}</span>
         )}
       </div>
@@ -336,16 +354,17 @@ export function CasesPage() {
         style={{ flexBasis: '360px', minWidth: 0 }}
       >
         {/* 新建案件（analyst+）：選產品/SKU → 建工序表 → 進入編輯情境 */}
-        {canEdit(me) && (
-          <div className="border-b px-3 py-2 bg-slate-50">
-            <button
-              onClick={() => setShowNewCase(true)}
-              className="w-full px-3 py-1.5 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 transition-colors"
-            >
-              {t('cases.list.newCase')}
-            </button>
-          </div>
-        )}
+        <div className="border-b px-3 py-2 bg-slate-50">
+          <button
+            onClick={() => setShowNewCase(true)}
+            disabled={!canEdit(me)}
+            title={canEdit(me) ? undefined : t('cases.page.viewerTip')}
+            data-testid="case-new"
+            className="w-full disabled:opacity-40 disabled:cursor-not-allowed px-3 py-1.5 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 transition-colors"
+          >
+            {t('cases.list.newCase')}
+          </button>
+        </div>
         {/* Status filter tabs */}
         <div className="flex border-b bg-slate-50">
           {STATUS_TABS.map((tab) => (
@@ -405,6 +424,7 @@ export function CasesPage() {
               onToggleExpand={() => toggleExpand(item.worksheet_id)}
               onSelectVersion={(v) => selectVersion(item, v)}
               showOwner={canPublish(me)}
+              onOpenTodo={() => openWorksheet(item, undefined, 4)}
             />
           ))}
         </div>
@@ -420,7 +440,7 @@ export function CasesPage() {
       {/* ── Right detail panel ── */}
       <div className="flex-1 overflow-hidden" style={{ minWidth: 0 }}>
         {selectedItem && viewedVersion ? (
-          <DetailPanel item={selectedItem} view={viewedVersion} onOpenWorkbench={handleOpenWorkbench} />
+          <DetailPanel item={selectedItem} view={viewedVersion} onOpenWorkbench={handleOpenWorkbench} readOnly={!canEdit(me)} />
         ) : (
           <div className="h-full flex items-center justify-center text-slate-400 text-sm">
             {t('cases.list.selectHint')}
