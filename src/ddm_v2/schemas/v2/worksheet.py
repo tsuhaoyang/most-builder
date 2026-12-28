@@ -125,6 +125,24 @@ class WorksheetReadOut(BaseModel):
     last_edited_at: str | None = None
 
 
+class WorksheetCloneIn(BaseModel):
+    """另存新版（ADR-047 D3）。`carry`＝沿用上一版的工作站設置（預設）；`fresh`＝從 DSX 預設工作站重新開始。"""
+
+    layout_mode: Literal["carry", "fresh"] = "carry"
+
+
+class WorksheetCloneOut(BaseModel):
+    """另存新版的回應。`layout_mode`＝實際結果（來源沒有設置時要求 carry 也回 fresh）。"""
+
+    new_worksheet_id: str
+    version_no: str
+    status: str
+    source_version_no: str
+    revision_no: int
+    content_hash: str | None = None
+    layout_mode: Literal["carry", "fresh"]
+
+
 class WiTextTranslationOut(BaseModel):
     """工時表列的作業名稱／子動作（中文原文）→ 英文（翻譯記憶，ADR-040 D4 V5）。
 

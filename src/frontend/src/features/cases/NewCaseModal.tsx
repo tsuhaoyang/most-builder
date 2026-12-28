@@ -8,7 +8,7 @@
 // 守則（沿用 P1-C）：產品、SKU 不自動預選（舊行為會默默在同一 SKU 上多一版）。
 // 版號由後端以 SKU 範圍的版本數＋1 產生，所以按鈕上的版號用 `wss.length + 1`，不假造 v1。
 // 線別空白＝預設線別；後端 model_label 為 NULL 與空字串視為同一個線別（cases_service 以 coalesce 聚合）。
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -49,6 +49,8 @@ export function NewCaseModal({ onClose, onOpenWorksheet }: NewCaseModalProps) {
   const [newProduct, setNewProduct] = useState({ name: '', site: '' })
   const [newSku, setNewSku] = useState({ code: '', name: '' })
   const [err, setErr] = useState<string | null>(null)
+  // 另存新版：沿用上一版的工作站設置（預設）或從 DSX 預設工作站重新開始（ADR-047 D3）
+  const [layoutMode, setLayoutMode] = useState<'carry' | 'fresh'>('carry')
 
   const product = products.find((p) => p.id === pid)
   const sku = skus.find((s) => s.id === sid)
@@ -63,6 +65,8 @@ export function NewCaseModal({ onClose, onOpenWorksheet }: NewCaseModalProps) {
   const latestIsDraft = latest?.status === 'draft'
   const olderDraft = latestIsDraft ? undefined : [...sameLine].reverse().find((w) => w.status === 'draft')
   const nextVersion = wss.length + 1
+  // 換 SKU 或產線＝換了另存的來源，單選回到預設（不帶著上一個來源的選擇）
+  useEffect(() => { setLayoutMode('carry') }, [sid, lineKey])
   const ready = skuReady && !wssLoading
   const busy = createWs.isPending || cloneWs.isPending
   const lineText = lineKey || t('cases.item.defaultLine')
@@ -109,7 +113,7 @@ export function NewCaseModal({ onClose, onOpenWorksheet }: NewCaseModalProps) {
   async function cloneLatest(from: WorksheetSummary) {
     setErr(null)
     try {
-      const r = await cloneWs.mutateAsync({ worksheetId: from.worksheet_id, skuId: sid })
+      const r = await cloneWs.mutateAsync({ worksheetId: from.worksheet_id, skuId: sid, layoutMode: from.has_layout ? layoutMode : 'carry' })  // 沒有設置時看不到單選，不帶隱藏的 fresh
       void qc.invalidateQueries({ queryKey: ['cases'] })
       onOpenWorksheet(r.new_worksheet_id, meta(r.version_no, r.status))
     } catch (e) { fail(e) }
@@ -217,6 +221,25 @@ export function NewCaseModal({ onClose, onOpenWorksheet }: NewCaseModalProps) {
             )}
             {latest && !latestIsDraft && (
               <p className="text-slate-700">{t('cases.newCase.planApproved', { line: lineText, v: latest.version_no })}</p>
+            )}
+            {latest && !latestIsDraft && (
+              latest.has_layout ? (
+                <fieldset className="space-y-1 text-sm" data-testid="new-ws-layout-mode">
+                  <legend className="text-xs text-slate-500">{t('cases.newCase.layoutMode.legend')}</legend>
+                  {(['carry', 'fresh'] as const).map((m) => (
+                    <label key={m} className="flex items-start gap-2">
+                      <input type="radio" name="new-ws-layout-mode" className="mt-1" checked={layoutMode === m}
+                        onChange={() => setLayoutMode(m)} data-testid={`new-ws-layout-${m}`} />
+                      <span>
+                        <span className="text-slate-800">{t(`cases.newCase.layoutMode.${m}`)}</span>
+                        <span className="block text-xs text-slate-500">{t(`cases.newCase.layoutMode.${m}Hint`)}</span>
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
+              ) : (
+                <p className="text-xs text-slate-500" data-testid="new-ws-layout-none">{t('cases.newCase.layoutMode.none')}</p>
+              )
             )}
             <div className="flex flex-wrap gap-2">
               {!latest && (

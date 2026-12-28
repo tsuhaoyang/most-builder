@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -581,6 +581,49 @@ async def _pin(session: AsyncSession, ws: MostWorksheet, pv: ProcessVersion, lay
     ws.default_fixture_zone_id = fixture
     await session.flush()
     return Repinned(unchanged=False, carried=carried, dropped=dropped)
+
+
+# clone 時原樣複製的欄位（其餘欄位在 SQL 裡另外給值）。新增欄位時 test_clone_layout_mode 的欄位完整性測試會擋下漏複製。
+_CLONE_VERSION_COLS = ("sku_id", "operator", "scene", "scene_hash", "scene_bytes", "zone_count", "created_by")
+_CLONE_ZONE_COLS = ("category_id", "name", "dsx_zone_code", "center_x", "center_y", "center_z", "dsx_objects")
+_CLONE_ASSIGN_COLS = ("vocab_item_id", "object_x", "object_y", "object_z", "assigned_by", "assigned_at")
+
+
+async def copy_version_for_clone(session: AsyncSession, src_version_id: uuid.UUID, new_pv_id: uuid.UUID,
+                                 src_fixture_zone_id: uuid.UUID | None) -> tuple[uuid.UUID, uuid.UUID | None]:
+    """另存新版沿用設置（ADR-047 D3 carry）：把來源的設置版本複製成新工時表版本自己的一份。
+
+    `version_no=1`、`base_version_id`＝來源版本；區域、歸區依區域編號一對一複製。
+    created_at 用資料庫 NOW()，與版本同交易才過得了 sku_zones 的 INSERT trigger（同 v2_0066 回填）。
+    `created_by` 沿用來源的擷取者（設置內容是他擷取的）；版本擁有者是另存的人，記在 `ProcessVersion.owner_employee_no`。
+    回傳 (新設置版本 id, 預設治具在新版的區域 id 或 None)。來源版本不存在拋 `LayoutNotFound`（對外 404）。
+    **呼叫前 `new_pv_id` 對應的 ProcessVersion 必須已 flush**（FK 要看得到那一列）。
+    """
+    new_id = uuid.uuid4()
+    p = {"new": new_id, "src": src_version_id, "pv": new_pv_id}
+    vcols, zcols, acols = (", ".join(c) for c in (_CLONE_VERSION_COLS, _CLONE_ZONE_COLS, _CLONE_ASSIGN_COLS))
+    res = await session.execute(text(
+        f"INSERT INTO sku_layout_versions (id, process_version_id, version_no, base_version_id, created_at, {vcols}) "
+        f"SELECT :new, :pv, 1, id, NOW(), {vcols} FROM sku_layout_versions WHERE id = :src"), p)
+    if res.rowcount != 1:
+        raise LayoutNotFound(str(src_version_id))
+    await session.execute(text(
+        f"INSERT INTO sku_zones (id, layout_version_id, {zcols}) "
+        f"SELECT gen_random_uuid(), :new, {zcols} FROM sku_zones WHERE layout_version_id = :src"), p)
+    oz_cols = ", ".join(f"oz.{c}" for c in _CLONE_ASSIGN_COLS)
+    await session.execute(text(
+        f"INSERT INTO sku_object_zones (layout_version_id, zone_id, {acols}) "
+        f"SELECT :new, nz.id, {oz_cols} "
+        "FROM sku_object_zones oz JOIN sku_zones sz ON sz.id = oz.zone_id "
+        "JOIN sku_zones nz ON nz.layout_version_id = :new AND nz.dsx_zone_code = sz.dsx_zone_code "
+        "WHERE oz.layout_version_id = :src"), p)
+    fixture = None
+    if src_fixture_zone_id is not None:
+        fixture = (await session.execute(text(
+            "SELECT nz.id FROM sku_zones sz JOIN sku_zones nz ON nz.layout_version_id = :new "
+            "AND nz.dsx_zone_code = sz.dsx_zone_code AND nz.category_id = sz.category_id "
+            "WHERE sz.id = :fz AND sz.layout_version_id = :src"), {**p, "fz": src_fixture_zone_id})).scalar_one_or_none()
+    return new_id, fixture
 
 
 async def count_versions(session: AsyncSession, sku_id: uuid.UUID) -> int:

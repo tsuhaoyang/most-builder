@@ -12,8 +12,15 @@ from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ConflictError, NotFoundError, ValidationError
 from ddm_v2.most_engine import SequenceError
 from ddm_v2.most_engine.rule_set_data import RuleSetIncomplete
-from ddm_v2.schemas.v2.worksheet import WiTextTranslationOut, WorksheetReadOut, WorksheetSaveIn
+from ddm_v2.schemas.v2.worksheet import (
+    WiTextTranslationOut,
+    WorksheetCloneIn,
+    WorksheetCloneOut,
+    WorksheetReadOut,
+    WorksheetSaveIn,
+)
 from ddm_v2.services.v2 import worksheet_service as svc
+from ddm_v2.services.v2.layout_service import LayoutNotFound
 from ddm_v2.services.v2.row_records import RowIdTaken
 
 router = APIRouter(prefix="/api/v2", tags=["v2-worksheet"])
@@ -124,14 +131,18 @@ async def publish_worksheet(worksheet_id: uuid.UUID, session: AsyncSession = Dep
     # ConflictError / ValidationError → main.py（LEVEL_VALIDATION_* / LEVEL_POLICY_MISMATCH）
 
 
-@router.post("/worksheets/{worksheet_id}/clone")
-async def clone_worksheet(worksheet_id: uuid.UUID, session: AsyncSession = Depends(get_db_session, scope="function"),
-                          user: CurrentUser = Depends(require_role("analyst"))) -> dict:
+@router.post("/worksheets/{worksheet_id}/clone", response_model=WorksheetCloneOut)
+async def clone_worksheet(worksheet_id: uuid.UUID, payload: WorksheetCloneIn | None = None,
+                          session: AsyncSession = Depends(get_db_session, scope="function"),
+                          user: CurrentUser = Depends(require_role("analyst"))) -> dict:  # dict 由 response_model 驗證
+    mode = (payload or WorksheetCloneIn()).layout_mode  # 沒帶 body 或 layout_mode ＝ carry（加法，ADR-011）
     try:
-        return await svc.clone_worksheet(session, worksheet_id, actor=user.employee_no)
+        return await svc.clone_worksheet(session, worksheet_id, actor=user.employee_no, layout_mode=mode)
     except svc.WorksheetNotFound:
         msg = f"worksheet 不存在：{worksheet_id}"
         raise NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)})
+    except LayoutNotFound:  # 來源釘的版本不見了（併發刪除等）：404 信封，不回 500
+        raise NotFoundError("設置版本不存在", detail={"code": ErrorCode.LAYOUT_NOT_FOUND}) from None
 
 
 @router.post("/worksheets/{worksheet_id}/retire")
