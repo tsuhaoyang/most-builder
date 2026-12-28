@@ -2,6 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import App from './App'
+import { AuthGate } from './features/auth/AuthGate'
 import './shared/i18n/i18n' // 必須在 App 渲染前初始化（ADR-032 D3.2：首屏讀 localStorage 快取）
 import './index.css'
 
@@ -26,7 +27,7 @@ if (import.meta.env.DEV) {
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={qc}>
-      <App />
+      <AuthGate><App /></AuthGate>
     </QueryClientProvider>
   </React.StrictMode>,
 )

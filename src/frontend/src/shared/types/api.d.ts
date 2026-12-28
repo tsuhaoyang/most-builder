@@ -1317,7 +1317,10 @@ export interface paths {
         /** List Users */
         get: operations["list_users_api_v2_admin_users_get"];
         put?: never;
-        /** Upsert User */
+        /**
+         * Upsert User
+         * @description 事先開通使用者（ADR-048）：員編＋角色；員編已存在則更新角色／名稱。
+         */
         post: operations["upsert_user_api_v2_admin_users_post"];
         delete?: never;
         options?: never;
@@ -1340,6 +1343,63 @@ export interface paths {
         head?: never;
         /** Patch User */
         patch: operations["patch_user_api_v2_admin_users__employee_no__patch"];
+        trace?: never;
+    };
+    "/api/v2/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Login */
+        post: operations["login_api_v2_auth_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Logout
+         * @description 只清用戶端 cookie；無伺服器端 session 狀態（ADR-048 已知限制：cookie 外洩時在有效期內可重放）。
+         */
+        post: operations["logout_api_v2_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/auth/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Auth Me
+         * @description 目前身分。未登入、未開通、已停用一律 401（前端據此顯示登入頁）。
+         */
+        get: operations["auth_me_api_v2_auth_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v2/sites": {
@@ -2694,6 +2754,10 @@ export interface components {
             site_ids: string[];
             /** Is Active */
             is_active: boolean;
+            /** Created */
+            created?: boolean | null;
+            /** Reactivated */
+            reactivated?: boolean | null;
         };
         /** AppUserPatchIn */
         AppUserPatchIn: {
@@ -2767,6 +2831,22 @@ export interface components {
             total: number;
             /** Items */
             items: components["schemas"]["AuditLogEntry"][];
+        };
+        /**
+         * AuthMeOut
+         * @description `GET /api/v2/auth/me`／`POST /api/v2/auth/login` 回應。
+         *
+         *     `session_login`：True＝身分來自簡易登入 cookie（頁首才顯示「登出」）；dev／gateway／verify 為 False。
+         */
+        AuthMeOut: {
+            /** Employee No */
+            employee_no: string;
+            /** Roles */
+            roles: string[];
+            /** Display Name */
+            display_name: string | null;
+            /** Session Login */
+            session_login: boolean;
         };
         /** BSlot */
         BSlot: {
@@ -3932,6 +4012,14 @@ export interface components {
              * @enum {string}
              */
             locale: "zh-TW" | "en";
+        };
+        /**
+         * LoginIn
+         * @description `POST /api/v2/auth/login`（ADR-048）：只有員工編號，沒有密碼。
+         */
+        LoginIn: {
+            /** Employee No */
+            employee_no: string;
         };
         /** MComponent */
         MComponent: {
@@ -8746,6 +8834,81 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    login_api_v2_auth_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthMeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    logout_api_v2_auth_logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+        };
+    };
+    auth_me_api_v2_auth_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthMeOut"];
                 };
             };
         };

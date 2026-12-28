@@ -7,7 +7,9 @@
   取身分。**不信任** client 端的 `X-Username`，因此 MOST 可直接開自己的 port 對外（過渡用）。
 - dev：`AUTH_DEV_USER=員工編號`（僅非 production），讓本地無 gateway/無 LB 也能測。
 
-模式由 `DDM_AUTH_MODE` 切換（gateway|verify）。verify 需 `DDM_LB_VERIFY_URL`
+- **simple**（ADR-048）：員編登入（無密碼）換簽章 HttpOnly cookie；員編須已由 admin 開通。
+
+模式由 `DDM_AUTH_MODE` 切換（gateway|verify|simple）。verify 需 `DDM_LB_VERIFY_URL`
 （例：`http://<lb-host>/auth/verify`）與 `DDM_SESSION_COOKIE_NAME`（預設 session_id）。
 """
 from __future__ import annotations
@@ -18,12 +20,16 @@ from dataclasses import dataclass
 import httpx
 from fastapi import Request
 
+from ddm_v2.auth.session import SESSION_COOKIE, verify_session
+
 
 @dataclass(frozen=True)
 class Identity:
     employee_no: str
     external_user_id: str | None = None
     plant_code: str | None = None
+    # ADR-048：身分來自簡易登入的簽章 cookie（需 CSRF 檢查；dev/gateway/verify 身分不需要）。
+    via_cookie: bool = False
 
 
 def _is_production() -> bool:
@@ -77,9 +83,17 @@ async def _from_verify(request: Request) -> Identity | None:
     )
 
 
+def _from_session_cookie(request: Request) -> Identity | None:
+    emp = verify_session(request.cookies.get(SESSION_COOKIE))
+    return Identity(employee_no=emp, via_cookie=True) if emp else None
+
+
 async def resolve_identity(request: Request) -> Identity | None:
-    """gateway/verify 模式分流；都無身分 → None（未認證）。"""
+    """gateway/verify/simple 模式分流；都無身分 → None（未認證）。"""
     mode = os.getenv("DDM_AUTH_MODE", "gateway").lower()
+    if mode == "simple":
+        # ADR-048：AUTH_DEV_USER（非 production，e2e 相容）→ 簽章 cookie；**不讀 X-Username**。
+        return _dev_identity() or _from_session_cookie(request)
     if mode == "verify":
         return await _from_verify(request)
     # gateway 模式：信任 ForwardAuth 注入的 header；本地則 dev override

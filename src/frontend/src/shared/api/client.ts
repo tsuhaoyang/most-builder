@@ -1,8 +1,11 @@
 // 唯一 API 入口：注入 dev 身分 header、統一錯誤。後端權威（前端不自算）。
 const DEV_USER = (import.meta as any).env?.VITE_DEV_USER ?? 'IEC141289'
 
+// ADR-048：簡易登入的 cookie 認證，狀態改變請求須帶自訂 header（CSRF 防護）；其他模式無害。
+const CSRF = { 'X-Requested-With': 'ddm' }
+
 function buildHeaders(json = true): Record<string, string> {
-  const h: Record<string, string> = { 'X-Username': DEV_USER }
+  const h: Record<string, string> = { 'X-Username': DEV_USER, ...CSRF }
   if (json) h['Content-Type'] = 'application/json'
   return h
 }
@@ -33,9 +36,16 @@ export class ApiError extends Error {
   }
 }
 
+/** 任何 API 回 401（登入失效）或 403 USER_NOT_PROVISIONED（登入後被移除開通）→ 通知 AuthGate 顯示登入頁（`/api/v2/auth/*` 自己的回應除外）。 */
+export const UNAUTHORIZED_EVENT = 'ddm:unauthorized'
+
 async function toError(r: Response): Promise<Error> {
   let d: any = null
   try { d = await r.json() } catch { /* ignore */ }
+  const code = d?.error?.code
+  if ((r.status === 401 || (r.status === 403 && code === 'USER_NOT_PROVISIONED')) && !new URL(r.url, window.location.href).pathname.startsWith('/api/v2/auth/')) {
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+  }
   // DomainError 信封：{ error: { code, message, detail } }；HTTPException：{ detail }
   const detail = d?.error ?? d?.detail ?? null
   const text = detail === null
@@ -74,7 +84,7 @@ export async function apiPatch<T>(path: string, body?: unknown): Promise<T> {
 
 // 檔案上傳：用 FormData，不可設 Content-Type（瀏覽器自帶 boundary）
 export async function apiUpload<T>(path: string, form: FormData): Promise<T> {
-  const r = await fetch(path, { method: 'POST', headers: { 'X-Username': DEV_USER }, body: form })
+  const r = await fetch(path, { method: 'POST', headers: { 'X-Username': DEV_USER, ...CSRF }, body: form })
   if (!r.ok) throw await toError(r)
   return r.json() as Promise<T>
 }

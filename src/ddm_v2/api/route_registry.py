@@ -61,6 +61,7 @@ from starlette.routing import Host, Mount, Route, WebSocketRoute
 from ddm_v2.api.routes.v2.admin_users import router as v2_admin_router
 from ddm_v2.api.routes.v2.ai_review import router as v2_ai_review_router
 from ddm_v2.api.routes.v2.audit_log import router as v2_audit_log_router
+from ddm_v2.api.routes.v2.auth_session import router as v2_auth_session_router
 from ddm_v2.api.routes.v2.calculate import router as v2_calculate_router
 from ddm_v2.api.routes.v2.cases import router as v2_cases_router
 from ddm_v2.api.routes.v2.catalog import router as v2_catalog_router
@@ -124,6 +125,7 @@ V2_ROUTERS: tuple[tuple[str, APIRouter], ...] = (
     ("import_excel", v2_import_router),
     ("rule_set", v2_ruleset_router),
     ("admin_users", v2_admin_router),
+    ("auth_session", v2_auth_session_router),
     ("catalog", v2_catalog_router),
     ("search", v2_search_router),
     ("synonyms", v2_synonyms_router),
