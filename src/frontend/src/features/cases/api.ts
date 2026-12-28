@@ -14,6 +14,7 @@ export interface CaseVersionBrief {
   total_tmu: number | null
   created_at: string
   approved_at: string | null
+  owner_employee_no?: string | null
 }
 
 /**
@@ -42,6 +43,8 @@ export interface CaseOut {
   versions: CaseVersionBrief[]
   /** ADR-039 U5（加法）：代表版的建立者、最後編輯者與待辦 */
   created_by?: string | null
+  /** ADR-047 5b（加法）：代表版的擁有者；NULL＝舊資料待 admin 指派 */
+  owner_employee_no?: string | null
   last_edited_by?: string | null
   last_edited_at?: string | null
   distance_check_required?: boolean

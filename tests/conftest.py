@@ -42,6 +42,33 @@ from sqlalchemy.pool import NullPool
 
 from ddm_v2.most_engine import build_from_seed, build_from_seed_v2
 
+# ADR-047 5b：測試直接建 ProcessVersion 的 builder（不經 API）預設擁有者＝建立者（無建立者則 IEC141289，
+# 即 client fixture 的預設存取者），與 `v2_0066` 回填規則、`create_worksheet` 寫入執行者一致。
+# 需要驗證「擁有者由服務層寫入」或「擁有者 NULL」的測試用 `owner_backfill` fixture 關掉。
+_OWNER_BACKFILL = {"on": True}
+
+
+def _install_owner_backfill() -> None:
+    from sqlalchemy import event
+
+    from ddm_v2.models.v2.worksheet import ProcessVersion
+
+    @event.listens_for(ProcessVersion, "before_insert")
+    def _fill_owner(_mapper, _conn, target):  # noqa: ANN001
+        if _OWNER_BACKFILL["on"] and target.owner_employee_no is None:
+            target.owner_employee_no = target.created_by or "IEC141289"
+
+
+_install_owner_backfill()
+
+
+@pytest.fixture
+def owner_backfill():
+    """關閉 builder 的擁有者預設填值（測試自己決定 owner，含 NULL）。"""
+    _OWNER_BACKFILL["on"] = False
+    yield
+    _OWNER_BACKFILL["on"] = True
+
 
 @pytest.fixture(autouse=True)
 def _reset_global_session_cache():

@@ -288,6 +288,9 @@ async def test_roles(client, db_session):
     await _prepare_blocked(client, db_session, ws.id, rs.code)
     viewer = await _user(client, None)
     analyst = await _user(client, "analyst")
+    from _ownership import set_owner
+
+    await set_owner(db_session, ws.id, analyst["X-Username"])  # ADR-047 5b：要是擁有者才過得了存取守門、到 approver 門檻
     r = await client.put(f"/api/v2/worksheets/{ws.id}",
                          json={"rows": [_save_row(str(uuid.uuid4()), 1, rs.code, distance_status="manual")]},
                          headers=viewer)

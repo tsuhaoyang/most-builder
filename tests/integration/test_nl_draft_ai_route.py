@@ -186,18 +186,21 @@ async def test_scope_is_the_worksheet_site_and_none_without_a_worksheet(client, 
     ws_id, site_id = await _a_worksheet_and_its_site(db_session)
     port = _Port()
     _install(port)
-    headers = await _user(client, "analyst")
+    headers = await _user(client, "approver")  # ADR-047 5b：一般 analyst 看不到別人的草稿，approver 可
     await _draft(client, headers, worksheet_id=ws_id)
     await _draft(client, headers)
     assert [r.scope for r in port.requests] == [site_id, "none"]
     assert all(r.actor == headers["X-Username"] for r in port.requests)
 
 
-async def test_an_unknown_worksheet_does_not_fail_and_uses_no_scope(client):
+async def test_an_unknown_worksheet_is_404_and_never_reaches_ai(client):
+    """ADR-047 5b：不存在與無權同一個 404（不洩漏存在），且不外送 AI。"""
     port = _Port()
     _install(port)
-    await _draft(client, await _user(client, "analyst"), worksheet_id=str(uuid.uuid4()))
-    assert port.requests[0].scope == "none"
+    r = await client.post("/api/v2/worksheets/nl-draft", headers=await _user(client, "analyst"),
+                          json={"text": _text(), "rule_set_code": await _rs_code(client), "worksheet_id": str(uuid.uuid4())})
+    assert r.status_code == 404 and r.json()["error"]["detail"]["resource"] == "worksheet"
+    assert port.requests == []
 
 
 async def test_hand_is_passed_as_the_known_hand(client):

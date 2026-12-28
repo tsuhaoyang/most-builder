@@ -13,6 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import WorksheetAccess, worksheet_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
@@ -29,6 +30,7 @@ from ddm_v2.schemas.v2.vocab import (
     VocabTranslateOut,
     VocabTranslateSkippedOut,
 )
+from ddm_v2.services.v2.access_rules import can_see_drafts, worksheet_not_found
 
 router = APIRouter(prefix="/api/v2", tags=["v2-vocab"])
 
@@ -272,11 +274,12 @@ async def soft_delete_vocab(item_id: uuid.UUID, session: AsyncSession = Depends(
 # ════════ 候選物件（ADR-040 D2，V2）════════
 
 
-@router.get("/worksheets/{worksheet_id}/candidate-vocab", response_model=list[CandidateVocabOut])
+@router.get("/worksheets/{worksheet_id}/candidate-vocab", response_model=list[CandidateVocabOut], dependencies=[Depends(worksheet_access)])
 async def list_candidate_vocab(
     worksheet_id: uuid.UUID,
+    access: WorksheetAccess = Depends(worksheet_access),
     session: AsyncSession = Depends(get_db_session, scope="function"),
-    _: CurrentUser = Depends(require_role("analyst")),
+    user: CurrentUser = Depends(require_role("analyst")),
 ) -> list[CandidateVocabOut]:
     """這份工時表用到的候選物件（工時表列、未寫入草稿分開計數）；列上的會在核准時升格。附名稱相近的正式詞彙。
 
@@ -286,12 +289,12 @@ async def list_candidate_vocab(
     from ddm_v2.services.v2 import vocab_candidate_service as cand
 
     if await session.get(MostWorksheet, worksheet_id) is None:
-        raise NotFoundError("工時表不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet",
-                                                  "id": str(worksheet_id)})
+        raise worksheet_not_found(worksheet_id)
     from ddm_v2.services.v2.vocab_candidate_service import zh_is_machine
     from ddm_v2.services.v2.vocab_translation_service import states_for
 
-    listed = await cand.list_for_worksheet(session, worksheet_id)
+    listed = await cand.list_for_worksheet(
+        session, worksheet_id, include_drafts=can_see_drafts(user, access.owner_employee_no))
     states = await states_for(session, [c for c, _n, _nd in listed])
     out: list[CandidateVocabOut] = []
     for c, n, nd in listed:

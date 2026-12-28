@@ -19,16 +19,20 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import String, cast, func, literal, or_, over, select
+from sqlalchemy import String, case, cast, func, literal, or_, over, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ddm_v2.auth.deps import CurrentUser
 from ddm_v2.models.v2.org import Product, Site, Sku
 from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostCycle, MostWorksheet, ProcessVersion, WiRow
+from ddm_v2.services.v2.access_rules import visibility_clause
 
 
 def _build_ranked_subquery(
     site_id: uuid.UUID | None,
+    *,
+    viewer: CurrentUser,
 ) -> Any:
     """所有版本 + 案件分群 + 代表版排名（單趟 window function）。
 
@@ -62,6 +66,11 @@ def _build_ranked_subquery(
         .subquery("drafts_agg")
     )
 
+    # 草稿是個人暫存（S1）：待寫入數只給擁有者與 approver／admin，其他人看到 0
+    open_drafts = func.coalesce(drafts_sub.c.n, 0)
+    if not viewer.has("approver"):
+        open_drafts = case((ProcessVersion.owner_employee_no == viewer.employee_no, open_drafts), else_=0)
+
     case_key = func.concat(
         cast(ProcessVersion.sku_id, String),
         literal("|"),
@@ -89,11 +98,12 @@ def _build_ranked_subquery(
             Site.name_zh.label("site_name"),
             tmu_sub.c.total_tmu.label("ws_total_tmu"),
             ProcessVersion.created_by.label("created_by"),
+            ProcessVersion.owner_employee_no.label("owner_employee_no"),
             MostWorksheet.last_edited_by.label("last_edited_by"),
             MostWorksheet.last_edited_at.label("last_edited_at"),
             MostWorksheet.distance_check_required.label("distance_check_required"),
             func.coalesce(unmarked_sub.c.n, 0).label("unmarked_count"),
-            func.coalesce(drafts_sub.c.n, 0).label("open_draft_count"),
+            open_drafts.label("open_draft_count"),
             case_key,
             over(func.row_number(), partition_by=case_key, order_by=rep_order).label("rn"),
             over(func.count(), partition_by=case_key).label("version_count"),
@@ -111,6 +121,8 @@ def _build_ranked_subquery(
     #    否則 status=draft 會誤把舊的 draft 當成代表版。
     if site_id:
         q = q.where(Site.id == site_id)
+    # ADR-047 5b：只排進「看得到的版本」，代表版與 version_count／versions[] 都以可見者為準（不洩漏別人草稿）
+    q = q.where(visibility_clause(viewer))
     return q.subquery("ranked")
 
 
@@ -126,6 +138,8 @@ async def list_cases(
     offset: int = 0,
     mine: str | None = None,
     order: str = "created",
+    *,
+    viewer: CurrentUser,
 ) -> dict[str, Any]:
     """案件清單（案件級聚合＋歷史折疊＋分頁）。
 
@@ -136,7 +150,7 @@ async def list_cases(
     - `mine`（員工編號）：只留代表版由他建立或最後由他編輯的案件（ADR-039 U5「只看我的」「我的草稿」）
     - `order`：`created`（預設，代表版建立時間）或 `edited`（最後編輯時間，沒編輯過用建立時間；首頁「最近編輯」）
     """
-    ranked = _build_ranked_subquery(site_id)
+    ranked = _build_ranked_subquery(site_id, viewer=viewer)
 
     reps_q = select(ranked).where(ranked.c.rn == 1)
     if status:
@@ -170,6 +184,7 @@ async def list_cases(
                 ranked.c.ws_total_tmu,
                 ranked.c.created_at,
                 ranked.c.approved_at,
+                ranked.c.owner_employee_no,
             )
             .where(ranked.c.case_key.in_(keys))
             .order_by(ranked.c.created_at.asc(), ranked.c.process_version_id.asc())
@@ -183,6 +198,7 @@ async def list_cases(
                 "total_tmu": _tmu(h.ws_total_tmu),
                 "created_at": h.created_at,
                 "approved_at": h.approved_at,
+                "owner_employee_no": h.owner_employee_no,
             })
 
     items: list[dict[str, Any]] = []
@@ -206,6 +222,7 @@ async def list_cases(
             "version_count": row.version_count,
             "versions": history.get(row.case_key, []),
             "created_by": row.created_by,
+            "owner_employee_no": row.owner_employee_no,
             "last_edited_by": row.last_edited_by,
             "last_edited_at": row.last_edited_at,
             "distance_check_required": bool(row.distance_check_required),

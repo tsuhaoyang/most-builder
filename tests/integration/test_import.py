@@ -118,7 +118,7 @@ async def test_submit_not_mapped_returns_409(client):
     iid = (await client.post("/api/v2/imports/upload", files=_files())).json()["import_id"]
     r = await client.post(
         f"/api/v2/imports/{iid}/submit",
-        json={"worksheet_id": "00000000-0000-0000-0000-000000000001"},
+        json={"worksheet_id": _WS_SEEDED},  # ADR-047 5b：目標工時表先過存取守門，所以要用真的
     )
     assert r.status_code == 409
 
@@ -146,7 +146,8 @@ async def test_submit_viewer_returns_403(client):
         json={"worksheet_id": "00000000-0000-0000-0000-000000000001"},
         headers={"X-Username": "ZZZUTVIEW2"},
     )
-    assert r.status_code == 403
+    # ADR-047 5b：匯入批次是上傳者的個人暫存，別人（含 viewer）一律 404，且守門先於角色門檻
+    assert r.status_code == 404
 
 
 # ───────────────────────────────────────────────────────────────

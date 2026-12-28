@@ -287,6 +287,9 @@ async def test_only_draft_versions_and_roles(client, db_session):
     assert r.status_code == 409, r.text
     st2 = await Station().build(db_session)
     viewer, analyst = await _user(client, None), await _user(client, "analyst")
+    from _ownership import set_owner
+
+    await set_owner(db_session, st2.ws.id, analyst["X-Username"])  # ADR-047 5b：analyst 要擁有這份草稿才算得了
     url = f"/api/v2/worksheets/{st2.ws.id}/distance-suggestions"
     assert (await client.get(url, headers=viewer)).status_code == 200
     assert (await client.post(f"{url}/compute", headers=viewer)).status_code == 403

@@ -81,7 +81,7 @@ async def _open_drafts(session: AsyncSession, worksheet_id: uuid.UUID, *, lock: 
 
 # ── 物件歸區清單 ─────────────────────────────────────────────────────────────
 
-async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[str, Any]:
+async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID, *, include_drafts: bool = True) -> dict[str, Any]:
     """步驟 3 的物件清單（ADR-043 D1）：一個物件只出現一次，附它在這份工時表當過的角色（含元件）、類別與歸區。
 
     - `needs_zone`：這個物件要不要歸區。地點、工具：要；零件：只有當 GM 的目標物、而且沒寫從哪裡（去它放的地方拿）時才要，
@@ -90,6 +90,9 @@ async def draft_objects(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[
     - 被合併掉的詞彙（`merged_into`）算在保留者身上。
     """
     _ws, pv = await _context(session, worksheet_id)
+    if not include_drafts:  # 物件清單只來自草稿：無權者看到空的（不釘版、不讀區域）
+        return {"worksheet_id": worksheet_id, "sku_id": pv.sku_id, "objects": [], "drafts_without_object": 0,
+                "fixture_zone_ids": [], "default_fixture_zone_id": None}
     drafts = await _open_drafts(session, worksheet_id)
     layout_version_id = await ls.ensure_pinned(session, _ws, pv)
     loc = await dist.locator(session, layout_version_id, _ws)

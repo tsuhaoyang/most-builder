@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import parse_run_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import NotFoundError, ValidationError
@@ -39,7 +40,7 @@ class ReviewBatchIn(BaseModel):
     ui_version: str | None = None
 
 
-@router.post("/nl-drafts/{run_id}/reviews", status_code=201)
+@router.post("/nl-drafts/{run_id}/reviews", status_code=201, dependencies=[Depends(parse_run_access)])
 async def post_reviews(
     run_id: UUID,
     payload: ReviewBatchIn,
@@ -68,7 +69,7 @@ async def post_reviews(
         ) from None
 
 
-@router.get("/nl-drafts/{run_id}/reviews")
+@router.get("/nl-drafts/{run_id}/reviews", dependencies=[Depends(parse_run_access)])
 async def get_reviews(
     run_id: UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),

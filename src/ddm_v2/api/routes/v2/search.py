@@ -10,7 +10,10 @@ from ddm_v2.search.service import get_search_service
 
 router = APIRouter(prefix="/api/v2", tags=["search"])
 
-VALID_TYPES = {"motion_module", "wi_row", "vocab", "worksheet"}
+# 只列實際有索引的類型：寫入 search_documents 的只有動作模組（motion_module_service、scripts/rebuild_search_index.py）。
+# 不列 wi_row／worksheet／vocab：沒有索引、也沒有逐筆可見範圍檢查（ADR-047 5b），開放等於開出未過濾的搜尋面。
+# 新增類型時要同步更新 tests/unit/test_search_valid_types.py。
+VALID_TYPES = {"motion_module"}
 
 
 @router.get("/search")

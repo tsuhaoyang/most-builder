@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import import_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import (
@@ -28,6 +29,7 @@ from ddm_v2.exceptions import (
 from ddm_v2.services.v2 import parse_job_service as svc
 from ddm_v2.services.v2 import synonym_service as syn_svc
 from ddm_v2.services.v2 import wi_draft_service as drafts_svc
+from ddm_v2.services.v2.access_rules import worksheet_not_found
 from ddm_v2.services.v2.worksheet_service import NotEditable, WorksheetNotFound
 
 router = APIRouter(prefix="/api/v2/imports", tags=["v2-parse-jobs"])
@@ -44,7 +46,7 @@ class TickIn(BaseModel):
     worker_id: str | None = None
 
 
-@router.post("/{import_id}/parse-jobs", status_code=201)
+@router.post("/{import_id}/parse-jobs", status_code=201, dependencies=[Depends(import_access)])
 async def create_parse_job(
     import_id: UUID,
     payload: ParseJobCreateIn,
@@ -75,8 +77,8 @@ async def create_parse_job(
         raise ConflictError(
             str(exc), detail={"code": ErrorCode.CONFLICT, "field": "rule_set_code", "expected": exc.expected}
         ) from None
-    except WorksheetNotFound:
-        raise NotFoundError("目標工時表不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet"}) from None
+    except WorksheetNotFound as exc:
+        raise worksheet_not_found(str(exc)) from None
     except NotEditable as exc:
         raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
     except drafts_svc.TooManyDrafts as exc:
@@ -108,7 +110,7 @@ async def create_parse_job(
         ) from None
 
 
-@router.get("/{import_id}/parse-jobs/{job_id}")
+@router.get("/{import_id}/parse-jobs/{job_id}", dependencies=[Depends(import_access)])
 async def get_parse_job(
     import_id: UUID,
     job_id: UUID,
@@ -124,7 +126,7 @@ async def get_parse_job(
         ) from None
 
 
-@router.get("/{import_id}/parse-jobs/{job_id}/items")
+@router.get("/{import_id}/parse-jobs/{job_id}/items", dependencies=[Depends(import_access)])
 async def list_parse_job_items(
     import_id: UUID,
     job_id: UUID,
@@ -142,7 +144,7 @@ async def list_parse_job_items(
     return {"job_id": str(job_id), "items": items}
 
 
-@router.post("/{import_id}/parse-jobs/{job_id}/tick")
+@router.post("/{import_id}/parse-jobs/{job_id}/tick", dependencies=[Depends(import_access)])
 async def tick_parse_job(
     import_id: UUID,
     job_id: UUID,
@@ -180,7 +182,7 @@ async def tick_parse_job(
         ) from None
 
 
-@router.post("/{import_id}/parse-jobs/{job_id}/cancel")
+@router.post("/{import_id}/parse-jobs/{job_id}/cancel", dependencies=[Depends(import_access)])
 async def cancel_parse_job(
     import_id: UUID,
     job_id: UUID,

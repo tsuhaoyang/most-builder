@@ -10,6 +10,7 @@ import { useWiStore } from '../wi-workbench/store'
 import { useLevelStore } from '../level-system/store'
 import { usePrecedenceStore } from '../level-system/precedenceStore'
 import { useWorksheet } from '../wi-workbench/api'
+import { ApiError } from '../../shared/api/client'
 import { useDraftObjects, useDrafts } from '../wi-workbench/drafts/api'
 import { useWorksheetLayouts } from '../wi-workbench/distance/api'
 import { useWorkRows } from '../wi-workbench/drafts/workRowsApi'
@@ -136,12 +137,31 @@ export function WorksheetPage() {
   useEffect(() => () => { useWiStore.setState({ loadedWsId: null }); usePrecedenceStore.getState().reset() }, [])
   const p = useProgress(ws)
   const guide = nextAction(step, p, unsaved)
+  // ADR-047 5b：工時表不存在與無權都是 404（後端刻意不讓人分辨）；同一句話，不顯示步驟
+  const wsQuery = useWorksheet(ws)
+  const notFound = wsQuery.error instanceof ApiError && wsQuery.error.status === 404
 
   const goList = () => {
     if (unsaved && !window.confirm(t('cases.page.unsavedConfirm'))) return
     window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'case' }))
   }
   const label = (s: WorksheetStep) => t(`cases.page.step${s}`)
+
+  if (notFound) {
+    return (
+      <div className="space-y-3">
+        <div className="bg-white rounded-xl border px-4 py-2 text-sm shadow-sm">
+          <button type="button" onClick={goList}
+            className="px-2 py-1 border rounded text-slate-600 hover:bg-slate-50 transition-colors">
+            {t('cases.contextBar.back')}
+          </button>
+        </div>
+        <div data-testid="ws-not-found" role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-6 text-sm text-amber-900">
+          {t('cases.page.notFound')}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-3">

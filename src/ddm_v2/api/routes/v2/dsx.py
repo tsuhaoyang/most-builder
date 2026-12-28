@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import require_wi_row
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ServiceUnavailableError
@@ -35,6 +36,8 @@ async def a3_distance(
     session: AsyncSession = Depends(get_db_session, scope="function"),
     user: CurrentUser = Depends(require_role("analyst")),
 ) -> A3DistanceOut:
+    if payload.wi_row_id is not None:  # ADR-047 5b：帶了列 id 就要看得到那份工時表（會寫出處快照）
+        await require_wi_row(session, user, payload.wi_row_id)
     try:
         result = await dsx_service.get_a3_distance(
             session,

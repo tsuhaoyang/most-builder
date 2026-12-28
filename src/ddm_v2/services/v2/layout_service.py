@@ -27,9 +27,9 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -38,6 +38,10 @@ from ddm_v2.models.v2.layout import LayoutSession, SkuLayoutVersion
 from ddm_v2.models.v2.org import Product, Site, Sku
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
 from ddm_v2.models.v2.zone import SkuObjectZone, SkuZone, ZoneCategory
+from ddm_v2.services.v2.access_rules import can_access, visibility_clause
+
+if TYPE_CHECKING:
+    from ddm_v2.auth.deps import CurrentUser
 from ddm_v2.services.v2 import dsx_client
 from ddm_v2.settings import get_settings
 
@@ -163,12 +167,25 @@ _LIGHT = (defer(SkuLayoutVersion.scene),)
 _NEWEST_FIRST = (SkuLayoutVersion.version_no.desc(), SkuLayoutVersion.created_at.asc(), SkuLayoutVersion.id.asc())
 
 
-async def list_versions(session: AsyncSession, sku_id: uuid.UUID) -> list[SkuLayoutVersion]:
+async def list_versions(session: AsyncSession, sku_id: uuid.UUID, *, viewer: CurrentUser) -> list[SkuLayoutVersion]:
+    """SKU 底下看得到的設置版本。設置版本跟著所屬工時表版本走（ADR-047 5b 審查 S2）：別人草稿工時表的設置不列出；
+    沒綁工時表版本的孤兒（`process_version_id` 為 NULL，舊資料）維持公開。"""
     await require_sku(session, sku_id)
+    visible_pv = select(ProcessVersion.id).where(ProcessVersion.sku_id == sku_id, visibility_clause(viewer))
     return list((await session.execute(
-        select(SkuLayoutVersion).options(*_LIGHT).where(SkuLayoutVersion.sku_id == sku_id)
+        select(SkuLayoutVersion).options(*_LIGHT).where(
+            SkuLayoutVersion.sku_id == sku_id,
+            or_(SkuLayoutVersion.process_version_id.is_(None), SkuLayoutVersion.process_version_id.in_(visible_pv)))
         .order_by(*_NEWEST_FIRST)
     )).scalars())
+
+
+async def layout_visible(session: AsyncSession, viewer: CurrentUser, v: SkuLayoutVersion) -> bool:
+    """單一設置版本看不看得到：照所屬工時表版本的 `can_access`；孤兒（`process_version_id` 為 NULL）公開。"""
+    if v.process_version_id is None:
+        return True
+    pv = await session.get(ProcessVersion, v.process_version_id)
+    return pv is None or can_access(viewer, pv.status, pv.owner_employee_no)
 
 
 async def latest_version(session: AsyncSession, sku_id: uuid.UUID, *, with_scene: bool = False) -> SkuLayoutVersion | None:

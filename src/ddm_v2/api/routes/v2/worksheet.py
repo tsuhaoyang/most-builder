@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import worksheet_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ConflictError, NotFoundError, ValidationError
@@ -20,13 +21,14 @@ from ddm_v2.schemas.v2.worksheet import (
     WorksheetSaveIn,
 )
 from ddm_v2.services.v2 import worksheet_service as svc
+from ddm_v2.services.v2.access_rules import worksheet_not_found
 from ddm_v2.services.v2.layout_service import LayoutNotFound
 from ddm_v2.services.v2.row_records import RowIdTaken
 
 router = APIRouter(prefix="/api/v2", tags=["v2-worksheet"])
 
 
-@router.put("/worksheets/{worksheet_id}", response_model=WorksheetReadOut)
+@router.put("/worksheets/{worksheet_id}", response_model=WorksheetReadOut, dependencies=[Depends(worksheet_access)])
 async def save_worksheet(worksheet_id: uuid.UUID, payload: WorksheetSaveIn, session: AsyncSession = Depends(get_db_session, scope="function"),
                          user: CurrentUser = Depends(require_role("analyst"))) -> WorksheetReadOut:
     try:
@@ -34,8 +36,7 @@ async def save_worksheet(worksheet_id: uuid.UUID, payload: WorksheetSaveIn, sess
             session, worksheet_id, payload, edited_by=user.employee_no
         )
     except svc.WorksheetNotFound:
-        msg = f"worksheet 不存在：{worksheet_id}"
-        raise NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)})
+        raise worksheet_not_found(worksheet_id)
     except svc.RuleSetNotFound as e:
         msg = f"rule-set 不存在：{e}"
         raise NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "rule_set", "rule_set_code": str(e)})
@@ -69,30 +70,28 @@ async def save_worksheet(worksheet_id: uuid.UUID, payload: WorksheetSaveIn, sess
     return WorksheetReadOut(**result)
 
 
-# ADR-019 Option A: read=viewer+ intentional; do NOT add ownership/created_by checks — see ADR-019
-@router.get("/worksheets/{worksheet_id}", response_model=WorksheetReadOut)
+# 讀取＝viewer+，可見範圍由 `worksheet_access` 守門（ADR-047 D4；ADR-019 追記）：別人的草稿回 404
+@router.get("/worksheets/{worksheet_id}", response_model=WorksheetReadOut, dependencies=[Depends(worksheet_access)])
 async def read_worksheet(worksheet_id: uuid.UUID, session: AsyncSession = Depends(get_db_session, scope="function"),
                          _: CurrentUser = Depends(current_user)) -> WorksheetReadOut:
     try:
         result = await svc.read_worksheet(session, worksheet_id)
     except svc.WorksheetNotFound:
-        msg = f"worksheet 不存在：{worksheet_id}"
-        raise NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)})
+        raise worksheet_not_found(worksheet_id)
     return WorksheetReadOut(**result)
 
 
-# ADR-019 Option A: read=viewer+ intentional; do NOT add ownership/created_by checks — see ADR-019
-@router.get("/worksheets/{worksheet_id}/versions")
+# 讀取＝viewer+，可見範圍由 `worksheet_access` 守門（ADR-047 D4；ADR-019 追記）：別人的草稿回 404
+@router.get("/worksheets/{worksheet_id}/versions", dependencies=[Depends(worksheet_access)])
 async def worksheet_versions(worksheet_id: uuid.UUID, session: AsyncSession = Depends(get_db_session, scope="function"),
-                             _: CurrentUser = Depends(current_user)) -> dict:
+                             user: CurrentUser = Depends(current_user)) -> dict:
     try:
-        return await svc.list_versions(session, worksheet_id)
+        return await svc.list_versions(session, worksheet_id, viewer=user)
     except svc.WorksheetNotFound:
-        msg = f"worksheet 不存在：{worksheet_id}"
-        raise NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)})
+        raise worksheet_not_found(worksheet_id)
 
 
-@router.post("/worksheets/{worksheet_id}/level/validate")
+@router.post("/worksheets/{worksheet_id}/level/validate", dependencies=[Depends(worksheet_access)])
 async def validate_worksheet_level(
     worksheet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -106,19 +105,17 @@ async def validate_worksheet_level(
             session, worksheet_id, trigger="interactive", actor=user.employee_no
         )
     except svc.WorksheetNotFound:
-        msg = f"worksheet 不存在：{worksheet_id}"
-        raise NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)})
+        raise worksheet_not_found(worksheet_id)
     # ConflictError → main.py（LEVEL_POLICY_MISMATCH 等）
 
 
-@router.post("/worksheets/{worksheet_id}/publish")
+@router.post("/worksheets/{worksheet_id}/publish", dependencies=[Depends(worksheet_access)])
 async def publish_worksheet(worksheet_id: uuid.UUID, session: AsyncSession = Depends(get_db_session, scope="function"),
                             user: CurrentUser = Depends(require_role("approver"))) -> dict:
     try:
         return await svc.publish_worksheet(session, worksheet_id, actor=user.employee_no)
     except svc.WorksheetNotFound:
-        msg = f"worksheet 不存在：{worksheet_id}"
-        raise NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)})
+        raise worksheet_not_found(worksheet_id)
     except svc.NotEditable as e:
         msg = str(e)
         raise ConflictError(msg, detail={"code": ErrorCode.CONFLICT})
@@ -131,7 +128,7 @@ async def publish_worksheet(worksheet_id: uuid.UUID, session: AsyncSession = Dep
     # ConflictError / ValidationError → main.py（LEVEL_VALIDATION_* / LEVEL_POLICY_MISMATCH）
 
 
-@router.post("/worksheets/{worksheet_id}/clone", response_model=WorksheetCloneOut)
+@router.post("/worksheets/{worksheet_id}/clone", response_model=WorksheetCloneOut, dependencies=[Depends(worksheet_access)])
 async def clone_worksheet(worksheet_id: uuid.UUID, payload: WorksheetCloneIn | None = None,
                           session: AsyncSession = Depends(get_db_session, scope="function"),
                           user: CurrentUser = Depends(require_role("analyst"))) -> dict:  # dict 由 response_model 驗證
@@ -139,26 +136,24 @@ async def clone_worksheet(worksheet_id: uuid.UUID, payload: WorksheetCloneIn | N
     try:
         return await svc.clone_worksheet(session, worksheet_id, actor=user.employee_no, layout_mode=mode)
     except svc.WorksheetNotFound:
-        msg = f"worksheet 不存在：{worksheet_id}"
-        raise NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)})
+        raise worksheet_not_found(worksheet_id)
     except LayoutNotFound:  # 來源釘的版本不見了（併發刪除等）：404 信封，不回 500
         raise NotFoundError("設置版本不存在", detail={"code": ErrorCode.LAYOUT_NOT_FOUND}) from None
 
 
-@router.post("/worksheets/{worksheet_id}/retire")
+@router.post("/worksheets/{worksheet_id}/retire", dependencies=[Depends(worksheet_access)])
 async def retire_worksheet(worksheet_id: uuid.UUID, session: AsyncSession = Depends(get_db_session, scope="function"),
                            user: CurrentUser = Depends(require_role("admin"))) -> dict:
     try:
         return await svc.retire_worksheet(session, worksheet_id, actor=user.employee_no)
     except svc.WorksheetNotFound:
-        msg = f"worksheet 不存在：{worksheet_id}"
-        raise NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)})
+        raise worksheet_not_found(worksheet_id)
     except svc.NotEditable as e:
         msg = str(e)
         raise ConflictError(msg, detail={"code": ErrorCode.CONFLICT})
 
 
-@router.get("/worksheets/{worksheet_id}/text-translations", response_model=list[WiTextTranslationOut])
+@router.get("/worksheets/{worksheet_id}/text-translations", response_model=list[WiTextTranslationOut], dependencies=[Depends(worksheet_access)])
 async def worksheet_text_translations(
     worksheet_id: uuid.UUID, session: AsyncSession = Depends(get_db_session, scope="function"),
     _: CurrentUser = Depends(current_user),
@@ -172,8 +167,7 @@ async def worksheet_text_translations(
     from ddm_v2.services.v2 import wi_text_translation_service as wt
 
     if await session.get(MostWorksheet, worksheet_id) is None:
-        raise NotFoundError(f"worksheet 不存在：{worksheet_id}",
-                            detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)})
+        raise worksheet_not_found(worksheet_id)
     texts: list[str] = []
     for g, a in (await session.execute(
             select(WiRow.wi_group, WiRow.sub_activity).where(WiRow.worksheet_id == worksheet_id))).all():

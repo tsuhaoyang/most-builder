@@ -18,9 +18,10 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import worksheet_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
-from ddm_v2.exceptions import ConflictError, NotFoundError, ServiceUnavailableError, ValidationError
+from ddm_v2.exceptions import ConflictError, ServiceUnavailableError, ValidationError
 from ddm_v2.models.v2.distance import WiRowDistanceSuggestion
 from ddm_v2.most_engine import SequenceError
 from ddm_v2.most_engine.rule_set_data import RuleSetIncomplete
@@ -34,17 +35,13 @@ from ddm_v2.schemas.v2.distance import (
 from ddm_v2.schemas.v2.worksheet import WorksheetReadOut
 from ddm_v2.services.v2 import distance_service as svc
 from ddm_v2.services.v2 import policy_service
+from ddm_v2.services.v2.access_rules import worksheet_not_found
 
 router = APIRouter(prefix="/api/v2", tags=["v2-distance"])
 
 MAX_REPORTED = 200
 
 
-def _not_found(worksheet_id: uuid.UUID) -> NotFoundError:
-    return NotFoundError(
-        f"worksheet 不存在：{worksheet_id}",
-        detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)},
-    )
 
 
 def _out(worksheet_id: uuid.UUID, items: list[WiRowDistanceSuggestion]) -> DistanceSuggestionListOut:
@@ -60,7 +57,7 @@ def _out(worksheet_id: uuid.UUID, items: list[WiRowDistanceSuggestion]) -> Dista
     ])
 
 
-@router.get("/worksheets/{worksheet_id}/distance-suggestions", response_model=DistanceSuggestionListOut)
+@router.get("/worksheets/{worksheet_id}/distance-suggestions", response_model=DistanceSuggestionListOut, dependencies=[Depends(worksheet_access)])
 async def list_suggestions(
     worksheet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -69,11 +66,11 @@ async def list_suggestions(
     try:
         items = await svc.list_suggestions(session, worksheet_id)
     except svc.WorksheetNotFound:
-        raise _not_found(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     return _out(worksheet_id, items)
 
 
-@router.post("/worksheets/{worksheet_id}/distance-suggestions/compute", response_model=DistanceSuggestionListOut)
+@router.post("/worksheets/{worksheet_id}/distance-suggestions/compute", response_model=DistanceSuggestionListOut, dependencies=[Depends(worksheet_access)])
 async def compute(
     worksheet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -82,13 +79,13 @@ async def compute(
     try:
         items = await svc.compute_and_store(session, worksheet_id, actor=user.employee_no)
     except svc.WorksheetNotFound:
-        raise _not_found(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     except svc.NotEditable as exc:
         raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
     return _out(worksheet_id, items)
 
 
-@router.post("/worksheets/{worksheet_id}/distance-suggestions/apply", response_model=WorksheetReadOut)
+@router.post("/worksheets/{worksheet_id}/distance-suggestions/apply", response_model=WorksheetReadOut, dependencies=[Depends(worksheet_access)])
 async def apply(
     worksheet_id: uuid.UUID,
     payload: DistanceApplyIn,
@@ -101,7 +98,7 @@ async def apply(
             computed_at=payload.computed_at, actor=user.employee_no,
         )
     except svc.WorksheetNotFound:
-        raise _not_found(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     except svc.NotEditable as exc:
         raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
     except svc.NotApplicable as exc:

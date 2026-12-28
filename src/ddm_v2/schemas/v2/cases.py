@@ -17,6 +17,7 @@ class CaseVersionBrief(BaseModel):
     total_tmu: float | None
     created_at: datetime
     approved_at: datetime | None
+    owner_employee_no: str | None = None  # ADR-047 5b（加法）：這一版的擁有者
 
 
 class CaseOut(BaseModel):
@@ -41,6 +42,7 @@ class CaseOut(BaseModel):
     versions: list[CaseVersionBrief] = []  # 完整版本歷史（含代表版）
     # ADR-039 U5（加法）：代表版的建立者、最後編輯者與待辦
     created_by: str | None = None
+    owner_employee_no: str | None = None  # ADR-047 5b（加法）：代表版的擁有者（NULL＝舊資料待指派）
     last_edited_by: str | None = None
     last_edited_at: datetime | None = None
     distance_check_required: bool = False

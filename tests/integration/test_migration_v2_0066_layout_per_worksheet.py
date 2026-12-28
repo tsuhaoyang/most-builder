@@ -15,6 +15,10 @@ import pytest
 from _layout_builders import assign, make_layout
 from sqlalchemy import text
 
+from ddm_v2.auth.deps import CurrentUser
+
+_ADMIN = CurrentUser(employee_no="MIG_ADMIN", roles=["admin"], site_ids=[])
+
 pytestmark = pytest.mark.integration
 
 
@@ -344,7 +348,7 @@ async def test_same_numbered_copies_do_not_change_latest_version_or_first_pin(db
     after = await unpinned_read()
     assert after == before                                         # id 與歸區都不變
     assert (await ls.latest_version(db_session, sku.id)).id == v2.id
-    listed = [x.id for x in await ls.list_versions(db_session, sku.id)]
+    listed = [x.id for x in await ls.list_versions(db_session, sku.id, viewer=_ADMIN)]
     # 同為 v1 者，原版排在複本前（正式環境複本在較晚的交易建立；本測試整個在同一交易，NOW() 相同，tie-break 落到 id，
     # 順序不定，所以只驗 v2 在最前、v1 原版在其中）
     assert listed[0] == v2.id and v1.id in listed[1:] and len(listed) == 3

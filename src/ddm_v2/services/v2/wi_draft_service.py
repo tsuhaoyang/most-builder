@@ -22,7 +22,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import func, or_, select
@@ -38,6 +38,9 @@ from ddm_v2.schemas.v2.worksheet import LevelFieldsIn, WiRowSaveIn, WorksheetSav
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.rule_set_service import get_active_rule_set_code
 from ddm_v2.services.v2.worksheet_revision import bump_worksheet_revision, canonical_json, sha256_hex
+
+if TYPE_CHECKING:
+    from ddm_v2.auth.deps import CurrentUser
 from ddm_v2.services.v2.worksheet_service import (
     NotEditable,
     RowOrigin,
@@ -981,14 +984,17 @@ class ImportRowsNotFound(Exception):
 
 
 async def add_blank_import_drafts(
-    session: AsyncSession, worksheet_id: uuid.UUID, import_row_ids: Sequence[uuid.UUID], *, actor: str
+    session: AsyncSession, worksheet_id: uuid.UUID, import_row_ids: Sequence[uuid.UUID], *, actor: str,
+    user: CurrentUser,
 ) -> list[WiDraftRow]:
     """為沒有產生草稿的 Excel 列建空白草稿（ADR-038 W5）。由後端建：帶 import_row_id 與出處，cycle 是佔位，
     `parse_snapshot.complete=False`——人沒補齊格位前不能確認並寫入（`ROWS_BLOCKED`／`parse_incomplete`），也納入過期判斷。
 
-    已經有草稿的列跳過（重按不會重複建）。只接受綁定這份工時表的匯入的列。
+    已經有草稿的列跳過（重按不會重複建）。只接受綁定這份工時表、且 `user` 看得到的匯入的列
+    （匯入批次是個人暫存：上傳者或 approver／admin；別人的批次視同不存在）。
     """
     from ddm_v2.models.v2.import_staging import ExcelImport
+    from ddm_v2.services.v2.access_rules import import_visible
 
     wanted = list(dict.fromkeys(import_row_ids))
     rows = list(
@@ -1000,6 +1006,10 @@ async def add_blank_import_drafts(
             )
         ).scalars()
     )
+    imports = {i.id: i for i in (await session.execute(
+        select(ExcelImport).where(ExcelImport.id.in_({r.import_id for r in rows})))).scalars()}
+    visible = {iid: await import_visible(session, user, rec) for iid, rec in imports.items()}
+    rows = [r for r in rows if visible.get(r.import_id)]
     found = {r.id for r in rows}
     if missing := [i for i in wanted if i not in found]:
         raise ImportRowsNotFound(missing)

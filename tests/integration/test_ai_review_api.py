@@ -64,17 +64,22 @@ async def test_post_review_replace_candidate_creates_synonym(client, db_session)
 
 
 async def test_post_review_viewer_forbidden(client):
-    run_id = await _make_run(client)
+    """viewer 看得到自己建立的解析紀錄、但不能寫覆核（403）；別人建的紀錄對他是 404（ADR-047 5b：守門先於角色門檻）。"""
+    viewer = {"X-Username": "ZZZMMVIEWER999"}
+    code = await _get_rs_code(client)
+    r = await client.post("/api/v2/worksheets/nl-draft", headers=viewer,
+                          json={"text": f"審核測試{uuid.uuid4().hex[:6]}拿起DIMM重抓", "rule_set_code": code})
+    assert r.status_code == 200, r.text
+    own_run = r.json()["ai"]["run_id"]
     body = {
         "events": [{"event_type": "accept_all"}],
         "ui_version": "test",
     }
-    r = await client.post(
-        f"/api/v2/nl-drafts/{run_id}/reviews",
-        json=body,
-        headers={"X-Username": "ZZZMMVIEWER999"},
-    )
+    r = await client.post(f"/api/v2/nl-drafts/{own_run}/reviews", json=body, headers=viewer)
     assert r.status_code == 403, r.text
+    other_run = await _make_run(client)
+    r = await client.post(f"/api/v2/nl-drafts/{other_run}/reviews", json=body, headers=viewer)
+    assert r.status_code == 404, r.text
 
 
 async def test_post_review_empty_events_422(client):

@@ -445,10 +445,18 @@ async def test_a_stale_confirm_all_with_nothing_open_is_still_a_revision_conflic
 
 
 async def test_the_edit_area_is_shared_between_analysts(client, db_session):
-    """Howard 2026-11-23：編輯區共用；任一 analyst 可改、確認並寫入別人建的草稿，各欄位記下是誰。"""
+    """Howard 2026-11-23：編輯區共用；有權的人可改、確認並寫入別人建的草稿，各欄位記下是誰。
+
+    ADR-047 5b（Howard 2026-12-28）：「有權」＝工時表擁有者或 approver／admin；其他 analyst 對別人的草稿一律 404。
+    """
+    from _ownership import set_owner
+
     ws, _ = await _seed_ws(db_session)
     a = await _analyst(client, "analyst")
     b = await _analyst(client, "approver")
+    c = await _analyst(client, "analyst")  # 非擁有者的 analyst
+    await set_owner(db_session, ws.id, a["X-Username"])
+    assert (await client.get(f"/api/v2/worksheets/{ws.id}/drafts", headers=c)).status_code == 404
     r = await client.post(f"/api/v2/worksheets/{ws.id}/drafts", json={"items": [
         {"content": _content()}, {"content": _content()}]}, headers=a)
     first, second = r.json()["items"]

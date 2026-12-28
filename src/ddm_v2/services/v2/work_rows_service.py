@@ -76,11 +76,12 @@ def _stages_json(stages: dict[str, Any]) -> dict[str, Any]:
             for k, s in stages.items()}
 
 
-async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[str, Any]:
+async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID, *, include_drafts: bool = True) -> dict[str, Any]:
+    """`include_drafts=False`：只回已寫入的列（草稿是個人暫存，其他人看不到；S1）。"""
     ws, pv = await _ws_pv(session, worksheet_id)
     ctx = await rc.build_context(session, ws, pv)
     read = await read_worksheet(session, worksheet_id)
-    drafts = await _open_drafts(session, worksheet_id)
+    drafts = await _open_drafts(session, worksheet_id) if include_drafts else []
     ids = [uuid.UUID(r["wi_row_id"]) for r in read["rows"]] + [d.id for d in drafts]
     stages = await rr.stages_of(session, worksheet_id, ids)
     edited = await rc.substantive_edits(session, worksheet_id, [d.id for d in drafts])
@@ -209,11 +210,15 @@ async def review_ai_unknown_code(session: AsyncSession, worksheet_id: uuid.UUID,
     return True
 
 
-async def row_events(session: AsyncSession, worksheet_id: uuid.UUID, row_id: uuid.UUID) -> list[dict[str, Any]]:
+async def row_events(session: AsyncSession, worksheet_id: uuid.UUID, row_id: uuid.UUID, *,
+                     include_drafts: bool = True) -> list[dict[str, Any]]:
     """一列的處理紀錄（新的在前）。列必須屬於這份工時表（草稿或工時表列），否則回空。"""
     owned = (await session.execute(select(WiRow.id).where(WiRow.id == row_id, WiRow.worksheet_id == worksheet_id))
-             ).first() or (await session.execute(select(WiDraftRow.id).where(
-                 WiDraftRow.id == row_id, WiDraftRow.worksheet_id == worksheet_id))).first()
+             ).first()
+    if owned is None and not include_drafts:
+        raise RowNotFound(f"{worksheet_id}/{row_id}")  # 草稿列對無權者＝不存在（含已確認寫入後留下的紀錄）
+    owned = owned or (await session.execute(select(WiDraftRow.id).where(
+        WiDraftRow.id == row_id, WiDraftRow.worksheet_id == worksheet_id))).first()
     events = await rr.events_of(session, worksheet_id, row_id)
     if owned is None and not events:
         raise RowNotFound(f"{worksheet_id}/{row_id}")

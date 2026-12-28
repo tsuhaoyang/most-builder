@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, Path, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import worksheet_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import (
@@ -51,6 +52,7 @@ from ddm_v2.schemas.v2.layout import (
 )
 from ddm_v2.services.v2 import dsx_client
 from ddm_v2.services.v2 import layout_service as svc
+from ddm_v2.services.v2.access_rules import worksheet_not_found
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +65,7 @@ def _map(exc: Exception) -> Exception:
     if isinstance(exc, svc.SkuNotFound):
         return NotFoundError(f"SKU 不存在：{exc}", detail={"code": ErrorCode.NOT_FOUND, "resource": "sku"})
     if isinstance(exc, svc.WorksheetNotFound):
-        return NotFoundError(f"worksheet 不存在：{exc}", detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet"})
+        return worksheet_not_found(str(exc))
     if isinstance(exc, svc.LayoutNotInWorksheet):
         # 對外和「不存在」同一形狀（不洩漏存在與否、不帶 id）；原因只寫 log
         logger.info("layout not in worksheet: %s reason=%s", exc, exc.reason)
@@ -117,16 +119,17 @@ async def _worksheet_layout_out(session: AsyncSession, worksheet_id: uuid.UUID) 
 async def list_layouts(
     sku_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
-    _: CurrentUser = Depends(current_user),
+    user: CurrentUser = Depends(current_user),
 ) -> LayoutVersionListOut:
+    # 只列看得到的：照所屬工時表版本過濾，孤兒（沒綁工時表版本）公開（S2）
     try:
-        versions = await svc.list_versions(session, sku_id)
+        versions = await svc.list_versions(session, sku_id, viewer=user)
     except _DOMAIN as exc:
         raise _map(exc) from None
     return LayoutVersionListOut(sku_id=sku_id, versions=[LayoutVersionOut(**svc.version_out(v)) for v in versions])
 
 
-@router.get("/worksheets/{worksheet_id}/layouts", response_model=LayoutVersionListOut)
+@router.get("/worksheets/{worksheet_id}/layouts", response_model=LayoutVersionListOut, dependencies=[Depends(worksheet_access)])
 async def list_worksheet_layouts(
     worksheet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -145,16 +148,18 @@ async def list_worksheet_layouts(
 async def get_layout(
     layout_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
-    _: CurrentUser = Depends(current_user),
+    user: CurrentUser = Depends(current_user),
 ) -> LayoutDetailOut:
     try:
         v = await svc.get_version(session, layout_id)
+        if not await svc.layout_visible(session, user, v):  # 照所屬工時表；無權＝不存在（S2）
+            raise svc.LayoutNotFound(str(layout_id))
     except _DOMAIN as exc:
         raise _map(exc) from None
     return _detail(v, await svc.zones_of(session, layout_id))
 
 
-@router.post("/worksheets/{worksheet_id}/layout-sessions", response_model=LayoutSessionOut)
+@router.post("/worksheets/{worksheet_id}/layout-sessions", response_model=LayoutSessionOut, dependencies=[Depends(worksheet_access)])
 async def open_layout_session(
     worksheet_id: uuid.UUID,
     payload: LayoutSessionIn,
@@ -179,7 +184,7 @@ async def _require_analyst(user: CurrentUser) -> None:
     await require_role("analyst")(user)
 
 
-@router.delete("/worksheets/{worksheet_id}/layout-sessions/{session_id}", status_code=204)
+@router.delete("/worksheets/{worksheet_id}/layout-sessions/{session_id}", status_code=204, dependencies=[Depends(worksheet_access)])
 async def close_layout_session(
     worksheet_id: uuid.UUID,
     session_id: str = _SESSION_ID,
@@ -193,7 +198,7 @@ async def close_layout_session(
     return Response(status_code=204)
 
 
-@router.post("/worksheets/{worksheet_id}/layouts/capture", response_model=CaptureOut)
+@router.post("/worksheets/{worksheet_id}/layouts/capture", response_model=CaptureOut, dependencies=[Depends(worksheet_access)])
 async def capture_layout(
     worksheet_id: uuid.UUID,
     payload: CaptureIn,
@@ -235,7 +240,7 @@ async def capture_layout_sku_moved(sku_id: str, _: CurrentUser = Depends(require
     raise _moved("/api/v2/worksheets/{worksheet_id}/layouts/capture")
 
 
-@router.get("/worksheets/{worksheet_id}/layout", response_model=WorksheetLayoutOut)
+@router.get("/worksheets/{worksheet_id}/layout", response_model=WorksheetLayoutOut, dependencies=[Depends(worksheet_access)])
 async def worksheet_layout(
     worksheet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -247,7 +252,7 @@ async def worksheet_layout(
         raise _map(exc) from None
 
 
-@router.post("/worksheets/{worksheet_id}/layout-version", response_model=RepinOut)
+@router.post("/worksheets/{worksheet_id}/layout-version", response_model=RepinOut, dependencies=[Depends(worksheet_access)])
 async def repin_worksheet(
     worksheet_id: uuid.UUID,
     payload: RepinIn,

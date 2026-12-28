@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import import_access, require_worksheet
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import (
@@ -30,6 +31,7 @@ from ddm_v2.schemas.v2.import_excel import (
     UploadOut,
 )
 from ddm_v2.services.v2 import import_service
+from ddm_v2.services.v2.access_rules import worksheet_not_found
 
 router = APIRouter(prefix="/api/v2/imports", tags=["v2-imports"])
 
@@ -51,6 +53,8 @@ def _profile_out(p: ImportProfile) -> ProfileOut:
 async def upload(file: UploadFile = File(...), worksheet_id: uuid.UUID | None = None,
                  session: AsyncSession = Depends(get_db_session, scope="function"),
                  actor: CurrentUser = Depends(require_role("analyst"))) -> UploadOut:
+    if worksheet_id is not None:  # ADR-047 5b：綁定的目標工時表要看得到（無權＝404，與不存在同形）
+        await require_worksheet(session, actor, worksheet_id)
     # 讀上限+1 位元組即可判斷超限，不把整份超大檔吸進記憶體才檢查。
     content = await file.read(_MAX_UPLOAD_BYTES + 1)
     if len(content) > _MAX_UPLOAD_BYTES:
@@ -94,7 +98,7 @@ async def upload(file: UploadFile = File(...), worksheet_id: uuid.UUID | None = 
                      profiles=[_profile_out(p) for p in profiles])
 
 
-@router.post("/{import_id}/map", response_model=PreviewOut)
+@router.post("/{import_id}/map", response_model=PreviewOut, dependencies=[Depends(import_access)])
 async def map_columns(import_id: uuid.UUID, payload: MapIn, session: AsyncSession = Depends(get_db_session, scope="function"),
                       _: CurrentUser = Depends(require_role("analyst"))) -> PreviewOut:
     rec = await session.get(ExcelImport, import_id)
@@ -115,7 +119,7 @@ async def map_columns(import_id: uuid.UUID, payload: MapIn, session: AsyncSessio
     return PreviewOut(import_id=import_id, fields=fields, rows=enriched, n=len(enriched), warnings=warnings)
 
 
-@router.get("/{import_id}", response_model=PreviewOut)
+@router.get("/{import_id}", response_model=PreviewOut, dependencies=[Depends(import_access)])
 async def get_import(import_id: uuid.UUID, session: AsyncSession = Depends(get_db_session, scope="function"),
                      _: CurrentUser = Depends(current_user)) -> PreviewOut:
     rec = await session.get(ExcelImport, import_id)
@@ -183,7 +187,7 @@ class SubmitOut(BaseModel):
     content_hash: str | None = None
 
 
-@router.post("/{import_id}/submit", response_model=SubmitOut)
+@router.post("/{import_id}/submit", response_model=SubmitOut, dependencies=[Depends(import_access)])
 async def submit_import(
     import_id: uuid.UUID,
     payload: SubmitIn,
@@ -191,6 +195,7 @@ async def submit_import(
     actor: CurrentUser = Depends(require_role("analyst")),
 ) -> SubmitOut:
     """Phase 2b：staged rows → worksheet WiRow（stub MOST cycle，analyst 後補分析）。"""
+    await require_worksheet(session, actor, payload.worksheet_id)  # ADR-047 5b：目標工時表（body）也要過守門
     try:
         result = await import_service.submit_to_worksheet(
             session, import_id, payload.worksheet_id, payload.rule_set_code, actor.employee_no,
@@ -216,10 +221,7 @@ async def submit_import(
                 detail={"code": ErrorCode.CONFLICT},
             ) from None
         if code == "worksheet_not_found":
-            raise NotFoundError(
-                "工序表不存在",
-                detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(payload.worksheet_id)},
-            ) from None
+            raise worksheet_not_found(payload.worksheet_id) from None
         if code == "worksheet_not_draft":
             # Fix-H3：只允許提交到 draft 工序表
             raise ConflictError(

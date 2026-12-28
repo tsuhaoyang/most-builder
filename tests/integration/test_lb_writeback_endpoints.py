@@ -401,9 +401,9 @@ def _viewer_headers() -> dict[str, str]:
     ("apply-offline", {"snapshot_id": str(uuid.uuid4()), "wi_row_ids": [str(uuid.uuid4())]}),
 ])
 async def test_writeback_writes_require_analyst(client, suffix, body):
-    """viewer 打三支寫入端點 → 403。require_role 是 sub-dependency，在 body／DB 查詢之前就擋下，
-    所以不必先建 worksheet；用隨機 worksheet_id 即可。"""
-    ws = str(uuid.uuid4())
+    """viewer 打三支寫入端點 → 403。ADR-047 5b：存取守門先於角色門檻，所以要對一份 viewer 看得到的
+    （admin 擁有的）草稿打才會到 403；隨機 worksheet_id 會是 404。"""
+    ws, _, _ = await _make_worksheet(client)
     r = await client.post(f"/api/v2/worksheets/{ws}/lb-writeback/{suffix}", json=body, headers=_viewer_headers())
     assert r.status_code == 403, f"{suffix}: {r.status_code} {r.text}"
 
