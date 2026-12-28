@@ -49,6 +49,7 @@
 | [ADR-045-splittable-atomic-groups.md](ADR-045-splittable-atomic-groups.md) | **可分給多人的 wcub**（對齊 LB ADR-058）：wcub 加「可分」旗標與套別／套數／每套次數、成員分「每套做」與「每人一次」、重複 N 可切三列、`frequency>1` 自動包成單成員可分 wcub 取代自動開 lot；取代 ADR-044 的 `source_wi_row_id` 唯一與 `segment`／`qty_scope`／`duration_basis`；契約升 `most-lb-csv-v2.0` | 🟡 proposed（2026-12-21，待 LB 與 Howard） |
 | [ADR-046-explicit-precedence-graph.md](ADR-046-explicit-precedence-graph.md) | **明確前置圖**：工序關係不再由排（level）推導，改成每個動作（wi_row）直接存要先做完哪些動作（`wi_row_predecessors`），group＝cub、atomic＝wcub；只擋環與 atomic 跨 group；匯出直接用線（不做傳遞縮減）；`precedence_mode` level／explicit 並存，附轉換腳本（逐份比對匯出等價） | 🟢 已實作（前後端；核可 2026-12-22，實作 2026-12-24） |
 | [ADR-047-layout-per-worksheet-version.md](ADR-047-layout-per-worksheet-version.md) | **工作站設置改掛在工時表版本**：每個工時表版本各有自己的設置、從 DSX 原始工作站開始；另存新版選 A 重做或 B 複製上一版；依擁有者過濾（一般使用者只看自己的，approver／admin 看全部）；修訂 ADR-041 §3.5、ADR-043、ADR-038 D5.1、ADR-019 | 🟢 accepted（2026-12-27 方向核可；待確認 Q1–Q8；未實作） |
+| [ADR-048-simple-employee-login.md](ADR-048-simple-employee-login.md) | **簡易員工編號登入**：只輸入員編、不設密碼，員編須已由管理者開通；簽章 HttpOnly cookie、登入暴力限制、CSRF 自訂 header＋Origin、simple 模式關閉 JIT；已知限制＝身分自己宣告、只適合內網，平台整合後由完整 RBAC/ABAC 取代；補追記 ADR-019、rbac-spec | 🟢 accepted（2026-12-28 Howard；已實作於 feat/adr-048-simple-login） |
 
 ## 狀態說明
 
