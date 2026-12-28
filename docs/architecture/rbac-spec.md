@@ -57,11 +57,12 @@ MOST：① 讀 header 取身分(員工編號)  ② 查本地 app_users 取 MOST 
 |------|----------|
 | 讀（檢視 WI/Level/Rule-set/匯出預覽）；**編輯區除外**，見下表 | viewer+（任何已登入者） |
 | 編輯（worksheet save、level 標註、vocab CRUD、rule-set 草稿編輯） | **analyst+** |
-| 發布（worksheet publish、rule-set publish）、另存新檔 | **approver+** |
+| 發布（worksheet publish、rule-set publish） | **approver+** |
+| 另存新檔（worksheet clone，`POST /worksheets/{id}/clone`；2026-12-29，與路由 `require_role("analyst")` 一致，依審查建議，Howard 授權） | **analyst+** |
 | 使用者角色管理（授予/停用） | **admin** |
 | Rule-set 建立草稿(clone) | analyst+（可調） |
 | `POST /vocab/translate-names`（詞彙名稱機器翻譯，ADR-040 V5 第二刀，2026-12-13，依審查建議，Howard 授權）；外送另需 `DDM_AI_TRANSLATE_ENABLED` | **analyst+**（viewer 403） |
-| **工時表可見範圍**（ADR-047 D4，2026-12-28，依審查建議，Howard 授權）：所有路徑帶工時表 id 的端點（含 `wi_row_id`、`draft_id`、`import_id`、`run_id` 間接存取）先過 `worksheet_access` 守門，再套各端點原本的角色門檻 | **approver／admin**：全部；**analyst**：自己擁有的草稿＋所有已核准／已退役版本；**viewer**：有擁有者的草稿（唯讀）＋已核准／已退役；擁有者 NULL 的草稿只有 approver／admin；無權一律 **404**（與不存在同形，不是 403） |
+| **工時表可見範圍**（ADR-047 D4，2026-12-28，依審查建議，Howard 授權）：所有路徑帶工時表 id 的端點（含 `wi_row_id`、`draft_id`、`import_id`、`run_id` 間接存取）先過 `worksheet_access` 守門，再套各端點原本的角色門檻 | **approver／admin**：全部；**analyst**：自己擁有的草稿＋所有已核准／已退役版本；**viewer**：同 analyst，只有自己擁有的草稿（實際上沒有）＋已核准／已退役（2026-12-29，Q2 改判，依審查建議，Howard 授權）；擁有者 NULL 的草稿只有 approver／admin；無權一律 **404**（與不存在同形，不是 403） |
 | `GET /worksheets/{id}/text-translations`（工時表列上作業名稱、子動作的英文與狀態，只讀；ADR-040 V5 第四刀，2026-12-15，依審查建議，Howard 授權） | **viewer+**（任何已登入者，同 `GET /worksheets/{id}`） |
 
 **`/api/v2/wi-ai/*`（外部 ai_service 整合；單句與 status 已實作，審核佇列、批量外送、啟用／停用仍規劃中）**——權威在 [ADR-037](../decisions/ADR-037-ai-service-integration.md) D7，下表只列最低角色，不重抄規則；與 D7 不一致時以 D7 為準：
@@ -232,8 +233,8 @@ JIT：第一次出現的員工編號 → 自動建一筆 **viewer**（無 MOST �
 
 ## 追記（2026-12-28，工時表擁有者與可見範圍，依審查建議，Howard 授權）
 
-- §4 的「讀＝viewer+（任何已登入者）」對工時表資料改為：**草稿只有擁有者與 approver／admin**（viewer 可讀有擁有者的草稿），**已核准、已退役人人可讀**；實作與規則表見 [ADR-047](../decisions/ADR-047-layout-per-worksheet-version.md) 〈實作追記（步驟 5b）〉、`auth/worksheet_access.py`。
-- 守門先於角色門檻：非擁有者的 analyst 對任何工時表端點（含 approver 專用的發布）都得 **404**，不是 403；viewer 對可見的草稿做寫入仍是 403。清單（`GET /skus/{id}/worksheets`、`GET /cases`）過濾、不報錯；回應加法欄位 `owner_employee_no`。
+- §4 的「讀＝viewer+（任何已登入者）」對工時表資料改為：**草稿只有擁有者與 approver／admin**（viewer 同 analyst，讀不到別人的草稿；2026-12-29 改判），**已核准、已退役人人可讀**；實作與規則表見 [ADR-047](../decisions/ADR-047-layout-per-worksheet-version.md) 〈實作追記（步驟 5b）〉、`auth/worksheet_access.py`。
+- 守門先於角色門檻：非擁有者的 analyst 對任何工時表端點（含 approver 專用的發布）都得 **404**，不是 403；viewer 對可見的工時表做寫入仍是 403。清單（`GET /skus/{id}/worksheets`、`GET /cases`）過濾、不報錯；回應加法欄位 `owner_employee_no`。
 - 仍共用：廠區、產品、SKU、詞彙、規則集、設置版本清單（`GET /skus/{id}/layouts`、`GET /layouts/{id}`）。
 - 擁有者 NULL 的舊資料由 `scripts/assign_worksheet_owner.py`（admin，預設 dry-run）指派；不做使用者轉讓。
 
