@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, require_role
+from ddm_v2.auth.worksheet_access import WorksheetAccess, draft_access, worksheet_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ConflictError, NotFoundError, ServiceUnavailableError, ValidationError
@@ -59,6 +60,7 @@ from ddm_v2.services.v2 import synonym_service as syn_svc
 from ddm_v2.services.v2 import wi_ai_service
 from ddm_v2.services.v2 import wi_draft_service as svc
 from ddm_v2.services.v2 import work_rows_service as wr
+from ddm_v2.services.v2.access_rules import can_see_drafts, worksheet_not_found
 from ddm_v2.services.v2.worksheet_service import NotEditable, RuleSetNotFound, WorksheetNotFound
 
 logger = logging.getLogger(__name__)
@@ -66,11 +68,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v2", tags=["v2-worksheet-drafts"])
 
 
-def _not_found_ws(worksheet_id: uuid.UUID | str) -> NotFoundError:
-    return NotFoundError(
-        f"worksheet 不存在：{worksheet_id}",
-        detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)},
-    )
 
 
 def _not_found_draft(ids: str) -> NotFoundError:
@@ -114,7 +111,7 @@ def _incomplete(exc: svc.DraftIncomplete) -> ConflictError:
 
 def _map_common(exc: Exception, worksheet_id: uuid.UUID | str | None = None) -> Exception:
     if isinstance(exc, WorksheetNotFound):
-        return _not_found_ws(worksheet_id or str(exc))
+        return worksheet_not_found(worksheet_id or str(exc))
     if isinstance(exc, svc.DraftNotFound):
         return _not_found_draft(str(exc))
     if isinstance(exc, (NotEditable, svc.DraftStateConflict)):
@@ -178,20 +175,24 @@ async def _commit_error(exc: Exception, session: AsyncSession, worksheet_id: uui
 
 
 
-@router.get("/worksheets/{worksheet_id}/drafts", response_model=WiDraftListOut)
+@router.get("/worksheets/{worksheet_id}/drafts", response_model=WiDraftListOut, dependencies=[Depends(worksheet_access)])
 async def list_drafts(
     worksheet_id: uuid.UUID,
+    access: WorksheetAccess = Depends(worksheet_access),
     session: AsyncSession = Depends(get_db_session, scope="function"),
-    _: CurrentUser = Depends(require_role("analyst")),
+    user: CurrentUser = Depends(require_role("analyst")),
 ) -> WiDraftListOut:
+    """編輯區草稿是個人暫存：只有擁有者與 approver／admin 讀得到；其他人（例：核准後的工時表）回空清單。"""
+    if not can_see_drafts(user, access.owner_employee_no):
+        return WiDraftListOut(worksheet_id=worksheet_id, items=[])
     try:
         drafts = await svc.list_drafts(session, worksheet_id)
     except WorksheetNotFound:
-        raise _not_found_ws(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     return WiDraftListOut(worksheet_id=worksheet_id, items=await _draft_outs(session, drafts))
 
 
-@router.post("/worksheets/{worksheet_id}/drafts", response_model=WiDraftListOut, status_code=201)
+@router.post("/worksheets/{worksheet_id}/drafts", response_model=WiDraftListOut, status_code=201, dependencies=[Depends(worksheet_access)])
 async def create_drafts(
     worksheet_id: uuid.UUID,
     payload: WiDraftCreateIn,
@@ -210,7 +211,7 @@ async def create_drafts(
     return WiDraftListOut(worksheet_id=worksheet_id, items=await _draft_outs(session, drafts))
 
 
-@router.patch("/worksheet-drafts/{draft_id}", response_model=WiDraftOut)
+@router.patch("/worksheet-drafts/{draft_id}", response_model=WiDraftOut, dependencies=[Depends(draft_access)])
 async def patch_draft(
     draft_id: uuid.UUID,
     payload: WiDraftPatchIn,
@@ -224,7 +225,7 @@ async def patch_draft(
     return (await _draft_outs(session, [draft]))[0]
 
 
-@router.delete("/worksheet-drafts/{draft_id}", status_code=204)
+@router.delete("/worksheet-drafts/{draft_id}", status_code=204, dependencies=[Depends(draft_access)])
 async def delete_draft(
     draft_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -238,7 +239,7 @@ async def delete_draft(
 
 
 @router.post(
-    "/worksheets/{worksheet_id}/drafts/from-sentence", response_model=WiDraftFromSentenceOut, status_code=201
+    "/worksheets/{worksheet_id}/drafts/from-sentence", response_model=WiDraftFromSentenceOut, status_code=201, dependencies=[Depends(worksheet_access)]
 )
 async def drafts_from_sentence(
     worksheet_id: uuid.UUID,
@@ -319,7 +320,7 @@ async def drafts_from_sentence(
     )
 
 
-@router.post("/worksheets/{worksheet_id}/drafts/blank-from-import", response_model=WiDraftListOut, status_code=201)
+@router.post("/worksheets/{worksheet_id}/drafts/blank-from-import", response_model=WiDraftListOut, status_code=201, dependencies=[Depends(worksheet_access)])
 async def blank_drafts_from_import(
     worksheet_id: uuid.UUID,
     payload: WiDraftBlankFromImportIn,
@@ -329,7 +330,8 @@ async def blank_drafts_from_import(
     """沒有產生草稿的 Excel 列建空白草稿（ADR-038 W5）：帶出處、佔位 cycle、要人補齊才能確認；已有草稿的列跳過。"""
     try:
         await svc.get_editable_worksheet(session, worksheet_id)
-        drafts = await svc.add_blank_import_drafts(session, worksheet_id, payload.import_row_ids, actor=user.employee_no)
+        drafts = await svc.add_blank_import_drafts(session, worksheet_id, payload.import_row_ids, actor=user.employee_no,
+                                                 user=user)
     except (WorksheetNotFound, NotEditable) as exc:
         raise _map_common(exc, worksheet_id) from None
     except svc.ImportRowsNotFound as exc:
@@ -347,23 +349,25 @@ async def blank_drafts_from_import(
 # ════════ 步驟 1 子步驟：物件歸區與計算（ADR-040 D1，V3）════════
 
 
-@router.get("/worksheets/{worksheet_id}/drafts/objects", response_model=DraftObjectsOut)
+@router.get("/worksheets/{worksheet_id}/drafts/objects", response_model=DraftObjectsOut, dependencies=[Depends(worksheet_access)])
 async def draft_objects(
     worksheet_id: uuid.UUID,
+    access: WorksheetAccess = Depends(worksheet_access),
     session: AsyncSession = Depends(get_db_session, scope="function"),
-    _: CurrentUser = Depends(require_role("analyst")),
+    user: CurrentUser = Depends(require_role("analyst")),
 ) -> DraftObjectsOut:
+    """物件清單來自未確認草稿：非擁有者且非 approver／admin 拿到空清單（與 drafts 同規則）。"""
     try:
-        r = await dd_svc.draft_objects(session, worksheet_id)
+        r = await dd_svc.draft_objects(session, worksheet_id, include_drafts=can_see_drafts(user, access.owner_employee_no))
     except dd_svc.WorksheetNotFound:
-        raise _not_found_ws(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     return DraftObjectsOut(worksheet_id=worksheet_id, sku_id=r["sku_id"],
                            objects=[DraftObjectOut(**o) for o in r["objects"]],
                            drafts_without_object=r["drafts_without_object"],
                            fixture_zone_ids=r["fixture_zone_ids"], default_fixture_zone_id=r["default_fixture_zone_id"])
 
 
-@router.post("/worksheets/{worksheet_id}/drafts/objects/not-same", response_model=NotSameIn)
+@router.post("/worksheets/{worksheet_id}/drafts/objects/not-same", response_model=NotSameIn, dependencies=[Depends(worksheet_access)])
 async def mark_objects_not_same(
     worksheet_id: uuid.UUID,
     payload: NotSameIn,
@@ -381,7 +385,7 @@ async def mark_objects_not_same(
     try:
         _ws, pv = await ls.worksheet_context(session, worksheet_id, lock=True)
     except ls.WorksheetNotFound:
-        raise _not_found_ws(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     if pv.status != "draft":
         raise ConflictError(f"版本狀態為 {pv.status}，已凍結不可修改", detail={"code": ErrorCode.CONFLICT})
     ids = {payload.vocab_item_id, payload.other_vocab_item_id}
@@ -398,7 +402,7 @@ async def mark_objects_not_same(
     return payload
 
 
-@router.post("/worksheets/{worksheet_id}/drafts/compute-distances", response_model=DraftComputeOut)
+@router.post("/worksheets/{worksheet_id}/drafts/compute-distances", response_model=DraftComputeOut, dependencies=[Depends(worksheet_access)])
 async def compute_draft_distances(
     worksheet_id: uuid.UUID,
     payload: DraftComputeIn,
@@ -410,7 +414,7 @@ async def compute_draft_distances(
         rows = await dd_svc.compute_draft_distances(session, worksheet_id, actor=user.employee_no,
                                                     draft_ids=payload.draft_ids)
     except dd_svc.WorksheetNotFound:
-        raise _not_found_ws(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     except dd_svc.NotEditable as exc:
         raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
     return DraftComputeOut(worksheet_id=worksheet_id, rows=[DraftComputeRowOut(**r) for r in rows])
@@ -419,22 +423,24 @@ async def compute_draft_distances(
 # ════════ 步驟 4 統一列表與一次確認（ADR-041 §2.6、§3.4，F2）════════
 
 
-@router.get("/worksheets/{worksheet_id}/work-rows", response_model=WorkRowsOut)
+@router.get("/worksheets/{worksheet_id}/work-rows", response_model=WorkRowsOut, dependencies=[Depends(worksheet_access)])
 async def list_work_rows(
     worksheet_id: uuid.UUID,
+    access: WorksheetAccess = Depends(worksheet_access),
     session: AsyncSession = Depends(get_db_session, scope="function"),
-    _: CurrentUser = Depends(require_role("analyst")),
+    user: CurrentUser = Depends(require_role("analyst")),
 ) -> WorkRowsOut:
     """已寫入的工時表列＋未寫入的草稿（接在表尾），每列帶處理紀錄與檢查（讀取時算，不存）。
-    analyst 以上（含草稿；ADR-038：編輯區對 viewer 不開放）。"""
+    analyst 以上（ADR-038：編輯區對 viewer 不開放）。草稿只給擁有者與 approver／admin，其他人只拿已寫入的列。"""
     try:
-        out = await wr.list_work_rows(session, worksheet_id)
+        out = await wr.list_work_rows(session, worksheet_id,
+                                      include_drafts=can_see_drafts(user, access.owner_employee_no))
     except WorksheetNotFound:
-        raise _not_found_ws(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     return WorkRowsOut.model_validate(out)
 
 
-@router.post("/worksheets/{worksheet_id}/work-rows/confirm", response_model=WiDraftCommitOut)
+@router.post("/worksheets/{worksheet_id}/work-rows/confirm", response_model=WiDraftCommitOut, dependencies=[Depends(worksheet_access)])
 async def confirm_work_rows(
     worksheet_id: uuid.UUID,
     payload: WorkRowsConfirmIn,
@@ -464,7 +470,7 @@ async def confirm_work_rows(
     )
 
 
-@router.post("/worksheets/{worksheet_id}/rows/{row_id}/review", response_model=RowReviewOut)
+@router.post("/worksheets/{worksheet_id}/rows/{row_id}/review", response_model=RowReviewOut, dependencies=[Depends(worksheet_access)])
 async def review_row(
     worksheet_id: uuid.UUID,
     row_id: uuid.UUID,
@@ -476,7 +482,7 @@ async def review_row(
     try:
         recorded = await wr.review_ai_unknown_code(session, worksheet_id, row_id, actor=user.employee_no)
     except WorksheetNotFound:
-        raise _not_found_ws(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     except wr.RowNotFound:
         raise NotFoundError("列不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "row",
                                                "row_id": str(row_id)}) from None
@@ -485,16 +491,18 @@ async def review_row(
     return RowReviewOut(row_id=row_id, recorded=recorded)
 
 
-@router.get("/worksheets/{worksheet_id}/rows/{row_id}/events", response_model=RowEventsOut)
+@router.get("/worksheets/{worksheet_id}/rows/{row_id}/events", response_model=RowEventsOut, dependencies=[Depends(worksheet_access)])
 async def list_row_events(
     worksheet_id: uuid.UUID,
     row_id: uuid.UUID,
+    access: WorksheetAccess = Depends(worksheet_access),
     session: AsyncSession = Depends(get_db_session, scope="function"),
-    _: CurrentUser = Depends(require_role("analyst")),
+    user: CurrentUser = Depends(require_role("analyst")),
 ) -> RowEventsOut:
-    """一列的處理紀錄（新的在前，最多 200 筆；抽屜的「處理紀錄」分頁）。"""
+    """一列的處理紀錄（新的在前，最多 200 筆；抽屜的「處理紀錄」分頁）。草稿列只給擁有者與 approver／admin。"""
     try:
-        items = await wr.row_events(session, worksheet_id, row_id)
+        items = await wr.row_events(session, worksheet_id, row_id,
+                                    include_drafts=can_see_drafts(user, access.owner_employee_no))
     except wr.RowNotFound:
         raise NotFoundError("列不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "row",
                                                "row_id": str(row_id)}) from None

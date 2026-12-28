@@ -61,6 +61,7 @@ MOST：① 讀 header 取身分(員工編號)  ② 查本地 app_users 取 MOST 
 | 使用者角色管理（授予/停用） | **admin** |
 | Rule-set 建立草稿(clone) | analyst+（可調） |
 | `POST /vocab/translate-names`（詞彙名稱機器翻譯，ADR-040 V5 第二刀，2026-12-13，依審查建議，Howard 授權）；外送另需 `DDM_AI_TRANSLATE_ENABLED` | **analyst+**（viewer 403） |
+| **工時表可見範圍**（ADR-047 D4，2026-12-28，依審查建議，Howard 授權）：所有路徑帶工時表 id 的端點（含 `wi_row_id`、`draft_id`、`import_id`、`run_id` 間接存取）先過 `worksheet_access` 守門，再套各端點原本的角色門檻 | **approver／admin**：全部；**analyst**：自己擁有的草稿＋所有已核准／已退役版本；**viewer**：有擁有者的草稿（唯讀）＋已核准／已退役；擁有者 NULL 的草稿只有 approver／admin；無權一律 **404**（與不存在同形，不是 403） |
 | `GET /worksheets/{id}/text-translations`（工時表列上作業名稱、子動作的英文與狀態，只讀；ADR-040 V5 第四刀，2026-12-15，依審查建議，Howard 授權） | **viewer+**（任何已登入者，同 `GET /worksheets/{id}`） |
 
 **`/api/v2/wi-ai/*`（外部 ai_service 整合；單句與 status 已實作，審核佇列、批量外送、啟用／停用仍規劃中）**——權威在 [ADR-037](../decisions/ADR-037-ai-service-integration.md) D7，下表只列最低角色，不重抄規則；與 D7 不一致時以 D7 為準：
@@ -96,7 +97,7 @@ MOST：① 讀 header 取身分(員工編號)  ② 查本地 app_users 取 MOST 
 - **單句解析寫進編輯區**（2026-11-24，W3，依審查建議，Howard 授權）：`POST /worksheets/{id}/drafts/from-sentence` 最低角色 **analyst**（viewer 得 403）。與 `nl-draft` 不同：它不「依角色分流」，viewer 不能用。外部 AI 分流沿用 `wi_ai_service.external_for`（analyst 以上且整合可用才外送）。
 - **整份上傳進編輯區**（2026-11-24，W5，依審查建議，Howard 授權）：`GET /imports/{id}/parse-jobs/{job_id}/items` 回匯入描述前 200 字，與編輯區讀取同理需 **analyst**；`POST /worksheets/{id}/drafts/blank-from-import` 只接受綁這份工時表的匯入列，否則 404。建 job 時綁了工時表的匯入另有 404／409／422 檢查（ADR-038 D3 W5 追記）；角色不變。
 - 確認並寫入（`POST /worksheets/{id}/work-rows/confirm`，同一交易）可回 409：`ROWS_BLOCKED`（含解析不完整 `parse_incomplete`）、`REVISION_CONFLICT`，以及寫入當下的 `DRAFT_INCOMPLETE`（第二道防線）、`DRAFT_STALE`（只適用舊流程留下的已確認列）（ADR-038 D3 W3 追記、2026-12-17 追記；ADR-041 〈F5 追記：移除舊端點〉）；角色 analyst，viewer 得 403。~~`drafts/confirm`、`drafts/commit`~~ 兩個舊端點已於 2026-12-17 移除（依審查建議，Howard 授權）。
-- 編輯區不做 ownership 與站點限制（ADR-038、BL-ENG-19）：任一 analyst 可改、刪、確認、寫入別人建的草稿。已寫入（`committed`）的草稿不可改刪。（任一 analyst 可確認並寫入別人建的草稿，指 `work-rows/confirm`。）
+- 編輯區的可見範圍跟工時表擁有者走（ADR-047 5b；原 ADR-038「不做 ownership」已被取代）：未確認草稿只有工時表擁有者與 approver／admin 讀得到、改得動，其他 analyst 對這份工時表的草稿相關端點（`drafts`、`drafts/objects`、`work-rows`、`rows/{id}/events`、`candidate-vocab`、`worksheet-drafts/{id}`）看不到草稿（清單回空或 404），核准或退役後也一樣。仍不做站點限制（BL-ENG-19）。已寫入（`committed`）的草稿不可改刪。草稿確認並寫入（`work-rows/confirm`）限於看得到這份工時表的人。
 - 刪除尚未寫入的草稿不寫稽核表，只留伺服器 log；寫入工時表經 worksheet revision 留 actor。
 
 本專案目前沒有站點層級的存取控制，見 [BL-ENG-19](../BACKLOG.md#bl-eng-19--worksheet-路由沒有站點層級的存取控制延後)。
@@ -228,6 +229,13 @@ JIT：第一次出現的員工編號 → 自動建一筆 **viewer**（無 MOST �
 *本規格為動工依據；先建「本地授權 + GatewayHeaderProvider/DevProvider + 守門」骨架（dev override 可離線測），部署到 Traefik 後即生效。*
 
 ---
+
+## 追記（2026-12-28，工時表擁有者與可見範圍，依審查建議，Howard 授權）
+
+- §4 的「讀＝viewer+（任何已登入者）」對工時表資料改為：**草稿只有擁有者與 approver／admin**（viewer 可讀有擁有者的草稿），**已核准、已退役人人可讀**；實作與規則表見 [ADR-047](../decisions/ADR-047-layout-per-worksheet-version.md) 〈實作追記（步驟 5b）〉、`auth/worksheet_access.py`。
+- 守門先於角色門檻：非擁有者的 analyst 對任何工時表端點（含 approver 專用的發布）都得 **404**，不是 403；viewer 對可見的草稿做寫入仍是 403。清單（`GET /skus/{id}/worksheets`、`GET /cases`）過濾、不報錯；回應加法欄位 `owner_employee_no`。
+- 仍共用：廠區、產品、SKU、詞彙、規則集、設置版本清單（`GET /skus/{id}/layouts`、`GET /layouts/{id}`）。
+- 擁有者 NULL 的舊資料由 `scripts/assign_worksheet_owner.py`（admin，預設 dry-run）指派；不做使用者轉讓。
 
 ## 追記（2026-12-28，簡易登入，依審查建議，Howard 授權）
 

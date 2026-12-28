@@ -294,7 +294,7 @@ async def test_roles_for_sessions_and_reading_versions(client, db_session, dsx):
     assert (await client.get(f"/api/v2/layouts/{v1['id']}", headers=viewer)).status_code == 200
     assert (await _capture(client, ws.id, "s-1", headers=viewer)).status_code == 403
     assert (await _close(client, ws.id, "s-1", headers=viewer)).status_code == 403
-    assert (await client.post(f"/api/v2/worksheets/{uuid.uuid4()}/layout-version", headers=viewer,
+    assert (await client.post(f"/api/v2/worksheets/{ws.id}/layout-version", headers=viewer,
                               json={"layout_version_id": v1["id"]})).status_code == 403
 
 
@@ -530,7 +530,7 @@ async def test_session_of_another_worksheet_or_another_user_cannot_be_captured_o
     sku, _ = await _sku(db_session)
     ws_a, ws_b = await _ws(db_session, sku), await _ws(db_session, sku)
     sid = (await _open(client, ws_a.id)).json()["session_id"]
-    other_user = await _user(client, "analyst")
+    other_user = await _user(client, "approver")  # ADR-047 5b：一般 analyst 看不到別人的草稿（404），改用 approver 測 session 歸屬
     # 別份工時表（同 SKU）
     r = await _capture(client, ws_b.id, sid)
     assert r.status_code == 409 and _code(r) == "LAYOUT_SESSION_EXPIRED"
@@ -592,7 +592,7 @@ async def test_sessions_per_user_are_capped(client, db_session, dsx, monkeypatch
     monkeypatch.setattr(layout_service, "MAX_SESSIONS_PER_USER", 2)
     sku, _ = await _sku(db_session)
     ws = await _ws(db_session, sku)
-    other_user = await _user(client, "analyst")
+    other_user = await _user(client, "approver")  # ADR-047 5b：analyst 看不到別人的草稿，改用 approver
     assert (await _open(client, ws.id)).status_code == 200
     assert (await _open(client, ws.id)).status_code == 200
     r = await _open(client, ws.id)

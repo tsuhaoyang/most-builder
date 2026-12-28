@@ -8,9 +8,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ddm_v2.auth.deps import CurrentUser
 from ddm_v2.exceptions import ConflictError, NotFoundError
 from ddm_v2.models.v2.org import Product, Site, Sku
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
+from ddm_v2.services.v2.access_rules import visibility_clause
 from ddm_v2.services.v2.policy_service import (
     get_default_level_policy,
     get_default_modeling_policy,
@@ -118,11 +120,12 @@ async def update_sku(session: AsyncSession, sku_id: uuid.UUID, patch) -> dict:
     return _sku(s)
 
 
-async def list_worksheets_by_sku(session: AsyncSession, sku_id: uuid.UUID) -> list[dict]:
+async def list_worksheets_by_sku(session: AsyncSession, sku_id: uuid.UUID, *, viewer: CurrentUser) -> list[dict]:
     if await session.get(Sku, sku_id) is None:
         raise NotFoundError(f"sku 不存在：{sku_id}")
-    pvs = (await session.execute(select(ProcessVersion).where(
-        ProcessVersion.sku_id == sku_id).order_by(ProcessVersion.created_at))).scalars().all()
+    # ADR-047 5b：只列看得到的（草稿＝自己的；approver／admin 全部；已核准／已退役人人可見）
+    q = select(ProcessVersion).where(ProcessVersion.sku_id == sku_id, visibility_clause(viewer))
+    pvs = (await session.execute(q.order_by(ProcessVersion.created_at))).scalars().all()
     out: list[dict] = []
     for pv in pvs:
         ws = (await session.execute(select(MostWorksheet).where(
@@ -131,7 +134,8 @@ async def list_worksheets_by_sku(session: AsyncSession, sku_id: uuid.UUID) -> li
             continue
         out.append({"worksheet_id": ws.id, "version_no": pv.version_no, "status": pv.status,
                     "analyst": ws.analyst, "model_label": ws.model_label,
-                    "has_layout": ws.layout_version_id is not None})  # 另存新版要不要問沿用／重來（ADR-047 D3）
+                    "has_layout": ws.layout_version_id is not None,
+                    "owner_employee_no": pv.owner_employee_no})  # 另存新版要不要問沿用／重來（ADR-047 D3）
     return out
 
 
@@ -147,7 +151,8 @@ async def create_worksheet(session: AsyncSession, sku_id: uuid.UUID, payload, ac
     # R2a：同一 transaction snapshot published factory default；缺則 fail closed。
     mp = await get_default_modeling_policy(session)
     lp = await get_default_level_policy(session)
-    pv = ProcessVersion(id=uuid.uuid4(), sku_id=sku_id, version_no=version_no, status="draft", created_by=actor)
+    pv = ProcessVersion(id=uuid.uuid4(), sku_id=sku_id, version_no=version_no, status="draft", created_by=actor,
+                        owner_employee_no=actor)  # ADR-047 D4：建立者即擁有者
     ws = MostWorksheet(
         id=uuid.uuid4(),
         process_version_id=pv.id,

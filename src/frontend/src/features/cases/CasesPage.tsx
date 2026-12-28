@@ -2,7 +2,7 @@
 // ADR-039 U4：核准、退役、匯出、簽核歷程移到工時表頁步驟 4，清單只留檢視與打開
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useMe, canEdit } from '../../shared/auth/useMe'
+import { useMe, canEdit, canPublish } from '../../shared/auth/useMe'
 import { useWorkspace, type ActiveCaseMeta } from '../../shared/workspace'
 import { StatusBadge } from './status'
 import { NewCaseModal } from './NewCaseModal'
@@ -59,6 +59,8 @@ interface CaseItemProps {
   onSelect: () => void
   onToggleExpand: () => void
   onSelectVersion: (v: CaseVersionBrief) => void
+  /** approver 以上：清單加「擁有者」（ADR-047 5b：他們看得到所有人的草稿，要分得出是誰的） */
+  showOwner?: boolean
 }
 
 /**
@@ -66,7 +68,7 @@ interface CaseItemProps {
  * 摘要顯示代表版；version_count > 1 時給「N 版」徽章＋展開鈕，展開後可點選歷史版。
  */
 function CaseItem({
-  item, selected, expanded, viewingVersionId, onSelect, onToggleExpand, onSelectVersion,
+  item, selected, expanded, viewingVersionId, onSelect, onToggleExpand, onSelectVersion, showOwner,
 }: CaseItemProps) {
   const { t, i18n } = useTranslation()
   const multi = item.version_count > 1
@@ -90,6 +92,11 @@ function CaseItem({
             {t('cases.item.line', { line: item.model_label || t('cases.item.defaultLine') })}
           </div>
           <div className="mt-0.5 text-xs text-slate-500 truncate">{item.product_name}</div>
+          {showOwner && (
+            <div className="mt-0.5 text-xs text-slate-500 truncate" data-testid="case-row-owner">
+              {t('cases.item.owner', { owner: item.owner_employee_no || t('cases.item.ownerNone') })}
+            </div>
+          )}
           {/* 待辦（ADR-039 D3）：編輯區沒寫入的列、開了距離檢查時未標距離的列 */}
           {((item.open_draft_count ?? 0) > 0 || (item.unmarked_count ?? 0) > 0) && (
             <div className="mt-0.5 flex flex-wrap gap-2 text-xs" data-testid="case-row-todo">
@@ -140,6 +147,7 @@ function CaseItem({
                   <span className="text-emerald-600 w-20 shrink-0">
                     {v.total_tmu != null ? `${v.total_tmu} TMU` : '—'}
                   </span>
+                  {showOwner && <span className="text-slate-500 truncate" data-testid="case-version-owner">{v.owner_employee_no || t('cases.item.ownerNone')}</span>}
                   <span className="text-slate-400 flex-1 text-right truncate">{fmtDate(v.created_at, i18n.language)}</span>
                   {isLatest && <span className="text-sky-600 shrink-0">{t('cases.item.latest')}</span>}
                 </button>
@@ -396,6 +404,7 @@ export function CasesPage() {
               onSelect={() => selectCase(item)}
               onToggleExpand={() => toggleExpand(item.worksheet_id)}
               onSelectVersion={(v) => selectVersion(item, v)}
+              showOwner={canPublish(me)}
             />
           ))}
         </div>

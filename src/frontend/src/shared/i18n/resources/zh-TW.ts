@@ -1722,6 +1722,8 @@ const zhTW = {
     },
     item: {
       latestVersion: '最新 {{version}}',
+      owner: '擁有者：{{owner}}',
+      ownerNone: '未指派',
       defaultLine: '預設線別',
       line: '線別：{{line}}',
       versionCount: '{{count}} 版',
@@ -1870,6 +1872,7 @@ const zhTW = {
       step5: '工序關係',
       step6: '審核發布',
       stepsAria: '工時表步驟',
+      notFound: '找不到這份工時表，可能已被移除或你沒有權限',
       done: '已完成',
       next: '下一步：{{step}}',
       unsaved: '有未存檔的修改',

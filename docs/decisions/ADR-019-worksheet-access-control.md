@@ -151,6 +151,10 @@ worksheet → SKU → Product → Site 解析出 `site_id`，檢查 `site_id ∈
 
 ---
 
+## 追記（2026-12-28，擁有者與可見範圍，依審查建議，Howard 授權）
+
+[ADR-047](ADR-047-layout-per-worksheet-version.md) D4 步驟 5b 已實作，**取代本 ADR 的 Option A 結論**（「讀取＝viewer+、不加擁有者檢查」）：草稿工時表只有擁有者、approver、admin 看得到（viewer 可讀有擁有者的草稿），已核准、已退役人人可讀，無權一律 404。本 ADR 當年否決半套檢查的理由（只掛部分端點是假安全、挪用 `created_by`）已被滿足：擁有者是獨立欄位 `process_versions.owner_employee_no`；守門 `worksheet_access` 掛在全部帶工時表路徑參數的端點，並有路由表走訪測試（漏掛即紅）。site scoping（Option C）仍未做，Revisit-when 第 1、2、5 項照舊有效。程式碼註解「讀取刻意全開」已改述。
+
 ## 追記（2026-12-28，簡易登入，依審查建議，Howard 授權）
 
 [ADR-048](ADR-048-simple-employee-login.md) 新增 `DDM_AUTH_MODE=simple`（員編登入、無密碼、須已開通、不 JIT）。本 ADR 的存取模型（讀取開放、寫入看角色）不變；只是「現在是誰」多一種來源。無密碼表示身分是自己宣告的，只適合內網；平台整合後由完整 RBAC／ABAC 取代。

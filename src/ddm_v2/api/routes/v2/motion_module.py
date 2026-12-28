@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import worksheet_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import (
@@ -48,6 +49,7 @@ from ddm_v2.schemas.v2.motion_module import (
     VersionFromRowsRequest,
 )
 from ddm_v2.services.v2 import motion_module_service as svc
+from ddm_v2.services.v2.access_rules import worksheet_not_found
 
 router = APIRouter(prefix="/api/v2", tags=["v2-motion-modules"])
 
@@ -371,7 +373,7 @@ async def get_versions(
 @router.post(
     "/worksheets/{worksheet_id}/rows/from-module",
     response_model=InstantiateResponse,
-    status_code=201,
+    status_code=201, dependencies=[Depends(worksheet_access)]
 )
 async def instantiate_to_worksheet(
     worksheet_id: uuid.UUID,
@@ -384,8 +386,7 @@ async def instantiate_to_worksheet(
             session, worksheet_id, payload, user.employee_no
         )
     except svc.WorksheetNotFound:
-        msg = f"工序表不存在：{worksheet_id}"
-        raise NotFoundError(msg, detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)}) from None
+        raise worksheet_not_found(worksheet_id) from None
     except svc.WorksheetPermissionError as e:
         msg = str(e)
         raise ForbiddenError(msg, detail={"code": ErrorCode.FORBIDDEN, "resource": "worksheet", "action": "instantiate"}) from None

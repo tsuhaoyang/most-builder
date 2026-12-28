@@ -1901,7 +1901,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Drafts */
+        /**
+         * List Drafts
+         * @description 編輯區草稿是個人暫存：只有擁有者與 approver／admin 讀得到；其他人（例：核准後的工時表）回空清單。
+         */
         get: operations["list_drafts_api_v2_worksheets__worksheet_id__drafts_get"];
         put?: never;
         /** Create Drafts */
@@ -1980,7 +1983,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Draft Objects */
+        /**
+         * Draft Objects
+         * @description 物件清單來自未確認草稿：非擁有者且非 approver／admin 拿到空清單（與 drafts 同規則）。
+         */
         get: operations["draft_objects_api_v2_worksheets__worksheet_id__drafts_objects_get"];
         put?: never;
         post?: never;
@@ -2042,7 +2048,7 @@ export interface paths {
         /**
          * List Work Rows
          * @description 已寫入的工時表列＋未寫入的草稿（接在表尾），每列帶處理紀錄與檢查（讀取時算，不存）。
-         *     analyst 以上（含草稿；ADR-038：編輯區對 viewer 不開放）。
+         *     analyst 以上（ADR-038：編輯區對 viewer 不開放）。草稿只給擁有者與 approver／admin，其他人只拿已寫入的列。
          */
         get: operations["list_work_rows_api_v2_worksheets__worksheet_id__work_rows_get"];
         put?: never;
@@ -2104,7 +2110,7 @@ export interface paths {
         };
         /**
          * List Row Events
-         * @description 一列的處理紀錄（新的在前，最多 200 筆；抽屜的「處理紀錄」分頁）。
+         * @description 一列的處理紀錄（新的在前，最多 200 筆；抽屜的「處理紀錄」分頁）。草稿列只給擁有者與 approver／admin。
          */
         get: operations["list_row_events_api_v2_worksheets__worksheet_id__rows__row_id__events_get"];
         put?: never;
@@ -3042,6 +3048,8 @@ export interface components {
             versions: components["schemas"]["CaseVersionBrief"][];
             /** Created By */
             created_by?: string | null;
+            /** Owner Employee No */
+            owner_employee_no?: string | null;
             /** Last Edited By */
             last_edited_by?: string | null;
             /** Last Edited At */
@@ -3090,6 +3098,8 @@ export interface components {
             created_at: string;
             /** Approved At */
             approved_at: string | null;
+            /** Owner Employee No */
+            owner_employee_no?: string | null;
         };
         /** CloneDraftIn */
         CloneDraftIn: {
@@ -6054,6 +6064,8 @@ export interface components {
              * @default false
              */
             has_layout: boolean;
+            /** Owner Employee No */
+            owner_employee_no?: string | null;
         };
         /** XSlot */
         XSlot: {

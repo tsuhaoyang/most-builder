@@ -683,12 +683,12 @@ class _LanePort(_Port):
         return await super().parse(requests, allow_lists=allow_lists, lane=lane)
 
 
-async def _bound_import(db_session, ws_id, rows):
+async def _bound_import(db_session, ws_id, rows, imported_by="TEST"):
     from ddm_v2.models.v2.import_staging import ExcelImport
 
     rec = ExcelImport(id=uuid.uuid4(), worksheet_id=ws_id, source_name="w3b.xlsx", status="mapped",
                       raw_payload={"sheets": []}, sheet="Sheet1", header_row=0, column_map={"description": 0},
-                      time_unit="sec", imported_by="TEST", staged_rows=rows)
+                      time_unit="sec", imported_by=imported_by, staged_rows=rows)
     db_session.add(rec)
     await db_session.commit()
     return rec
@@ -744,7 +744,11 @@ async def test_batch_stays_rule_based_when_the_requester_lost_analyst(client, db
     r = await client.post("/api/v2/admin/users", json={"employee_no": emp, "display_name": emp, "roles": ["analyst"]})
     assert r.status_code == 200, r.text
     h = {"X-Username": emp}
-    rec = await _bound_import(db_session, ws.id, [{"_row": 1, "description": f"拿起零件{uuid.uuid4().hex[:4]}"}])
+    from _ownership import set_owner
+
+    await set_owner(db_session, ws.id, emp)  # ADR-047 5b：analyst 要擁有這份工時表、且是匯入的上傳者
+    rec = await _bound_import(db_session, ws.id, [{"_row": 1, "description": f"拿起零件{uuid.uuid4().hex[:4]}"}],
+                              imported_by=emp)
     r = await client.post(f"/api/v2/imports/{rec.id}/parse-jobs", headers=h,
                           json={"rule_set_code": rs.code, "idempotency_key": f"w3b-{uuid.uuid4().hex}"})
     assert r.status_code == 201, r.text
@@ -856,6 +860,6 @@ async def test_job_items_need_analyst_and_the_right_import(client, db_session):
     body = await _tick_all(client, rec.id, rs.code)
     viewer = await _user(client, None)
     url = f"/api/v2/imports/{rec.id}/parse-jobs/{body['job']['id']}/items"
-    assert (await client.get(url, headers=viewer)).status_code == 403
+    assert (await client.get(url, headers=viewer)).status_code == 404  # ADR-047 5b：別人的匯入，守門先於角色門檻
     other = await _bound_import(db_session, ws.id, [{"_row": 1, "description": "x"}])
     assert (await client.get(f"/api/v2/imports/{other.id}/parse-jobs/{body['job']['id']}/items")).status_code == 404

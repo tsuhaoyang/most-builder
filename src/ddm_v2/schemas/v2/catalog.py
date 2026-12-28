@@ -78,6 +78,7 @@ class WorksheetSummaryOut(BaseModel):
     analyst: str | None
     model_label: str | None
     has_layout: bool = False  # 這份工時表是否已釘工作站設置
+    owner_employee_no: str | None = None  # ADR-047 5b：擁有者員編（加法欄位；NULL＝舊資料待 admin 指派）
 
 
 class WorksheetCreateOut(BaseModel):

@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.ai_integration.runtime import get_runtime_async
 from ddm_v2.auth.deps import CurrentUser, current_user
+from ddm_v2.auth.worksheet_access import require_worksheet
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import NotFoundError, ServiceUnavailableError
@@ -73,6 +74,8 @@ async def nl_draft(
     user: CurrentUser = Depends(current_user),
 ) -> dict:
     """解析自然語言描述，回傳 MOST slot 建議（唯讀於 worksheet）＋ AI plan run。"""
+    if payload.worksheet_id is not None:  # ADR-047 5b：帶了目標工時表就要看得到（無權＝404，與不存在同形）
+        await require_worksheet(session, user, payload.worksheet_id)
     ctx = None
     if payload.context is not None:
         ctx = ParseContext(

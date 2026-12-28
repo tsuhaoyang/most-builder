@@ -31,5 +31,5 @@ async def list_cases(
 ) -> CaseListOut:
     # mine：用登入者自己的員工編號，不接受查別人（ADR-039 U5）
     result = await svc.list_cases(session, status=status, site_id=site_id, limit=limit, offset=offset,
-                                  mine=user.employee_no if mine else None, order=order)
+                                  mine=user.employee_no if mine else None, order=order, viewer=user)
     return CaseListOut(**result)

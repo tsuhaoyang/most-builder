@@ -193,7 +193,7 @@ async def similar_active(session: AsyncSession, cand: WorkVocabItem, limit: int 
 
 
 async def list_for_worksheet(
-    session: AsyncSession, worksheet_id: uuid.UUID,
+    session: AsyncSession, worksheet_id: uuid.UUID, *, include_drafts: bool = True,
 ) -> list[tuple[WorkVocabItem, int, int]]:
     """這份工時表用到的候選物件：(候選, 工時表列數, 未寫入草稿列數)。
 
@@ -208,7 +208,7 @@ async def list_for_worksheet(
                 counts[v] = counts.get(v, 0) + 1
     for d in (await session.execute(
         select(WiDraftRow).where(WiDraftRow.worksheet_id == worksheet_id, WiDraftRow.status != "committed")
-    )).scalars():
+    )).scalars() if include_drafts else ():  # 草稿是個人暫存：無權者不算草稿裡的候選（S1）
         for f in ROW_FIELDS:
             raw = (d.content or {}).get(f)
             try:

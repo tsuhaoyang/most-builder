@@ -16,7 +16,7 @@ const errorsEn: ErrorCatalog = {
     module: 'Motion module not found: {{module_id}}',
     module_version: 'Module version not found: {{id}}',
     module_row: 'Module row not found: {{id}}',
-    worksheet: 'Worksheet not found: {{worksheet_id}}',
+    worksheet: 'This worksheet was not found. It may have been removed, or you may not have access to it.',  // ADR-047 5b: missing and forbidden share one 404
     project: 'Project not found: {{project_id}}',
     wi_set_item: 'WI project item not found: {{id}}',
     import: 'Import batch not found: {{import_id}}',

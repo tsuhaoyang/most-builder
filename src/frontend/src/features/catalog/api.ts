@@ -6,7 +6,7 @@ export type WorksheetCloneOut = components['schemas']['WorksheetCloneOut']
 export interface Site { id: string; external_code: string | null; name_zh: string; name_en: string | null; is_active: boolean }
 export interface Product { id: string; site_id: string; external_code: string | null; name_zh: string; name_en: string | null; description: string | null; is_active: boolean }
 export interface Sku { id: string; product_id: string; sku_code: string; name_zh: string | null; name_en: string | null; is_active: boolean }
-export interface WorksheetSummary { worksheet_id: string; version_no: string; status: string; analyst: string | null; model_label: string | null; has_layout?: boolean }
+export interface WorksheetSummary { worksheet_id: string; version_no: string; status: string; analyst: string | null; model_label: string | null; has_layout?: boolean; owner_employee_no?: string | null }
 
 export const useSites = () => useQuery({ queryKey: ['sites'], queryFn: () => apiGet<Site[]>('/api/v2/sites') })
 

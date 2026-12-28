@@ -13,9 +13,10 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import worksheet_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
-from ddm_v2.exceptions import ConflictError, NotFoundError
+from ddm_v2.exceptions import ConflictError
 from ddm_v2.schemas.v2.precedence import (
     PrecedenceLayoutOut,
     PrecedenceLayoutPut,
@@ -24,15 +25,11 @@ from ddm_v2.schemas.v2.precedence import (
 )
 from ddm_v2.services.v2 import precedence_service as svc
 from ddm_v2.services.v2 import worksheet_service as ws_svc
+from ddm_v2.services.v2.access_rules import worksheet_not_found
 
 router = APIRouter(prefix="/api/v2", tags=["v2-precedence"])
 
 
-def _not_found(worksheet_id: uuid.UUID) -> NotFoundError:
-    return NotFoundError(
-        f"worksheet 不存在：{worksheet_id}",
-        detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)},
-    )
 
 
 def _frozen(e: ws_svc.NotEditable) -> ConflictError:
@@ -42,8 +39,8 @@ def _frozen(e: ws_svc.NotEditable) -> ConflictError:
                          detail={"code": ErrorCode.CONFLICT, "status": m.group(1) if m else None})
 
 
-# ADR-019 Option A: read=viewer+ intentional; do NOT add ownership/created_by checks — see ADR-019
-@router.get("/worksheets/{worksheet_id}/precedence", response_model=PrecedenceOut)
+# 讀取＝viewer+，可見範圍由 `worksheet_access` 守門（ADR-047 D4；ADR-019 追記）：別人的草稿回 404
+@router.get("/worksheets/{worksheet_id}/precedence", response_model=PrecedenceOut, dependencies=[Depends(worksheet_access)])
 async def get_precedence(
     worksheet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -52,10 +49,10 @@ async def get_precedence(
     try:
         return await svc.read_precedence(session, worksheet_id)
     except ws_svc.WorksheetNotFound:
-        raise _not_found(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
 
 
-@router.put("/worksheets/{worksheet_id}/precedence", response_model=PrecedenceOut)
+@router.put("/worksheets/{worksheet_id}/precedence", response_model=PrecedenceOut, dependencies=[Depends(worksheet_access)])
 async def put_precedence(
     worksheet_id: uuid.UUID,
     payload: PrecedencePut,
@@ -65,13 +62,13 @@ async def put_precedence(
     try:
         return await svc.replace_precedence(session, worksheet_id, payload, actor=user.employee_no)
     except ws_svc.WorksheetNotFound:
-        raise _not_found(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     except ws_svc.NotEditable as e:
         raise _frozen(e) from None
     # PrecedenceInvalid（422）／WorksheetRevisionConflict（409）→ error_handlers
 
 
-@router.put("/worksheets/{worksheet_id}/precedence/layout", response_model=PrecedenceLayoutOut)
+@router.put("/worksheets/{worksheet_id}/precedence/layout", response_model=PrecedenceLayoutOut, dependencies=[Depends(worksheet_access)])
 async def put_precedence_layout(
     worksheet_id: uuid.UUID,
     payload: PrecedenceLayoutPut,
@@ -81,7 +78,7 @@ async def put_precedence_layout(
     try:
         layout = await svc.save_layout(session, worksheet_id, payload, actor=user.employee_no)
     except ws_svc.WorksheetNotFound:
-        raise _not_found(worksheet_id) from None
+        raise worksheet_not_found(worksheet_id) from None
     except ws_svc.NotEditable as e:
         raise _frozen(e) from None
     return PrecedenceLayoutOut(layout=layout)

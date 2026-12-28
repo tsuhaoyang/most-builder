@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +32,7 @@ from ddm_v2.schemas.v2.most import cycle_in_to_engine, resolve_cycle_rule_set
 from ddm_v2.schemas.v2.worksheet import WiRowSaveIn, WorksheetSaveIn
 from ddm_v2.services.v2 import precedence_service as precedence
 from ddm_v2.services.v2 import row_records as rr
+from ddm_v2.services.v2.access_rules import can_access
 from ddm_v2.services.v2.audit_service import log_audit
 from ddm_v2.services.v2.level_validation_service import assert_publishable, validate_and_persist
 from ddm_v2.services.v2.outbox_service import enqueue_worksheet_saved
@@ -42,6 +43,9 @@ from ddm_v2.services.v2.worksheet_revision import (
     content_hash_from_read,
     set_content_hash,
 )
+
+if TYPE_CHECKING:
+    from ddm_v2.auth.deps import CurrentUser
 
 
 class WorksheetNotFound(Exception):
@@ -615,7 +619,10 @@ async def read_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
             "last_edited_at": ws.last_edited_at.isoformat() if ws.last_edited_at else None}
 
 
-async def _version_info(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[str, Any]:
+async def _version_info(
+    session: AsyncSession, worksheet_id: uuid.UUID, *, viewer: CurrentUser | None
+) -> dict[str, Any]:
+    """內部：`viewer=None` 明確代表不過濾（核准／退役等 approver 以上的動作）。對外一律走 `list_versions`／`_version_info_unfiltered`。"""
     ws = await session.get(MostWorksheet, worksheet_id)
     if ws is None:
         raise WorksheetNotFound(str(worksheet_id))
@@ -626,6 +633,9 @@ async def _version_info(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[
                                  .order_by(ProcessVersion.created_at, ProcessVersion.id))).scalars().all()
     siblings = []
     for v in pvs:
+        # ADR-047 5b：同 SKU 別人的草稿不在版本清單裡露出（呼叫者自己這份一定留）
+        if viewer is not None and v.id != pv.id and not can_access(viewer, v.status, v.owner_employee_no):
+            continue
         w = (await session.execute(select(MostWorksheet).where(MostWorksheet.process_version_id == v.id))).scalar_one_or_none()
         # ADR-039 U4（加法）：工時表頁步驟 4 要知道這一版的 process_version（簽核歷程）與線別（判斷是否該線別最新版）
         siblings.append({"version_no": v.version_no, "status": v.status,
@@ -725,7 +735,7 @@ async def publish_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, acto
     await rr.record_many(session, [(rid, ws.id) for rid in row_ids], stage="approve", outcome="done",
                          actor=actor or "unknown", detail={"process_version_id": str(pv.id)})
     await session.flush()
-    return await _version_info(session, worksheet_id)
+    return await _version_info_unfiltered(session, worksheet_id)
 
 
 async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor: str | None = None,
@@ -844,8 +854,13 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
     }
 
 
-async def list_versions(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[str, Any]:
-    return await _version_info(session, worksheet_id)
+async def _version_info_unfiltered(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[str, Any]:
+    """不過濾同 SKU 他人草稿：只給 approver／admin 才能呼叫的動作（核准、退役）回傳用。"""
+    return await _version_info(session, worksheet_id, viewer=None)
+
+
+async def list_versions(session: AsyncSession, worksheet_id: uuid.UUID, *, viewer: CurrentUser) -> dict[str, Any]:
+    return await _version_info(session, worksheet_id, viewer=viewer)
 
 
 async def retire_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor: str | None = None) -> dict[str, Any]:
@@ -871,4 +886,4 @@ async def retire_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor
         actor=actor or "unknown",
     )
     await session.flush()
-    return await _version_info(session, worksheet_id)
+    return await _version_info_unfiltered(session, worksheet_id)

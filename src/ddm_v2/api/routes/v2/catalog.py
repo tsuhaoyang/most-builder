@@ -70,11 +70,11 @@ async def update_sku(sku_id: uuid.UUID, patch: SkuPatch, session: AsyncSession =
     return await svc.update_sku(session, sku_id, patch)
 
 
-# ADR-019 Option A: listing=viewer+ intentional; UUID enumerable by design — see ADR-019
+# ADR-047 5b（ADR-019 追記）：只列出呼叫者看得到的工時表（過濾，不是 403）；其他 SKU 層資料（詞彙、產品、SKU、設置版本清單）照舊共用
 @router.get("/skus/{sku_id}/worksheets", response_model=list[WorksheetSummaryOut])
 async def list_worksheets(sku_id: uuid.UUID, session: AsyncSession = Depends(get_db_session, scope="function"),
-                          _: CurrentUser = Depends(current_user)):
-    return await svc.list_worksheets_by_sku(session, sku_id)
+                          user: CurrentUser = Depends(current_user)):
+    return await svc.list_worksheets_by_sku(session, sku_id, viewer=user)
 
 
 @router.post("/skus/{sku_id}/worksheets", response_model=WorksheetCreateOut, status_code=201)

@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import worksheet_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ConflictError, NotFoundError, ValidationError
@@ -32,6 +33,7 @@ from ddm_v2.schemas.v2.zone import (
 )
 from ddm_v2.services.v2 import layout_service
 from ddm_v2.services.v2 import zone_service as svc
+from ddm_v2.services.v2.access_rules import worksheet_not_found
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +41,9 @@ router = APIRouter(prefix="/api/v2", tags=["v2-zones"])
 
 
 def _map(exc: Exception) -> Exception:
-    if isinstance(exc, (svc.SkuNotFound, layout_service.WorksheetNotFound)):
+    if isinstance(exc, layout_service.WorksheetNotFound):
+        return worksheet_not_found(str(exc))
+    if isinstance(exc, svc.SkuNotFound):
         return NotFoundError(
             f"worksheet 不存在：{exc}", detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet"})
     if isinstance(exc, layout_service.NotEditable):
@@ -86,7 +90,7 @@ def _assignments_out(sku_id: uuid.UUID, layout_version_id: uuid.UUID | None,
     ])
 
 
-@router.get("/worksheets/{worksheet_id}/object-zones", response_model=ObjectZoneListOut)
+@router.get("/worksheets/{worksheet_id}/object-zones", response_model=ObjectZoneListOut, dependencies=[Depends(worksheet_access)])
 async def list_object_zones(
     worksheet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -99,7 +103,7 @@ async def list_object_zones(
     return _assignments_out(sku_id, vid, rows)
 
 
-@router.put("/worksheets/{worksheet_id}/object-zones", response_model=ObjectZoneListOut)
+@router.put("/worksheets/{worksheet_id}/object-zones", response_model=ObjectZoneListOut, dependencies=[Depends(worksheet_access)])
 async def set_object_zones(
     worksheet_id: uuid.UUID,
     payload: ObjectZonesIn,
@@ -115,7 +119,7 @@ async def set_object_zones(
     return _assignments_out(sku_id, vid, rows)
 
 
-@router.get("/worksheets/{worksheet_id}/objects", response_model=WorksheetObjectsOut)
+@router.get("/worksheets/{worksheet_id}/objects", response_model=WorksheetObjectsOut, dependencies=[Depends(worksheet_access)])
 async def worksheet_objects(
     worksheet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -128,7 +132,7 @@ async def worksheet_objects(
     return WorksheetObjectsOut(worksheet_id=worksheet_id, sku_id=sku_id, layout_version_id=vid, objects=objs)
 
 
-@router.put("/worksheets/{worksheet_id}/default-fixture", response_model=DefaultFixtureOut)
+@router.put("/worksheets/{worksheet_id}/default-fixture", response_model=DefaultFixtureOut, dependencies=[Depends(worksheet_access)])
 async def set_default_fixture(
     worksheet_id: uuid.UUID,
     payload: DefaultFixtureIn,

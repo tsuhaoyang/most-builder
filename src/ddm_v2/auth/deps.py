@@ -72,4 +72,5 @@ def require_role(min_role: str):
         if user.level < ROLE_ORDER[min_role]:
             raise HTTPException(status_code=403, detail=f"需要 {min_role} 以上角色（你目前：{user.roles or ['viewer']}）")
         return user
+    dep.__role_guard__ = min_role  # 路由走訪測試（test_worksheet_access_routes）靠這個標記認出角色門檻，不靠函式名稱
     return dep

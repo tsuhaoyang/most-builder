@@ -20,7 +20,7 @@ const errorsZh: ErrorCatalog = {
     module: '找不到動作模組：{{module_id}}',
     module_version: '找不到模組版本：{{id}}',
     module_row: '找不到模組列：{{id}}',
-    worksheet: '找不到工序表：{{worksheet_id}}',
+    worksheet: '找不到這份工時表，可能已被移除或你沒有權限',  // ADR-047 5b：不存在與無權同一個 404，訊息不能區分
     project: '找不到專案：{{project_id}}',
     wi_set_item: '找不到 WI 專案項目：{{id}}',
     import: '找不到匯入批次：{{import_id}}',

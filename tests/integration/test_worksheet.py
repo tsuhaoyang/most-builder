@@ -133,11 +133,12 @@ async def test_clone_then_publish(client):
 async def test_rbac_viewer_cannot_clone(client):
     if not await _seeded(client):
         pytest.skip("demo worksheet 未種")
-    r = await client.post(f"/api/v2/worksheets/{WS}/clone", headers={"X-Username": "ZZZWSVIEWER"})
+    new = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]  # admin 擁有的草稿，viewer 看得到
+    r = await client.post(f"/api/v2/worksheets/{new}/clone", headers={"X-Username": "ZZZWSVIEWER"})
     assert r.status_code == 403
 
 
-async def test_publish_analyst_returns_403(client):
+async def test_publish_analyst_returns_403(client, db_session):
     """analyst 身分（level=1）無法 publish；require_role("approver") 守門。
 
     F-06 RBAC 驗收：approver gate 對 analyst 確實回 403（非 200/409）。
@@ -155,6 +156,10 @@ async def test_publish_analyst_returns_403(client):
         "site_ids": [],
     })
     assert ur.status_code == 200, ur.text
+    # ADR-047 5b：analyst 要是擁有者才過得了存取守門，才會到 approver 角色門檻
+    from _ownership import set_owner
+
+    await set_owner(db_session, new, analyst_user)
     # analyst 嘗試 publish → require_role("approver") 攔截 → 403
     r = await client.post(f"/api/v2/worksheets/{new}/publish", headers={"X-Username": analyst_user})
     assert r.status_code == 403, r.text

@@ -141,7 +141,7 @@ async def test_parse_job_viewer_forbidden_create(client, db_session):
         json={"rule_set_code": code},
         headers={"X-Username": "ZZZMMVIEWER999"},
     )
-    assert r.status_code == 403, r.text
+    assert r.status_code == 404, r.text  # ADR-047 5b：別人的匯入批次一律 404（守門先於角色門檻）
 
 
 @pytest.mark.asyncio

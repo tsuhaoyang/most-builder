@@ -1778,6 +1778,8 @@ const en: Widen<typeof zhTW> = {
     },
     item: {
       latestVersion: 'Latest {{version}}',
+      owner: 'Owner: {{owner}}',
+      ownerNone: 'Unassigned',
       defaultLine: 'Default line',
       line: 'Line: {{line}}',
       versionCount: '{{count}} versions',
@@ -1935,6 +1937,7 @@ const en: Widen<typeof zhTW> = {
       step5: 'Process relations',
       step6: 'Review and publish',
       stepsAria: 'Worksheet steps',
+      notFound: 'This worksheet was not found. It may have been removed, or you may not have access to it.',
       done: 'Done',
       next: 'Next: {{step}}',
       unsaved: 'Unsaved changes',

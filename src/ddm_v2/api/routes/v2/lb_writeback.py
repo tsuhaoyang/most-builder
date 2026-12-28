@@ -1,7 +1,7 @@
 """v2 LB 回寫消費 API（ADR-036 B5）。
 
 5 端點：fetch（呼叫 LB 存快照）／import（測試離線驗證，走同一解析）／latest／snapshots／apply-offline（B6）。
-權限（ADR-019）：讀 viewer+（current_user）、寫 IE+（require_role("analyst")）。
+權限：讀 viewer+（current_user）、寫 IE+（require_role("analyst")）；可見範圍由 worksheet_access 守門（ADR-047 D4、ADR-019 追記）。
 錯誤（ADR-034 單一信封）：contract 不符 → 422（LB_WRITEBACK_CONTRACT_MISMATCH）；座標格式／payload 格式錯、
 舊快照讀不回 → 422（VALIDATION_ERROR）；LB 不可達 → 502（LB_UNREACHABLE）；LB 缺身分 header → 502
 （LB_AUTH_REQUIRED）；LB 逾時 → 504（LB_TIMEOUT）；未設定 → 503（LB_NOT_CONFIGURED）。
@@ -20,11 +20,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.auth.deps import CurrentUser, current_user, require_role
+from ddm_v2.auth.worksheet_access import worksheet_access
 from ddm_v2.database import get_db_session
 from ddm_v2.errors.registry import ErrorCode
-from ddm_v2.exceptions import NotFoundError, ValidationError
+from ddm_v2.exceptions import ValidationError
 from ddm_v2.services.v2 import lb_writeback_service as wb
 from ddm_v2.services.v2 import worksheet_service as wsvc
+from ddm_v2.services.v2.access_rules import worksheet_not_found
 from ddm_v2.services.v2.lb_client import LB_ID_PATTERN
 
 router = APIRouter(prefix="/api/v2", tags=["v2-lb-writeback"])
@@ -48,13 +50,6 @@ class ApplyOfflineIn(BaseModel):
     wi_row_ids: list[uuid.UUID] = Field(min_length=1, max_length=1000)
 
 
-def _wsnf(worksheet_id: uuid.UUID) -> NotFoundError:
-    return NotFoundError(
-        f"worksheet 不存在：{worksheet_id}",
-        detail={"code": ErrorCode.NOT_FOUND, "resource": "worksheet", "worksheet_id": str(worksheet_id)},
-    )
-
-
 def _contract_mismatch(exc: wb.LbWritebackContractMismatch) -> ValidationError:
     return ValidationError(str(exc), detail={"code": ErrorCode.LB_WRITEBACK_CONTRACT_MISMATCH, "got": exc.got})
 
@@ -68,7 +63,7 @@ def _stale_snapshot(exc: Exception) -> ValidationError:
     return ValidationError(f"已存的回寫快照不符現行驗證，請重新取得：{exc}", detail={"code": ErrorCode.VALIDATION_ERROR})
 
 
-@router.post("/worksheets/{worksheet_id}/lb-writeback/fetch")
+@router.post("/worksheets/{worksheet_id}/lb-writeback/fetch", dependencies=[Depends(worksheet_access)])
 async def fetch(
     worksheet_id: uuid.UUID, body: FetchIn,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -77,7 +72,7 @@ async def fetch(
     try:
         read = await wsvc.read_worksheet(session, worksheet_id)
     except wsvc.WorksheetNotFound as exc:
-        raise _wsnf(worksheet_id) from exc
+        raise worksheet_not_found(worksheet_id) from exc
     try:
         return await wb.fetch_and_store(
             session, worksheet_id=worksheet_id, worksheet_read=read,
@@ -90,7 +85,7 @@ async def fetch(
         raise _malformed(exc) from exc
 
 
-@router.post("/worksheets/{worksheet_id}/lb-writeback/import")
+@router.post("/worksheets/{worksheet_id}/lb-writeback/import", dependencies=[Depends(worksheet_access)])
 async def import_payload(
     worksheet_id: uuid.UUID, payload: dict,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -100,7 +95,7 @@ async def import_payload(
     try:
         read = await wsvc.read_worksheet(session, worksheet_id)
     except wsvc.WorksheetNotFound as exc:
-        raise _wsnf(worksheet_id) from exc
+        raise worksheet_not_found(worksheet_id) from exc
     try:
         return await wb.import_and_store(
             session, worksheet_id=worksheet_id, worksheet_read=read, payload=payload, actor=user.employee_no,
@@ -111,7 +106,7 @@ async def import_payload(
         raise _malformed(exc) from exc
 
 
-@router.get("/worksheets/{worksheet_id}/lb-writeback/latest")
+@router.get("/worksheets/{worksheet_id}/lb-writeback/latest", dependencies=[Depends(worksheet_access)])
 async def latest(
     worksheet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -120,14 +115,14 @@ async def latest(
     try:
         read = await wsvc.read_worksheet(session, worksheet_id)
     except wsvc.WorksheetNotFound as exc:
-        raise _wsnf(worksheet_id) from exc
+        raise worksheet_not_found(worksheet_id) from exc
     try:
         return await wb.latest(session, worksheet_id=worksheet_id, worksheet_read=read)
     except (wb.LbWritebackContractMismatch, wb.LbWritebackMalformed) as exc:
         raise _stale_snapshot(exc) from exc
 
 
-@router.get("/worksheets/{worksheet_id}/lb-writeback/snapshots")
+@router.get("/worksheets/{worksheet_id}/lb-writeback/snapshots", dependencies=[Depends(worksheet_access)])
 async def snapshots(
     worksheet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -136,7 +131,7 @@ async def snapshots(
     return {"snapshots": await wb.list_snapshots(session, worksheet_id=worksheet_id)}
 
 
-@router.post("/worksheets/{worksheet_id}/lb-writeback/apply-offline")
+@router.post("/worksheets/{worksheet_id}/lb-writeback/apply-offline", dependencies=[Depends(worksheet_access)])
 async def apply_offline(
     worksheet_id: uuid.UUID, body: ApplyOfflineIn,
     session: AsyncSession = Depends(get_db_session, scope="function"),
@@ -148,6 +143,6 @@ async def apply_offline(
             wi_row_ids=body.wi_row_ids, actor=user.employee_no,
         )
     except wsvc.WorksheetNotFound as exc:
-        raise _wsnf(worksheet_id) from exc
+        raise worksheet_not_found(worksheet_id) from exc
     except (wb.LbWritebackContractMismatch, wb.LbWritebackMalformed) as exc:
         raise _stale_snapshot(exc) from exc
