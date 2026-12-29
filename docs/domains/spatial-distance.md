@@ -1,7 +1,7 @@
 # 領域索引：spatial-distance — SKU 設置版本、區域、物件歸區與自動算距離
 
 ## 一句話
-按 SKU 保存 DSX 工作站設置的**版本**（區域編號、名稱、類型、中心座標、作業員身體中心，加 DSX 的完整場景 `scene`）。MOST 請 DSX 開 session、IE 調整後由 MOST「擷取」存成不可變的新版本；工時表釘住一個版本，把 WI 用到的物件歸區，再依該版本的區域座標算距離建議（ADR-038 D5；ADR-041 §3.5〈修訂：SKU 設置版本制〉，2026-12-12，SKU 設置版本制，Howard 授權）。~~按「同步」從 DSX 取得區域並存快照~~ 已被版本制取代。
+~~按 SKU~~（已由 ADR-047 取代：按工時表版本）保存 DSX 工作站設置的**版本**（區域編號、名稱、類型、中心座標、作業員身體中心，加 DSX 的完整場景 `scene`）。MOST 請 DSX 開 session、IE 調整後由 MOST「擷取」存成不可變的新版本；工時表釘住一個版本，把 WI 用到的物件歸區，再依該版本的區域座標算距離建議（ADR-038 D5；ADR-041 §3.5〈修訂：SKU 設置版本制〉，2026-12-12，SKU 設置版本制，Howard 授權）。~~按「同步」從 DSX 取得區域並存快照~~ 已被版本制取代。
 
 ## 權威文件
 - [ADR-038](../decisions/ADR-038-unified-wi-workspace-and-two-stage-distance.md) D5.1–D5.6、D6（含 2026-11-23 修訂與 W7a、W7b 追記）
@@ -30,23 +30,30 @@
 
 ## SKU 設置版本制（F1c，2026-12-12，SKU 設置版本制，Howard 授權）
 - 流程：SKU 沒有設置時，MOST 請 DSX 開「原始工作站」（`POST /api/v1/sessions`，`mode=edit`、`base.type=original`）；IE 在 DSX 調整；MOST 按「擷取目前設置」取回區域、作業員、`scene`，存成新版本。要改只能以最新版為底存成下一版；歷史版本用 `mode=view` 唯讀還原，不能存成新版本。
-- 版本不可變（DB trigger 擋 UPDATE 與 TRUNCATE；`sku_zones` 只能在建立版本的同一交易新增，`created_at` 用資料庫 `NOW()`）。`version_no` 由 MOST 發，每 SKU 從 1 遞增；DSX 的 revision 只當參考。
+- 版本不可變（DB trigger 擋 UPDATE 與 TRUNCATE；`sku_zones` 只能在建立版本的同一交易新增，`created_at` 用資料庫 `NOW()`）。`version_no` 由 MOST 發，~~每 SKU 從 1 遞增~~（已由 ADR-047 取代：在該工時表版本內從 1 遞增）；DSX 的 revision 只當參考。
 - `scene` 是 DSX 的完整場景，MOST 原樣保存、原樣送回，不解讀；單份 ≤ 1 MB；「原樣」指語意相同（經 JSONB，鍵順序與數字格式可能改變）。
-- session 由 MOST 記錄（`layout_sessions`）：擷取與關閉須對得上該 SKU，對不上 409 `LAYOUT_SESSION_EXPIRED` 且不呼叫 DSX；擷取 API 不收 `base_version_id`（用記下的底）；MOST 對已關閉的 session 的 DELETE 回 409（DSX 端仍須冪等）；每人 1 小時最多開 10 個，超過 429 `RATE_LIMITED`（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
-- 擷取：內容與最新版（以存版本時算好的 `scene_hash` 比對）完全相同就不建新版（unchanged）；物件自己的座標只在區域中心沒變時帶；物件歸區依區域編號從前一版帶到新版，區域已不存在的不帶並回報筆數；不是最新版為底時回 `based_on_latest=false`。
-- 工時表第一次算距離或看物件歸區時釘在最新版（只限草稿版本）；SKU 出新版後舊工時表不自動變，使用者可用 `POST /worksheets/{id}/layout-version` 改用新版（草稿限定，補帶歸區、刪除已存的距離建議）。
-- 讀取端點（layout／object-zones／objects）在草稿版本且未釘版時第一次呼叫也會釘版；另存新檔沿用同一版；改用另一版會讓草稿判 `compute_stale`；鎖順序先工時表再 SKU（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
-- 物件歸區按版本且可編輯、只有草稿版本能改（凍結版本 409；同版本工時表共用，其他草稿已存的距離建議需重算），端點改為 `GET／PUT /worksheets/{id}/object-zones`；歸進不屬於釘住版本的區域回 422 `ZONE_NOT_IN_LAYOUT`。
+- session 由 MOST 記錄（`layout_sessions`）：擷取與關閉須對得上~~該 SKU~~（已由 ADR-047 取代：該工時表版本且 `created_by` 為呼叫者），對不上 409 `LAYOUT_SESSION_EXPIRED` 且不呼叫 DSX；擷取 API 不收 `base_version_id`（用記下的底）；MOST 對已關閉的 session 的 DELETE 回 409（DSX 端仍須冪等）；每人 1 小時最多開 10 個，超過 429 `RATE_LIMITED`（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
+- 擷取：內容與最新版（已由 ADR-047 取代：該工時表自己的最新版；以存版本時算好的 `scene_hash` 比對）完全相同就不建新版（unchanged）；物件自己的座標只在區域中心沒變時帶；物件歸區依區域編號從前一版帶到新版，區域已不存在的不帶並回報筆數；不是最新版為底時回 `based_on_latest=false`。
+- ~~工時表第一次算距離或看物件歸區時釘在最新版（只限草稿版本）；SKU 出新版後舊工時表不自動變~~（已由 ADR-047 取代：不再自動釘版，擷取成功後自動釘到新版）；使用者可用 `POST /worksheets/{id}/layout-version` 改用新版（草稿限定，補帶歸區、刪除已存的距離建議）。
+- ~~讀取端點（layout／object-zones／objects）在草稿版本且未釘版時第一次呼叫也會釘版；另存新檔沿用同一版；~~（已由 ADR-047 取代：GET 不釘版；另存新檔改為 carry 複製一份或 fresh 不帶）改用另一版會讓草稿判 `compute_stale`；鎖順序先工時表再 SKU（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。
+- 物件歸區按版本且可編輯、只有草稿版本能改（凍結版本 409；~~同版本工時表共用，其他草稿已存的距離建議需重算~~（已由 ADR-047 取代：一個版本只屬於一份工時表）；，端點改為 `GET／PUT /worksheets/{id}/object-zones`；歸進不屬於釘住版本的區域回 422 `ZONE_NOT_IN_LAYOUT`。
 - DSX 回應輸入驗證補強：`session_id` fullmatch `[A-Za-z0-9][A-Za-z0-9._~-]{0,199}`、名稱或標籤超過 200 字整份拒絕、任何字串含 NUL 整份拒絕（契約 §3.1、§4）。
 - 區域內 `objects` 清單選填、盡力而為，只用於「建議歸區」，沒模型的物件仍由使用者手動歸區。
 - 人的位置（沿用）：釘住版本的作業員身體中心優先（`source=dsx_operator`），沒有才用建模政策人端偏移（`person_offset`）；區域中心 `point_source=dsx_zone`。座標原點＝作業員站位（公分，+X 右手邊、+Y 正前方、+Z 向上）；待 DSX 確認會照此提供。
-- DSX 設置按 SKU，不跨 SKU、不跨廠區（同一 SKU 編號在不同廠區是不同的 SKU）。
+- ~~DSX 設置按 SKU，不跨 SKU、不跨廠區~~（已由 ADR-047 取代：按工時表版本，不跨工時表；不跨廠區不變，同一 SKU 編號在不同廠區是不同的 SKU）。
 - 新端點、角色與錯誤碼見 ADR-041 §3.5〈修訂：SKU 設置版本制〉與 `rbac-spec.md`；已移除 `POST /skus/{id}/zones/sync`、`GET /skus/{id}/zones`、`GET／PUT /skus/{id}/object-zones`。
 - DSX 舊端點 `GET /api/v1/placements`、`GET /api/v1/objects`、`POST /api/v1/distance` 不再被新流程使用。
 - 不變量見 `docs/agent-team/domains.yaml` domain `spatial-distance`。
 
 ### ~~區域由 DSX 同步（F1 第二部分，2026-12-12）~~ 已被版本制取代
 ~~區域只由 `POST /skus/{id}/zones/sync` 建立與更新；DSX 已無的區域有物件就標 `dsx_missing_at`；歸進 DSX 已無的區域回 422 `ZONE_NOT_IN_DSX`；人的位置取該 SKU 最近一次同步快照的作業員身體中心。~~ 已移除手動新增、改名、刪除、綁 DSX 物件與 `GET /dsx/objects`（這部分仍有效），其餘同步覆寫規則歷史見 ADR-041 §6。
+
+## 追記：設置改按工時表版本（ADR-047，2026-12-29，spatial-distance，依審查建議，Howard 授權）
+- 設置版本屬於一個工時表版本（`sku_layout_versions.process_version_id`），每份工時表從 DSX 原始工作站開始，擷取後自動釘到自己的新版；`version_no` 在該工時表版本內遞增；找設置只有一條路（工時表 → 釘版），沒有「SKU 最新版」回退。
+- session 開、擷取、關閉走 `/worksheets/{id}/layout-sessions`、`/worksheets/{id}/layouts/capture`；舊 `/skus/{id}/…` 路徑回 410 `LAYOUT_MOVED`；擷取與關閉核對 `process_version_id` 與 `created_by`。
+- 另存新版 `layout_mode`：`carry`（預設，複製一份自己的設置）、`fresh`（不帶設置與歸區；只把 `confirmed` 改回未算，`manual`、`not_applicable` 保留，cycle 槽位的距離數值殘留需重算）。
+- 可見範圍：草稿只有擁有者、approver、admin 看得到，已核准／已退役人人可讀（見 auth-rbac）。候選詞彙仍按 SKU 共用（Q7 已知限制）。
+- 上文被取代的句子已加刪除線；其餘（版本不可變、`scene` 原樣、座標原點、人的位置規則）不變。
 
 ## 距離設定（V1，2026-12-10，ADR-040 V1，依審查建議，Howard 授權）
 - `v2_0056` 發布 `MODELING_FACTORY` 下一版並設為預設：伸手／走動門檻沿用底版（預設 70），`person_offset_cm` `[0,0,95]`（身體中心；底版若是 admin 自訂偏移則保留），`body_height_cm` 170、`bend_below_cm` 50、`overhead_above_cm` 150。既有工時表沿用自己的版本。
