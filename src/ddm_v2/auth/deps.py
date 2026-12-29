@@ -54,7 +54,7 @@ async def current_user(request: Request, session: AsyncSession = Depends(get_db_
     if ident.via_cookie:
         check_csrf(request)
     if u is None and not jit_enabled():  # ADR-048：simple 模式或 DDM_AUTH_JIT=off → 未開通一律拒絕
-        raise ForbiddenError("尚未開通，請聯絡管理者", detail={"code": ErrorCode.USER_NOT_PROVISIONED})
+        raise ForbiddenError("尚未開通或已停用，請聯絡管理者", detail={"code": ErrorCode.USER_NOT_PROVISIONED})
     if u is None:  # JIT：第一次出現 → 建 viewer（無角色），待 admin 授予
         u = AppUser(id=uuid.uuid4(), employee_no=ident.employee_no, external_user_id=ident.external_user_id,
                     display_name=ident.employee_no, roles=[])

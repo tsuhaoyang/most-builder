@@ -11,7 +11,7 @@ import { RuleSetUnavailable } from '../../shared/ui/RuleSetUnavailable'
 import { apiPost } from '../../shared/api/client'
 import { defaultCycle, buildPayload, type CycleState } from './cycle'
 import { WorkTable } from './drafts/WorkTable'
-import { ComputeStep, ParsedStep, StationStep, ZoningStep } from './drafts/Substeps'
+import { ComputeStep, ParsedStep, StationStep, WorksheetObjectsReadonly, ZoningStep } from './drafts/Substeps'
 import { SentenceInput } from './drafts/SentenceInput'
 import { UploadInput } from './drafts/UploadInput'
 import { DistancePanel } from './distance/DistancePanel'
@@ -338,6 +338,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
       {/* ═══ ADR-041 步驟 3：物件歸區（歸區後自動算 A、B）═══ */}
       {step === 3 && activeWs && (<>
         <ZoningStep worksheetId={activeWs} editable={editable} onGoStation={() => setStep(1)} />
+        <WorksheetObjectsReadonly worksheetId={activeWs} />
         <ComputeStep worksheetId={activeWs} editable={editable} onDone={() => setStep(4)} />
       </>)}
 

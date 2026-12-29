@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
-import { useCategories, useWorksheetLayout, useZoneMutations } from '../distance/api'
+import { useCategories, useWorksheetLayout, useWorksheetObjects, useZoneMutations } from '../distance/api'
 import { ApiError } from '../../../shared/api/client'
 import { zoneAllowed } from '../../../shared/vocab/kinds'
 import { canPublish, useMe } from '../../../shared/auth/useMe'
@@ -516,6 +516,39 @@ export function ZoningStep({ worksheetId, editable, onGoStation }: {
           style={{ left: box.left, top: box.top, width: box.right - box.left, height: box.bottom - box.top }} />}
         </div>
       </div>
+    </section>
+  )
+}
+
+/** 子步驟 3 的唯讀清單：這份工時表已寫入的列用到的物件與所在區域（沒有草稿時，人也看得到物件放哪個區域）。
+ *  資料來自 GET /worksheets/{id}/objects（含已寫入列；viewer 可讀）。要改區域請在上方處理草稿的物件。 */
+export function WorksheetObjectsReadonly({ worksheetId }: { worksheetId: string }) {
+  const { t, i18n } = useTranslation()
+  const objects = useWorksheetObjects(worksheetId)
+  const layout = useWorksheetLayout(worksheetId)
+  const zoneName = new Map((layout.data?.layout?.zones ?? []).map(z => [z.id, z.name]))
+  const list = (objects.data?.objects ?? []).filter(o => o.kind !== 'hand')
+  if (list.length === 0) return null
+  const name = (o: { name_zh: string; name_en?: string | null }) => (i18n.resolvedLanguage === 'en' && o.name_en ? o.name_en : o.name_zh)
+  const kindLabel = (k: string) => t(`workbench.substep.kind.${k}`, { defaultValue: k })
+  return (
+    <section className="bg-white rounded-xl border p-4 space-y-2" data-testid="zoning-ws-objects">
+      <h3 className="font-medium text-sm">{t('workbench.substep.wsObjectsTitle')}</h3>
+      <p className="text-xs text-slate-500">{t('workbench.substep.wsObjectsHint')}</p>
+      <ul className="divide-y border rounded text-sm">
+        {list.map(o => {
+          const zn = o.zone_id ? zoneName.get(o.zone_id) : undefined
+          return (
+            <li key={o.vocab_item_id} className="px-2 py-1 flex flex-wrap items-center gap-2" data-testid="zoning-ws-object">
+              <span className="font-medium">{name(o)}</span>
+              <span className="text-xs text-slate-500">{kindLabel(o.kind)}</span>
+              <span className={`ml-auto text-xs ${zn ? 'text-slate-700' : 'text-amber-700'}`} data-testid="zoning-ws-object-zone">
+                {zn ?? t('workbench.substep.notAssigned')}
+              </span>
+            </li>
+          )
+        })}
+      </ul>
     </section>
   )
 }

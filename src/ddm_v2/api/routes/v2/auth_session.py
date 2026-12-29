@@ -1,7 +1,7 @@
 """簡易員編登入（ADR-048）：login / logout / me。
 
 `DDM_AUTH_MODE=simple` 才能登入；其他模式 login 回 409，`/auth/me` 仍可用（回 gateway/dev 解析出的身分）。
-沒有密碼：員編必須已由 admin 在「使用者管理」開通且啟用，否則一律 401「尚未開通」（不區分不存在與停用）。
+沒有密碼：員編必須已由 admin 在「使用者管理」開通且啟用，否則一律 401「尚未開通或已停用」（不區分不存在與停用）。
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v2/auth", tags=["v2-auth"])
 
-NOT_PROVISIONED_MSG = "尚未開通，請聯絡管理者"
+NOT_PROVISIONED_MSG = "尚未開通或已停用，請聯絡管理者"
 
 
 def _mask(emp: str) -> str:

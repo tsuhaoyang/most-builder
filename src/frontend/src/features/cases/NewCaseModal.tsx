@@ -35,7 +35,12 @@ export function NewCaseModal({ onClose, onOpenWorksheet }: NewCaseModalProps) {
   const { data: products = [] } = useProducts()
   const { data: sites = [] } = useSites()
   const [pid, setPid] = useState('')
-  const { data: skus = [] } = useSkus(pid && pid !== NEW ? pid : undefined)
+  const { data: skusFetched = [] } = useSkus(pid && pid !== NEW ? pid : undefined)
+  // 剛建立的 SKU：清單重新讀回前先放進選項，下拉才選得中、「建立工時表」才點得到
+  type SkuOption = (typeof skusFetched)[number]
+  const [justCreated, setJustCreated] = useState<SkuOption | null>(null)
+  const skus = justCreated && justCreated.product_id === pid && !skusFetched.some((s) => s.id === justCreated.id)
+    ? [...skusFetched, justCreated] : skusFetched
   const [sid, setSid] = useState('')
   const skuReady = !!sid && sid !== NEW
   const { data: wss = [], isLoading: wssLoading } = useWorksheetsBySku(skuReady ? sid : undefined)
@@ -96,6 +101,7 @@ export function NewCaseModal({ onClose, onOpenWorksheet }: NewCaseModalProps) {
         product_id: pid, sku_code: newSku.code.trim(), name_zh: newSku.name.trim() || undefined,
       })
       setNewSku({ code: '', name: '' })
+      setJustCreated({ id: s.id, product_id: pid, sku_code: s.sku_code, name_zh: s.name_zh, name_en: null, is_active: true })
       setSid(s.id)
     } catch (e) { fail(e) }
   }

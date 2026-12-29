@@ -498,3 +498,24 @@ test('說明：「要處理」有解釋；兩個方向有例句', async ({ page,
   await nodeOf(page, ids[0]).locator('rect').first().click()
   await expect(page.getByTestId('panel-dir-help')).toContainText('#3 要先做完 #2，等於 #2 做完才能做 #3')
 })
+
+test('新建工時表（ADR-046 追記）：寫入沒有排資料的列，進工序關係頁沒有任何警告', async ({ page, request }) => {
+  test.skip(!(await seeded(request)), 'demo worksheet 未種')
+  const products = (await (await request.get('/api/v2/products', { headers: AUTH })).json()) as Array<{ id: string }>
+  const skus = (await (await request.get(`/api/v2/skus?product_id=${products[0].id}`, { headers: AUTH })).json()) as Array<{ id: string }>
+  test.skip(!skus.length, '沒有 SKU')
+  const made = await request.post(`/api/v2/skus/${skus[0].id}/worksheets`, { headers: AUTH, data: { model_label: `e2e-explicit-${Date.now()}` } })
+  expect(made.status(), await made.text()).toBe(201)
+  const wsId = ((await made.json()) as { worksheet_id: string }).worksheet_id
+  const OBJ = '66666666-6666-6666-6666-666666666666'
+  const GM = { seq: 'GM', rule_set_code: 'MINIMOST_FACTORY_V1', a0: { reach_cm: 20 }, g2: { g_code: 'g_grasp' }, a3: { reach_cm: 25 }, p5: { p_base_code: 'p_place_none' } }
+  const rows = [1, 2].map((n) => ({ id: crypto.randomUUID(), seq_no: n, hand: 'RH', object_vocab_id: OBJ, frequency: 1, narrative: `動作${n}`, cycle: GM, wi_group: '作業1' }))
+  const saved = await request.put(`/api/v2/worksheets/${wsId}`, { headers: AUTH, data: { rows } })
+  expect(saved.status(), await saved.text()).toBe(200)
+  const p = await getPrec(request, wsId)
+  expect(p.mode).toBe('explicit')
+  test.skip(!(await openPrecedence(page, wsId, 2)), '需 dev server 暴露 __ddmTest')
+  await expect(page.getByTestId('prec-level-note')).toHaveCount(0)
+  await expect(page.getByTestId('prec-derive-issue')).toHaveCount(0)
+  await expect(page.getByText(/E_LEVEL_INVALID|R3_ORPHAN/)).toHaveCount(0)
+})

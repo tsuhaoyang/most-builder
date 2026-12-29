@@ -13,7 +13,7 @@ import { usePrecedenceStore } from '../level-system/precedenceStore'
 import { useWorksheet } from '../wi-workbench/api'
 import { ApiError } from '../../shared/api/client'
 import { useDraftObjects, useDrafts } from '../wi-workbench/drafts/api'
-import { useWorksheetLayout, useWorksheetLayouts } from '../wi-workbench/distance/api'
+import { useWorksheetLayout, useWorksheetLayouts, useWorksheetObjects } from '../wi-workbench/distance/api'
 import { useWorkRows } from '../wi-workbench/drafts/workRowsApi'
 import { canEdit, useMe } from '../../shared/auth/useMe'
 import { WiWorkbench } from '../wi-workbench/WiWorkbench'
@@ -35,12 +35,20 @@ function useProgress(ws: string) {
   // 步驟 4 的待處理數以後端的檢查為準（ADR-041 §3.4）：未確認的草稿＋已寫入但有擋下問題的列
   const { data: work } = useWorkRows(ws, editor)
   const { data: objects } = useDraftObjects(ws, editor)
+  // 已寫入列用到的物件（viewer 也可讀）：沒有草稿時，步驟 3 的完成與否也要看它
+  const { data: wsObjs } = useWorksheetObjects(ws)
   // 用這份工時表自己的設置版本清單判斷步驟 1（ADR-047：設置屬於工時表版本；讀取不會釘版）
   const { data: versions } = useWorksheetLayouts(ws)
   // 回應形狀不對（例：權限不足、測試的通用 mock）時當成沒有資料，不讓整頁壞掉
   const objList = Array.isArray(objects?.objects) ? objects!.objects : null
   // 要處理的物件：要歸區卻沒歸、歸到類別不符的區域（零件只當到哪裡等時用治具區，不必歸區；ADR-043 D1）
-  const unzoned = (objList ?? []).filter((o) => (o.needs_zone !== false && !o.zone_id) || o.zone_ok === false).length
+  const draftUnzoned = (objList ?? []).filter((o) => (o.needs_zone !== false && !o.zone_id) || o.zone_ok === false).length
+  // 沒有草稿物件時改看已寫入列的物件：手不歸區；零件只有當目標物（去它放的地方拿）才要歸區
+  const wsList = Array.isArray(wsObjs?.objects) ? wsObjs!.objects.filter((o) => o.kind !== 'hand') : null
+  const useWs = (objList?.length ?? 0) === 0 && wsList != null && wsList.length > 0
+  const wsUnzoned = (wsList ?? []).filter((o) => !o.zone_id && (o.kind !== 'part' || o.roles.includes('object'))).length
+  const unzoned = useWs ? wsUnzoned : draftUnzoned
+  const objectTotal = useWs ? wsList!.length : (objList?.length ?? 0)
   const workItems = Array.isArray(work?.items) ? work!.items : null
   const work4 = workItems
     ? workItems.filter((r) => r.kind === 'draft' || r.issues.some((i) => i.severity === 'block')).length
@@ -62,8 +70,8 @@ function useProgress(ws: string) {
     rowBlocked,
     editor,
     checked: workItems != null,
-    objectsKnown: objList != null,
-    objectCount: objList?.length ?? 0,
+    objectsKnown: objList != null || wsList != null,
+    objectCount: objectTotal,
     checkRequired,
     hasVersion,
     hasContent: drafts != null && ((drafts.items ?? []).length > 0 || rows.length > 0),
@@ -75,7 +83,7 @@ function useProgress(ws: string) {
     done: {
       1: hasVersion,
       2: drafts != null && ((drafts.items ?? []).length > 0 || rows.length > 0),
-      3: objList != null && objList.length > 0 && unzoned === 0,
+      3: objectTotal > 0 && unzoned === 0,
       4: drafts != null && rows.length > 0 && openDrafts === 0 && (!checkRequired || unmarked === 0),
       5: false,
       6: wsData?.status === 'approved',

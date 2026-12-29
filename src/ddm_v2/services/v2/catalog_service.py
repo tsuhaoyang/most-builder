@@ -168,6 +168,8 @@ async def create_worksheet(session: AsyncSession, sku_id: uuid.UUID, payload, ac
         level_policy_version_id=lp.id,
         status="draft",
         revision_no=1,
+        # ADR-046（2026-12-29 追記）：新工時表一律從 explicit 開始；server_default 仍是 'level'（舊資料不動）
+        precedence_mode="explicit",
     )
     session.add(pv)
     session.add(ws)
