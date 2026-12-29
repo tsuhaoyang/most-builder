@@ -98,7 +98,8 @@ async def draft_access(
     draft = await session.get(WiDraftRow, draft_id)
     access = await find_worksheet_access(session, user, draft.worksheet_id) if draft is not None else None
     # 草稿是個人暫存：工時表核准後也只有擁有者與 approver／admin 摸得到（S1）。
-    # viewer 不套這條：編輯區端點一律要 analyst，viewer 由 require_role 回 403（ADR-038），他列不出任何草稿 id
+    # viewer 不套這條：編輯區端點一律要 analyst，viewer 由 require_role 回 403（ADR-038）；
+    # viewer 對別人的草稿工時表本來就在 find_worksheet_access 被擋（404）
     if access is not None and user.has("analyst") and not can_see_drafts(user, access.owner_employee_no):
         access = None
     if access is None:

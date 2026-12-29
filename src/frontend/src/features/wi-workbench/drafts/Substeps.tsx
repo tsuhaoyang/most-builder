@@ -32,7 +32,7 @@ function scrollParent(el: HTMLElement | null): HTMLElement | null {
 }
 
 /** 步驟 1：工作站——內嵌 DSX 調整畫面、擷取目前設置存成新版本、歷史版本唯讀（ADR-041 §2.3、§3.5 修訂）。 */
-export function StationStep({ worksheetId, editable }: { worksheetId: string; editable: boolean }) {
+export function StationStep({ worksheetId, editable, lockedNote }: { worksheetId: string; editable: boolean; lockedNote?: string }) {
   const { t } = useTranslation()
   const layout = useWorksheetLayout(worksheetId)
   const sku = layout.data?.sku_id
@@ -40,7 +40,7 @@ export function StationStep({ worksheetId, editable }: { worksheetId: string; ed
     <section className="bg-white rounded-xl border p-4 space-y-2" data-testid="step-station-panel">
       <h2 className="font-semibold">{t('workbench.station.title')}</h2>
       <p className="text-xs text-slate-500">{t('workbench.station.hint')}</p>
-      {sku ? <LayoutBlock ws={worksheetId} editable={editable} />
+      {sku ? <LayoutBlock ws={worksheetId} editable={editable} lockedNote={lockedNote} />
         : <p className="text-sm text-slate-400">{t('workbench.drawer.loading')}</p>}
     </section>
   )

@@ -137,9 +137,9 @@ async def test_events_and_rbac(client, db_session):
     assert {e["stage"] for e in ev.json()["items"]} >= {"input", "compute"}
     assert (await client.get(f"/api/v2/worksheets/{w.ws_id}/rows/{uuid.uuid4()}/events")).status_code == 404
     viewer = await _viewer(client)
-    assert (await client.get(f"/api/v2/worksheets/{w.ws_id}/work-rows", headers=viewer)).status_code == 403
+    assert (await client.get(f"/api/v2/worksheets/{w.ws_id}/work-rows", headers=viewer)).status_code == 404  # Q2 改判：viewer 看不到別人的草稿
     assert (await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1},
-                              headers=viewer)).status_code == 403
+                              headers=viewer)).status_code == 404
     assert (await client.get(f"/api/v2/worksheets/{uuid.uuid4()}/work-rows")).status_code == 404
 
 
@@ -331,7 +331,7 @@ async def test_review_rejects_unknown_rows_other_worksheets_and_viewers(client, 
     assert (await client.post(_review_url(w, uuid.uuid4()))).status_code == 404
     assert (await client.post(_review_url(other, d["id"]))).status_code == 404, "別張工時表的列不能核對"
     assert (await client.post(f"/api/v2/worksheets/{uuid.uuid4()}/rows/{d['id']}/review")).status_code == 404
-    assert (await client.post(_review_url(w, d["id"]), headers=await _viewer(client))).status_code == 403
+    assert (await client.post(_review_url(w, d["id"]), headers=await _viewer(client))).status_code == 404  # Q2 改判
     assert _codes((await _rows(client, w.ws_id))["items"][0]) == ["ai_unknown_code"], "被拒絕的核對不留紀錄"
 
 

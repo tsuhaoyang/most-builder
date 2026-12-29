@@ -219,6 +219,9 @@ export function NewCaseModal({ onClose, onOpenWorksheet }: NewCaseModalProps) {
             {latest && latestIsDraft && (
               <p className="text-slate-700">{t('cases.newCase.planDraft', { line: lineText, count: sameLine.length, v: latest.version_no })}</p>
             )}
+            {latest && latestIsDraft && (
+              <p className="text-xs text-slate-500" data-testid="new-ws-draft-hint">{t('cases.newCase.draftSaveAsHint')}</p>
+            )}
             {latest && !latestIsDraft && (
               <p className="text-slate-700">{t('cases.newCase.planApproved', { line: lineText, v: latest.version_no })}</p>
             )}

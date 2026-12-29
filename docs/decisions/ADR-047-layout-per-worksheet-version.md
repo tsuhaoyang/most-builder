@@ -226,7 +226,7 @@ migration（預計 `v2_0066`）；`ddm_accept` 現有 2 份設置、142 筆物�
 
 擁有者與可見範圍（D4）已實作；規則由 Howard 2026-12-28 確認，與 D4 原文的差異以本節為準。
 
-- **規則**（真值表在 `auth/worksheet_access.py` 的 `can_access`，unit 測試逐格鎖住）：admin、approver 全部可見；已核准、已退役人人可讀（含擁有者 NULL）、可另存新版；草稿只有擁有者（analyst）看得到，viewer 可讀全部「有擁有者」的草稿（寫入由角色門檻擋）；擁有者 NULL 的草稿只有 approver、admin。與 D4 原文不同處：viewer 可讀全部草稿（Q2）、核准後人人可讀（Q3）。
+- **規則**（真值表在 `auth/worksheet_access.py` 的 `can_access`，unit 測試逐格鎖住）：admin、approver 全部可見；已核准、已退役人人可讀（含擁有者 NULL）、可另存新版；草稿只有擁有者（analyst）看得到（viewer 的 Q2 已於 2026-12-29 改判，見下方追記）；擁有者 NULL 的草稿只有 approver、admin。與 D4 原文不同處：核准後人人可讀（Q3）。
 - **擁有者寫入**：`POST /skus/{id}/worksheets` 寫建立者、`clone` 寫執行者（步驟 4 已做）。不做轉讓；`scripts/assign_worksheet_owner.py`（預設 dry-run）給 admin 處理 NULL 擁有者的舊資料。背景工作由使用者請求啟動、直接呼叫服務層，不經 HTTP 守門，不需系統帳號。
 - **守門**：`worksheet_access` 依賴（輸入 `CurrentUser` 與路徑參數），放在路由裝飾器的 `dependencies=[...]`，所以先於端點參數與 `require_role` 解析：非擁有者對需要 approver 的端點也是 404（不是 403）。無權與不存在同一個 404（`worksheet 不存在：{id}`、`resource=worksheet`）。
 - **掛了幾個端點**（路由表走訪的實數；ADR 原文「91 處」是文字出現次數，不是端點數）：路徑帶 `{worksheet_id}` 共 49 個（wi_draft 11、worksheet 8、export 7、layout 6、lb_writeback 5、zone 4、distance 3、precedence 3、motion_module 1、vocab 1）；其他路徑參數 15 個：`/wi-rows/{wi_row_id}/context` 3、`/worksheet-drafts/{draft_id}` 2、`/imports/{import_id}…` 8（含 5 個 parse-jobs）、`/nl-drafts/{run_id}/reviews` 2。
@@ -236,7 +236,7 @@ migration（預計 `v2_0066`）；`ddm_accept` 現有 2 份設置、142 筆物�
 - **路由表走訪測試**：`tests/unit/test_worksheet_access_routes.py`（帶工時表相關路徑參數卻沒有守門即失敗；守門必須排在 `require_role` 之前；白名單要理由）。整合測試 `tests/integration/test_worksheet_access.py` 由同一份路由表產生：非擁有者 analyst 對每個端點全部 404、錯誤信封一致，且與不存在的 id 回應只差 id。
 - **既有測試**：用不同角色操作 admin 建的資料、原本預期 403 的測試，因守門先於角色門檻而改了前置（改成擁有者、改用 approver，或預期 404）：`test_import`（2）、`test_layouts`（3）、`test_lb_writeback_endpoints`、`test_nl_draft_ai_route`（2）、`test_parse_jobs_api`、`test_wi_drafts`（編輯區共用改為「擁有者與 approver／admin」）、`test_wi_drafts_parsed`（2）、`test_worksheet`（2）。測試 builder 直接建的版本預設擁有者＝建立者（`tests/conftest.py`，`owner_backfill` fixture 可關）。
 - **前端**：工時表讀取 404 顯示「找不到這份工時表，可能已被移除或你沒有權限」（不分辨不存在與無權）；approver 以上的案件清單加「擁有者」。
-- **已知限制**：新案流程的「下一版號」前端以可見清單估算，可能小於後端實際版號（後端為準）；viewer 可讀全部草稿，是否收斂留待整合平台。
+- **已知限制**：新案流程的「下一版號」前端以可見清單估算，可能小於後端實際版號（後端為準）；viewer 讀草稿一事已於 2026-12-29 收斂（見追記）。
 - **已知限制（Q7，Howard 2026-12-29 決定詞彙維持共用）**：SKU 層候選詞彙共用；候選名稱可能呈現他人草稿用語；合併、改類別會改到同 SKU 他人草稿。不改程式，整合平台、考慮廠區→使用者→產品時再議。
 
 ## 實作追記（2026-12-29，步驟 5b 三份審查修正，依審查建議，Howard 授權）
@@ -246,4 +246,14 @@ migration（預計 `v2_0066`）；`ddm_accept` 現有 2 份設置、142 筆物�
 - **S3 候選詞彙**：維持共用（Q7，已知限制）：SKU 層候選詞彙共用；候選名稱可能呈現他人草稿用語；合併、改類別會改到同 SKU 他人草稿。
 - **S4 `/search`**：`VALID_TYPES` 縮成實際有索引的 `{motion_module}`（`vocab` 沒有索引、`wi_row`／`worksheet` 也沒有）；`tests/unit/test_search_valid_types.py` 掃描 `INSERT INTO search_documents` 的 `doc_type` 並與 `VALID_TYPES` 對照。
 - **程式品質**：可見範圍規則（`can_access`、`can_see_drafts`、`visibility_clause`、`find_worksheet_access`、`import_visible`、`worksheet_not_found`）移到不依賴 FastAPI 的 `services/v2/access_rules.py`，`auth/worksheet_access.py` 只留 FastAPI 依賴；`cases_service`、`catalog_service`、`worksheet_service.list_versions`、`layout_service.list_versions` 的 `viewer` 改為 keyword-only 必填 `CurrentUser`，不過濾的內部呼叫（核准、退役）走 `_version_info_unfiltered`；`require_role` 內層函式標記 `__role_guard__`，走訪測試改查標記並斷言命中數；走訪測試加掃 query／body 欄位名含 worksheet、wi_row、import 的端點；路由層手寫的工時表 404 一律用 `worksheet_not_found`；`assign_worksheet_owner.py` 拒絕指派給 viewer；沒綁工時表也沒綁匯入的 AI 解析紀錄（`AiParseRun.created_by` 是建立者員編，欄位必填）只有建立者與 approver／admin；`add_blank_import_drafts` 改照 `import_visible`，別人的匯入批次視同不存在。
+
+## 追記（2026-12-29，Q2 改判，依審查建議，Howard 授權）
+
+Q2 改判：**viewer 不再讀別人的草稿**，與 analyst 同規則。草稿工時表：admin／approver 全部；analyst、viewer 只有自己擁有的；擁有者 NULL 只有 approver／admin；已核准／已退役人人可讀。viewer 實際上不會擁有草稿（擁有者至少 analyst），等於只看得到已核准／已退役。別人的草稿對 viewer 所有端點一律 404（同不存在），清單（`/skus/{id}/worksheets`、`/cases`）不含草稿。修改處：`services/v2/access_rules.py` 的 `can_access`、`visibility_clause`。上文「viewer 可讀全部草稿」的敘述以本追記為準。
+
+## 追記（2026-12-29，盲測 UX 修正，依審查建議，Howard 授權）
+
+- **核准空工時表**：`assert_publishable` 先直接數 `wi_rows`，0 列回 409 `WORKSHEET_EMPTY`，先於所有 Level／前置圖錯誤（空表留著舊的失敗 run 也先回這個碼）；不用 `load_level_rows` 判斷，因 explicit 模式（ADR-046）它恆為空。
+- **步驟 6 核准鈕**：停用條件只留後端也會擋的（沒有動作、有列沒標距離、有未存檔修改）；編輯區未寫入的列只顯示提示（ADR-038 I2，草稿不進核准流程，後端不擋）。「沒有動作」以伺服器讀回的列數判斷，資料載入完才判斷。
+- **另存新檔權限**：rbac-spec 改為 analyst 以上，與 `clone` 路由一致。另存後前端明確回到新版的步驟 1。
 

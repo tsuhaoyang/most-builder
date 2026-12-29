@@ -155,7 +155,7 @@ async def test_to_hand_and_missing_or_ambiguous_fixture_need_ie(client, db_sessi
     bad = await client.put(f"/api/v2/worksheets/{s.ws_id}/default-fixture", json={"zone_id": str(s.zones["PICK"])})
     assert bad.status_code == 422 and bad.json()["error"]["detail"]["code"] == "FIXTURE_ZONE_INVALID"
     assert (await client.put(f"/api/v2/worksheets/{s.ws_id}/default-fixture", json={"zone_id": str(s.zones["FIX2"])},
-                             headers=await _viewer(client))).status_code == 403
+                             headers=await _viewer(client))).status_code == 404  # Q2 改判：viewer 看不到別人的草稿
     ok = await client.put(f"/api/v2/worksheets/{s.ws_id}/default-fixture", json={"zone_id": str(s.zones["FIX2"])})
     assert ok.status_code == 200 and ok.json()["default_fixture_zone_id"] == str(s.zones["FIX2"])
     rows = {r["draft_id"]: r for r in (await _compute(client, s.ws_id)).json()["rows"]}
@@ -479,7 +479,7 @@ async def test_carry_over_similar_hints_and_not_same(client, db_session):
     objs = {o["vocab_item_id"]: o for o in (await client.get(url)).json()["objects"]}
     assert objs[card["id"]]["carried"] is False
     assert (await client.post(f"{url}/not-same", json={"vocab_item_id": card["id"], "other_vocab_item_id": str(k2x.id)},
-                              headers=await _viewer(client))).status_code == 403
+                              headers=await _viewer(client))).status_code == 404  # Q2 改判：viewer 看不到別人的草稿
 
 
 async def test_unreviewed_machine_english_does_not_identify(db_session):

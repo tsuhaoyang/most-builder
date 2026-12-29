@@ -728,9 +728,8 @@ async function gotoWorksheet(page: Page, dsxUiUrl: string | null, identity = ADM
   await gotoAndWait(page)
   await clickNavAndWait(page, /工時表/)
   await page.getByText('組裝站作業').click()
-  // 「編輯工時表」只依 isLatest 停用，不看 canEdit（見 CasesPage.tsx 的
-  // 「歷史版唯讀」註解）——viewer 也能點進來，只是進去後是唯讀模式。
-  await page.getByRole('button', { name: '編輯工時表' }).click()
+  // viewer 的「編輯工時表」停用（寫入入口）；改按「檢視工時表」進唯讀模式。
+  await page.getByRole('button', { name: identity.level >= 1 ? '編輯工時表' : '檢視工時表' }).click()
   await page.waitForLoadState('networkidle')
   await page.getByTestId('ws-step-4').click()  // DSX 3D 入口在工時表標頭（步驟 4）
   await openSection(page, 'table')
@@ -1245,11 +1244,13 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(dialog.getByTestId('new-ws-continue-older')).toHaveText('繼續編輯較舊的 v1 草稿')
   })
 
-  test('G-03-3: viewer 不顯示「新增工時表」按鈕（RBAC gating）', async ({ page }) => {
+  test('G-03-3: viewer 的「新增工時表」按鈕停用並說明（RBAC gating）', async ({ page }) => {
     await setupRoutes(page, VIEWER_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
     await clickNavAndWait(page, /工時表/)
-    await expect(page.getByRole('button', { name: '＋ 新增工時表' })).not.toBeVisible()
+    const newBtn = page.getByRole('button', { name: '＋ 新增工時表' })
+    await expect(newBtn).toBeDisabled()
+    await expect(newBtn).toHaveAttribute('title', '您是唯讀身分，不能修改')
   })
 
   test('G-03-6: 工時表頁六個步驟分頁；Level 是步驟 5；切步驟不遺失未存檔修改（ADR-041 §1）', async ({ page }) => {

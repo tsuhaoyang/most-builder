@@ -43,6 +43,10 @@ const errorsEn: ErrorCatalog = {
     rule_set: 'Rule set code already exists: {{rule_set_code}}',
     option: 'Dictionary option conflict: {{id}}',
     project: 'Project conflict: {{project_code}}',
+    sku: 'This SKU code already exists. Use a different code',
+    last_admin: 'At least one active administrator must remain; you cannot demote or deactivate the last one',
+    cannot_remove_own_admin: 'You cannot remove your own administrator role. Ask another administrator to change it',
+    cannot_deactivate_self: 'You cannot deactivate your own account. Ask another administrator to do it',
   },
   VALIDATION_ERROR: 'Validation failed',
   BAD_REQUEST: 'The request is malformed',
@@ -70,12 +74,13 @@ const errorsEn: ErrorCatalog = {
   SYNONYM_PRIORITY_COLLISION: 'Synonym priority collision',
   OPTION_CODE_NOT_FOUND: 'Dictionary option code not found',
   // ── Level System validation ─────────────────────────────────────────────
-  LEVEL_POLICY_MISMATCH: 'Level policy mismatch',
-  LEVEL_VALIDATION_FAILED: 'Level System validation failed',
-  LEVEL_VALIDATION_REQUIRED: 'Level System validation is required first',
+  LEVEL_POLICY_MISMATCH: 'This worksheet uses different step-order rules from the current system. Contact an administrator',
+  LEVEL_VALIDATION_FAILED: 'The step order has problems, so it cannot be approved. Go to step 5 "Process relations", fix them, press Save, then approve',
+  LEVEL_VALIDATION_REQUIRED: 'The step order is not set up yet. Go to step 5 "Process relations", check it and press Save, then come back to approve',
   // ── Distance completeness check (ADR-038 D6) ────────────────────────────
+  WORKSHEET_EMPTY: 'The worksheet has no actions yet, so it cannot be approved. Enter actions in step 2 and write them to the worksheet in step 4 first',
   WORKSHEET_NOT_LATEST: 'This is not the latest version of its line; only the latest ({{latest_version_no}}) can be approved',
-  DISTANCE_STATUS_MISSING: 'Some rows have no distance status yet, so the worksheet cannot be approved',
+  DISTANCE_STATUS_MISSING: 'Some actions have no distance status yet, so it cannot be approved. Go to step 4 "Distance" to fix them',
   // ── Candidate objects (ADR-040 D2) ──────────────────────────────────────
   VOCAB_CANDIDATE_OTHER_SKU: 'A row uses a candidate object from another SKU; pick the object again',
   VOCAB_MERGE_INVALID: 'A candidate can only be merged into an approved term of a compatible kind (parts and places with each other; tools only with tools; hands only with hands)',

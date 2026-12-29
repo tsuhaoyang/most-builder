@@ -135,7 +135,7 @@ async def test_generating_narrative_en_still_requires_analyst(client):
     new = await _fresh_ws(client)
     r = await client.put(f"/api/v2/worksheets/{new}", json={"rows": [_gm_row()]},
                          headers={"X-Username": "ZZZ_NARR_EN_VIEWER"})
-    assert r.status_code == 403, r.text
+    assert r.status_code == 404, r.text  # viewer 看不到別人的草稿（Q2 改判 2026-12-29）；守門先於角色門檻
 
 
 # ── D7.2：motion_module_versions 讀取時即時產生，不落盤 ──────────────

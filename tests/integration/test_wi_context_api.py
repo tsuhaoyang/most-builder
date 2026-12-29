@@ -121,7 +121,7 @@ async def test_viewer_cannot_put_context(client):
         json={"context_data": {}},
         headers={"X-Username": "ZZZMMVIEWER999"},
     )
-    assert r.status_code == 403, r.text
+    assert r.status_code == 404, r.text  # Q2 改判（2026-12-29）：viewer 看不到別人的草稿，守門先於角色門檻
 
 
 async def test_published_worksheet_context_frozen(client):

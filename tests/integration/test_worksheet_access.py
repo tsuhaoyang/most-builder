@@ -101,12 +101,13 @@ async def _publish(client, w, who):
     return await client.post(f"/api/v2/worksheets/{w.ws}/publish", headers=who)
 
 
-async def test_non_owner_analyst_gets_404_on_every_guarded_endpoint(client, w):
-    """B 對 A 的草稿工時表（及其列、草稿、匯入、解析紀錄）逐一呼叫每個端點：全部 404、錯誤信封一致。"""
+@pytest.mark.parametrize("who", ["b", "v"])  # b＝非擁有者 analyst；v＝viewer（2026-12-29 Q2 改判：同 analyst）
+async def test_non_owner_gets_404_on_every_guarded_endpoint(client, w, who):
+    """B／viewer 對 A 的草稿工時表（及其列、草稿、匯入、解析紀錄）逐一呼叫每個端點：全部 404、錯誤信封一致。"""
     bad, shapes = [], set()
     routes = _guarded_routes()
     for method, path in routes:
-        r = await _call(client, method, path, w, w.b)
+        r = await _call(client, method, path, w, getattr(w, who))
         if r.status_code != 404:
             bad.append(f"{method} {path} -> {r.status_code}")
             continue
@@ -145,13 +146,14 @@ async def test_admin_can_publish_other_users_draft(client, w):
     assert r.status_code == 200, r.text
 
 
-async def test_viewer_reads_drafts_but_cannot_write(client, w):
-    assert (await client.get(f"/api/v2/worksheets/{w.ws}", headers=w.v)).status_code == 200
-    assert (await client.get(f"/api/v2/worksheets/{w.ws}/precedence", headers=w.v)).status_code == 200
+async def test_viewer_cannot_read_others_drafts(client, w):
+    """viewer 對別人的草稿：讀 404；寫入也被守門先擋成 404（守門先於角色門檻）。"""
+    for path in ("", "/precedence", "/versions", "/export/wi-preview"):
+        assert (await client.get(f"/api/v2/worksheets/{w.ws}{path}", headers=w.v)).status_code == 404, path
     for method, path in [("PUT", "/worksheets/{ws}"), ("POST", "/worksheets/{ws}/clone"),
                          ("POST", "/worksheets/{ws}/publish")]:
         r = await client.request(method, f"/api/v2{path.format(ws=w.ws)}", headers=w.v, json={})
-        assert r.status_code == 403, f"{method} {path} -> {r.status_code}"
+        assert r.status_code == 404, f"{method} {path} -> {r.status_code}"
 
 
 async def test_approved_version_is_readable_and_clonable_by_everyone(client, w):
@@ -196,13 +198,14 @@ async def test_listing_is_filtered_not_forbidden(client, db_session, w):
 
     assert set(await ids(w.a)) == {w.ws}
     assert set(await ids(w.b)) == {b_ws}
-    assert set(await ids(w.v)) == {w.ws, b_ws}  # viewer 可讀全部草稿
+    assert set(await ids(w.v)) == set()  # viewer 列表不含別人的草稿（Q2 改判）
     listed = await ids(w.ap)
     assert set(listed) == {w.ws, b_ws} and listed[w.ws]["owner_employee_no"] == _emp(w.a)
     assert set(await ids({})) == {w.ws, b_ws}
     # 已核准的人人看得到
     assert (await _publish(client, w, w.ap)).status_code == 200
     assert set(await ids(w.b)) == {w.ws, b_ws}
+    assert set(await ids(w.v)) == {w.ws}  # viewer：已核准的仍可讀，B 的草稿仍看不到
     # NULL 擁有者的草稿：只有 approver／admin 的清單看得到
     await set_owner(db_session, b_ws, None)
     assert set(await ids(w.b)) == {w.ws}
@@ -223,6 +226,7 @@ async def test_versions_list_and_cases_do_not_leak_other_users_drafts(client, w)
         return {v["worksheet_id"] for i in items if i["sku_id"] == w.sku for v in i["versions"]}
 
     assert await case_ws(w.b) == {w.ws}
+    assert await case_ws(w.v) == {w.ws}  # viewer 同 B：列表不含 A 的草稿
     assert await case_ws(w.a) == {w.ws, a_draft}
     assert await case_ws(w.ap) == {w.ws, a_draft}
 
@@ -369,9 +373,11 @@ async def test_layout_versions_follow_their_worksheet_visibility(client, db_sess
     assert (await client.get(f"/api/v2/layouts/{lid}", headers=w.b)).status_code == 404
     assert (await client.get(f"/api/v2/layouts/{oid}", headers=w.b)).status_code == 200
     assert await listed(w.b) == {oid}
-    for h in (w.a, w.ap, {}, w.v):  # 擁有者、approver、admin、viewer（可讀全部有擁有者的草稿）
+    for h in (w.a, w.ap, {}):  # 擁有者、approver、admin
         assert (await client.get(f"/api/v2/layouts/{lid}", headers=h)).status_code == 200
         assert await listed(h) == {lid, oid}
+    assert (await client.get(f"/api/v2/layouts/{lid}", headers=w.v)).status_code == 404  # viewer 同 B（Q2 改判）
+    assert await listed(w.v) == {oid}
     # 不存在與無權同一個錯誤
     ghost = await client.get(f"/api/v2/layouts/{uuid.uuid4()}", headers=w.b)
     denied = await client.get(f"/api/v2/layouts/{lid}", headers=w.b)

@@ -401,11 +401,11 @@ def _viewer_headers() -> dict[str, str]:
     ("apply-offline", {"snapshot_id": str(uuid.uuid4()), "wi_row_ids": [str(uuid.uuid4())]}),
 ])
 async def test_writeback_writes_require_analyst(client, suffix, body):
-    """viewer 打三支寫入端點 → 403。ADR-047 5b：存取守門先於角色門檻，所以要對一份 viewer 看得到的
-    （admin 擁有的）草稿打才會到 403；隨機 worksheet_id 會是 404。"""
+    """viewer 打三支寫入端點 → 404。ADR-047 5b：存取守門先於角色門檻；Q2 改判（2026-12-29）後 viewer 看不到
+    別人（admin 擁有）的草稿，所以是 404 而不是 403。"""
     ws, _, _ = await _make_worksheet(client)
     r = await client.post(f"/api/v2/worksheets/{ws}/lb-writeback/{suffix}", json=body, headers=_viewer_headers())
-    assert r.status_code == 403, f"{suffix}: {r.status_code} {r.text}"
+    assert r.status_code == 404, f"{suffix}: {r.status_code} {r.text}"
 
 
 @pytest.mark.parametrize("suffix", ["latest", "snapshots"])

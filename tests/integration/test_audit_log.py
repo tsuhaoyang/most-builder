@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from _publishable import clone_with_row
 
 pytestmark = pytest.mark.integration
 
@@ -53,9 +54,7 @@ async def test_list_returns_entries(client):
         pytest.skip("demo worksheet 未種（先跑 dev_seed_v2.py）")
 
     # clone 一個 draft 以確保有 draft 可 publish（不動原始 demo 狀態）
-    clone_r = await client.post(f"/api/v2/worksheets/{WS}/clone")
-    assert clone_r.status_code == 200, f"clone 失敗：{clone_r.text}"
-    new_ws_id = clone_r.json()["new_worksheet_id"]
+    new_ws_id = await clone_with_row(client, WS)
 
     # publish → 觸發 log_audit(action='approve', entity_type='process_version')
     pub_r = await client.post(f"/api/v2/worksheets/{new_ws_id}/publish")
@@ -81,9 +80,7 @@ async def test_list_filter_entity_type(client):
         pytest.skip("demo worksheet 未種（先跑 dev_seed_v2.py）")
 
     # 確保 audit-log 中有 process_version 紀錄（publish 一次）
-    clone_r = await client.post(f"/api/v2/worksheets/{WS}/clone")
-    assert clone_r.status_code == 200, clone_r.text
-    new_ws_id = clone_r.json()["new_worksheet_id"]
+    new_ws_id = await clone_with_row(client, WS)
     await client.post(f"/api/v2/worksheets/{new_ws_id}/publish")
 
     # 過濾 entity_type=process_version
@@ -133,9 +130,7 @@ async def test_list_exclude_action_hides_layout_saves(client):
     if not await _seeded(client):
         pytest.skip("demo worksheet 未種（先跑 dev_seed_v2.py）")
 
-    clone_r = await client.post(f"/api/v2/worksheets/{WS}/clone")
-    assert clone_r.status_code == 200, clone_r.text
-    new_ws_id = clone_r.json()["new_worksheet_id"]
+    new_ws_id = await clone_with_row(client, WS)
     r = await client.put(
         f"/api/v2/worksheets/{new_ws_id}/precedence/layout",
         json={"layout": {"cards": {"cub1": {"x": 1, "y": 2}}}},

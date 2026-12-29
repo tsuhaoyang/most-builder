@@ -307,8 +307,8 @@ async def test_viewers_are_refused_on_every_endpoint(client, db_session):
         client.post(f"/api/v2/worksheets/{ws.id}/work-rows/confirm", json={"base_revision": 1}, headers=h),
         client.get(f"/api/v2/worksheets/{ws.id}/rows/{d['id']}/events", headers=h),
     ]
-    for call in calls:
-        assert (await call).status_code == 403
+    for call in calls:  # Q2 改判（2026-12-29）：別人的草稿對 viewer 一律 404（守門先於角色門檻）
+        assert (await call).status_code == 404
 
 
 async def test_unknown_worksheet_is_404(client):

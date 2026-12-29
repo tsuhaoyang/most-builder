@@ -200,13 +200,15 @@ async def _viewer(client) -> dict:
     return {"X-Username": emp}
 
 
-async def test_viewer_can_read_and_review_tab_filters_by_wi_text(db_session, client, only_mine):
+async def test_viewer_cannot_read_others_draft_and_review_tab_filters_by_wi_text(db_session, client, only_mine):
     ws = await _ws(db_session)
     g = _u("拿取料盤")
     await _rows(db_session, ws, [(g, None)])
     await wt.register_missing(db_session)
     await db_session.commit()
     r = await client.get(f"/api/v2/worksheets/{ws}/text-translations", headers=await _viewer(client))
+    assert r.status_code == 404  # Q2 改判（2026-12-29）：viewer 看不到別人的草稿
+    r = await client.get(f"/api/v2/worksheets/{ws}/text-translations")
     assert r.status_code == 200 and r.json() == [{"source_text": g, "target_text": None, "state": "missing", "target_lang": "en"}]
     s = await client.get("/api/v2/i18n/review/summary", params={"entity_type": "wi_text"})
     assert s.status_code == 200, s.text

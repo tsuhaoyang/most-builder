@@ -25,10 +25,12 @@ export function LoginPage({ expired = false }: { expired?: boolean }) {
           <input className="mt-1 w-full border rounded px-2 py-1" value={emp} autoFocus autoComplete="username"
             onChange={e => setEmp(e.target.value)} placeholder="IECxxxxxx" />
         </label>
-        <button type="submit" disabled={!emp.trim() || login.isPending}
+        <button type="submit" disabled={!emp.trim() || login.isPending} data-testid="login-submit"
+          title={emp.trim() ? undefined : t('auth.employeeRequired')}
           className="w-full px-3 py-1.5 bg-blue-600 text-white rounded disabled:opacity-40">
           {login.isPending ? t('auth.loggingIn') : t('auth.login')}
         </button>
+        {!emp.trim() && <p className="text-xs text-slate-500 m-0" data-testid="login-hint-empty">{t('auth.employeeRequired')}</p>}
         {errText && <p role="alert" className="text-sm text-red-600 m-0">{errText}</p>}
       </form>
     </div>

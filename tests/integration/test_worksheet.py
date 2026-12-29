@@ -7,6 +7,8 @@ import pytest
 
 pytestmark = pytest.mark.integration
 
+from _publishable import clone_with_row  # noqa: E402
+
 WS = "55555555-5555-5555-5555-555555555555"
 OBJ = "66666666-6666-6666-6666-666666666666"
 
@@ -125,7 +127,7 @@ async def test_versions(client):
 async def test_clone_then_publish(client):
     if not await _seeded(client):
         pytest.skip("demo worksheet 未種")
-    new = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]
+    new = await clone_with_row(client, WS)
     assert (await client.post(f"/api/v2/worksheets/{new}/publish")).status_code == 200
     assert (await client.post(f"/api/v2/worksheets/{new}/publish")).status_code == 409  # 已發布再發布
 
@@ -133,9 +135,9 @@ async def test_clone_then_publish(client):
 async def test_rbac_viewer_cannot_clone(client):
     if not await _seeded(client):
         pytest.skip("demo worksheet 未種")
-    new = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]  # admin 擁有的草稿，viewer 看得到
+    new = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]  # admin 擁有的草稿，viewer 看不到（Q2 改判 2026-12-29）
     r = await client.post(f"/api/v2/worksheets/{new}/clone", headers={"X-Username": "ZZZWSVIEWER"})
-    assert r.status_code == 403
+    assert r.status_code == 404
 
 
 async def test_publish_analyst_returns_403(client, db_session):
@@ -169,7 +171,7 @@ async def test_retire_happy_path(client):
     """admin clone → publish → retire → status=retired。"""
     if not await _seeded(client):
         pytest.skip("demo worksheet 未種（先跑 dev_seed_v2.py）")
-    new = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]
+    new = await clone_with_row(client, WS)
     assert (await client.post(f"/api/v2/worksheets/{new}/publish")).status_code == 200
     r = await client.post(f"/api/v2/worksheets/{new}/retire")
     assert r.status_code == 200, r.text
@@ -192,7 +194,7 @@ async def test_retire_approver_returns_403(client):
     """approver（非 admin）不可 retire → 403。"""
     if not await _seeded(client):
         pytest.skip("demo worksheet 未種（先跑 dev_seed_v2.py）")
-    new = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]
+    new = await clone_with_row(client, WS)
     assert (await client.post(f"/api/v2/worksheets/{new}/publish")).status_code == 200
     # 建立 approver 用戶
     approver_user = f"GAP_APPROVER_RETIRE_{uuid.uuid4().hex[:6]}"
@@ -223,7 +225,7 @@ async def test_publish_creates_audit_log(client, db_session):
         pytest.skip("demo worksheet 未種（先跑 dev_seed_v2.py）")
 
     # 取一個乾淨 draft worksheet
-    new = (await client.post(f"/api/v2/worksheets/{WS}/clone")).json()["new_worksheet_id"]
+    new = await clone_with_row(client, WS)
 
     # 執行 publish（admin 身分已在 client fixture 注入）
     r = await client.post(f"/api/v2/worksheets/{new}/publish")
