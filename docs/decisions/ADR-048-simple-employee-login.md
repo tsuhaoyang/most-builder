@@ -2,7 +2,7 @@
 
 ## 狀態
 
-🟢 **accepted**（Howard 2026-12-28）。實作於分支 `feat/adr-048-simple-login`（ADR-047 步驟 5 的前半 5a）。
+🟢 **已實作**（Howard 2026-12-28 核可；2026-12-28 合併，PR #117，分支 `feat/adr-048-simple-login`；ADR-047 步驟 5 的前半 5a）。
 
 - **新增**：`DDM_AUTH_MODE=simple`。**不設此值時 gateway／verify 行為完全不變**（加法）。
 - **補追記**：[ADR-019](ADR-019-worksheet-access-control.md)、[rbac-spec](../architecture/rbac-spec.md)（認證來源多了一種；角色與權限矩陣不變）。

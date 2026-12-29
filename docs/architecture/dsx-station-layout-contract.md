@@ -10,7 +10,7 @@
 
 ## 1. 概念與流程
 
-MOST 為每個 SKU 保存「工作站設置」的**版本**。一個版本包含區域（編號、名稱、類型、中心座標）、作業員身體中心，以及 DSX 自己的完整場景資料 `scene`。
+MOST 為每個~~ SKU~~（已由 ADR-047 取代：工時表版本，見 §10）保存「工作站設置」的**版本**。一個版本包含區域（編號、名稱、類型、中心座標）、作業員身體中心，以及 DSX 自己的完整場景資料 `scene`。
 MOST 是版本的正本；DSX 只負責讓 IE 在 3D 畫面調整場景，並在 MOST 要求時回報目前場景。
 
 1. SKU 還沒有任何設置：MOST 呼叫 `POST /api/v1/sessions`（`mode=edit`、`base.type=original`），請 DSX 開「原始工作站」，MOST 把回傳的 `embed_url` 嵌進步驟 1 的畫面。
@@ -22,9 +22,9 @@ MOST 是版本的正本；DSX 只負責讓 IE 在 3D 畫面調整場景，並在
 
 重點規則：
 
-- **版本號由 MOST 發**（每個 SKU 從 1 遞增）。DSX 自己的 revision 若有，只當參考，不影響 MOST。
+- **版本號由 MOST 發**（~~每個 SKU 從 1 遞增~~已由 ADR-047 取代：每個工時表版本從 1 遞增）。DSX 自己的 revision 若有，只當參考，不影響 MOST。
 - **`scene` 是 DSX 自己的完整場景資料，MOST 原樣保存、原樣送回，不解讀。** 「原樣」指語意相同：MOST 經 JSONB 保存，鍵順序與數字格式可能改變、內容不變，DSX 不得依賴位元組相同（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。單份序列化後上限 1 MB。**DSX 要保證舊版 scene 永遠讀得回來**（見〈待 DSX 回覆〉）。
-- 設置按 SKU（MOST 端；不同廠區的同一個 SKU 編號是不同的 SKU）。DSX 不需要保存設置，`site_code`、`sku_code` 只供 DSX 顯示與稽核。
+- ~~設置按 SKU~~（已由 ADR-047 取代：按工時表版本，見 §10）（MOST 端；不同廠區的同一個 SKU 編號是不同的 SKU）。DSX 不需要保存設置，`site_code`、`sku_code` 只供 DSX 顯示與稽核。
 - DSX 沒有認證，只在內網；MOST 是呼叫方，瀏覽器不直連 DSX 的 API（只有 iframe 載入 `embed_url`）。
 - 區域內的 `objects` 清單**選填、盡力而為**：DSX 沒有所有物件的 3D 模型，沒模型的物件不會出現，仍由使用者在 MOST 手動歸區。MOST 只用這份清單做「建議歸區」，不當完整名單。
 
@@ -175,7 +175,7 @@ POST /api/v1/sessions
 6. **session_id 不存在**：`GET layout` 回 404；`DELETE` 請回 200 或 204（冪等；MOST 收到 404 也當成功，但請照契約回 200／204）。`session_id` 不必是 UUID，符合 §3.1 的正規式即可。
 7. **iframe**（回答〈待 DSX 回覆〉第 5 題的 MOST 端事實）：MOST 以 `<iframe src=embed_url sandbox="allow-scripts allow-same-origin" allow="autoplay; fullscreen" referrerpolicy="no-referrer">` 嵌入，放在全螢幕對話框內。DSX 的 `embed_url` 回應**不得**帶 `X-Frame-Options`，也不得用 `frame-ancestors` 擋掉 MOST 的網域。MOST **不使用** `postMessage`：使用者調整完在 MOST 按「擷取目前設置」，MOST 才呼叫 `GET layout`。sandbox **沒有**開放 `allow-forms`、`allow-popups`、`allow-modals`、`allow-pointer-lock`、`allow-downloads`：嵌入頁不能送表單、開彈窗、用 `alert` 或鎖定滑鼠指標；若 DSX 的 3D 互動需要其中任何一項，請現在提出。**部署前提**：DSX 與 MOST 的對外網址不得同源（`allow-same-origin` 只在不同源時安全，ADR-041 §3.5），且 MOST 若是 https，`embed_url` 也必須是 https（否則瀏覽器擋混合內容）。
 8. **關閉 session**：使用者按關閉鈕，或擷取成功後，MOST 盡力呼叫 `DELETE`；失敗不重試；直接關分頁或重新整理不會呼叫。所以 DSX 的 session 必須在閒置約 1 小時（§1）後自行逾時釋放。
-9. **MOST 端的數量限制**：同一人 1 小時內「尚未關閉」的 session 最多 10 個（成功呼叫 `DELETE` 後不再計入；`DELETE` 失敗的會佔到 1 小時後），超過 MOST 直接回 429，不會打到 DSX。MOST 只對自己開過、且屬於該 SKU 的 session 發 `GET layout` 與 `DELETE`。
+9. **MOST 端的數量限制**：同一人 1 小時內「尚未關閉」的 session 最多 10 個（成功呼叫 `DELETE` 後不再計入；`DELETE` 失敗的會佔到 1 小時後），超過 MOST 直接回 429，不會打到 DSX。MOST 只對自己開過、且屬於該~~ SKU~~（已由 ADR-047 取代：工時表版本、由同一人開的）的 session 發 `GET layout` 與 `DELETE`。
 
 ## 9. v3.2（2026-12-20，ADR-043 D3，Howard 核可）
 
@@ -194,3 +194,5 @@ POST /api/v1/sessions
 - **擷取後**：MOST 把新版自動設為該工時表使用的設置；DSX 端沒有任何差異。
 - **MOST 端的核對**：session 要屬於這份工時表版本、且是開它的人才能擷取或關閉，否則 MOST 回 409 `LAYOUT_SESSION_EXPIRED`，不會呼叫 DSX（§4 第 9 點的每人上限不變）。凍結（已核准）的工時表版本不開 edit、不擷取。
 - MOST 端路徑：`POST /api/v2/worksheets/{id}/layout-sessions`、`DELETE …/layout-sessions/{sid}`、`POST …/layouts/capture`；舊的 `/skus/{id}/…` 路徑回 410 `LAYOUT_MOVED`。
+
+> **追記（2026-12-29，dsx-station-layout-contract，依審查建議，Howard 授權）**：§1、§2、§4 中「按 SKU」「該 SKU」的敘述已加刪除線並指向 §10；§3 端點、欄位、錯誤、DSX 需做的事沒有變。ADR-047 全部步驟已實作，MOST 端的範圍、session 核對與舊路徑 410 以 §10 為準。

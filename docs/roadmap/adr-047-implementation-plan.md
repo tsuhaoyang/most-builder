@@ -2,7 +2,7 @@
 
 **文件類型：** Roadmap／執行分期（非規則權威；規則見 [ADR-047](../decisions/ADR-047-layout-per-worksheet-version.md)）
 **建立日期：** 2026-12-27
-**狀態：** ⏳ 草稿，未排程。ADR-047 的方向已核可（Howard 2026-12-27），但〈待 Howard 確認〉Q1–Q8 未回覆前，步驟 4、5 的預設值（A／B 預設、viewer 可見、核准後可見）可能要改；本計畫只做規劃，沒有改程式、沒有跑 migration。
+**狀態：** ✅ 已完成（2026-12-29）。實作結果與差異見 [ADR-047〈實作結果總結〉](../decisions/ADR-047-layout-per-worksheet-version.md)；本計畫保留為過程紀錄，步驟 6 已併入步驟 3b。
 **程式基準：** 分支 `docs/adr-047-layout-per-version`；最新 migration 為 `v2_0065`，新 migration 預計 `v2_0066`。行號會位移。
 
 **大小定義：** S ≈ 半天到 1 天；M ≈ 2–4 天；L ≈ 1 週以上。全部是讀碼推論，沒有開分支試做。
