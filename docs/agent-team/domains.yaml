@@ -190,6 +190,11 @@ domains:
       - "src/ddm_v2/models/v2/wi_draft.py"
       - "src/ddm_v2/schemas/v2/wi_draft.py"
       - "src/frontend/src/features/wi-workbench/**"
+      # 網址路由（2026-12-29）
+      - "src/frontend/src/features/layout/routes.ts"
+      - "src/frontend/src/features/layout/useUrlRoute.ts"
+      - "src/frontend/src/features/cases/useHydrateActiveCase.ts"
+      - "src/ddm_v2/api/spa_fallback.py"
       - "src/frontend/src/features/wi-workbench/drafts/Substeps.tsx"
       # ADR-040 V3：草稿距離計算（A、B）
       - "src/ddm_v2/services/v2/draft_distance_service.py"
@@ -240,6 +245,7 @@ domains:
       - docs/decisions/ADR-041-six-step-flow-and-row-lifecycle.md
     keywords: [worksheet, 工時表, wi_row, most_cycle, simo, clone, 另存, revision, 版本衝突, cycle]
     invariants:
+      - '網址路由（2026-12-29，網址路由，依審查建議，Howard 授權）：path 式、不用 hash、不引入路由套件。`/` 首頁、`/cases` 清單、`/cases/{worksheet_id}/step/{1..6}` 工時表與步驟（步驟 5 工序關係、6 審核發布都在此），側邊頁面 `/master-data`、`/most-dictionary`、`/users`。解析與組合是純函式（`features/layout/routes.ts`）；狀態與網址的同步在 `useUrlRoute`：狀態變動 pushState（步驟也 push，上一頁回前一步）、popstate 還原 tab／工時表／步驟；首次載入遇無效網址 replaceState 成 `/`。工時表讀取 404 時網址不改寫，顯示「找不到」並可回清單。離開有未存檔修改的工時表（含上一頁）沿用 `cases.page.unsavedConfirm`，取消就把網址推回原處；`beforeunload` 在有未存檔修改時擋。後端 `api/spa_fallback.py` 只在本來要回 404 的 GET／HEAD 且非 `/api`、`/assets`、無副檔名的路徑回 index.html，`/api` 不存在的路徑維持 404 JSON，對不存在路徑的 POST 等仍是 404 不是 405；`main.py` 與 `preview_server.py` 共用。新增側邊頁面或 tab 時要同步 `routes.ts`'
       - 畫面以一份工時表為主軸（ADR-039）：一份工時表的輸入、距離、Level、核准、匯出都在同一頁的步驟分頁，不得再分散到側欄其他項目（2026-12-08，ADR-039，Howard 核可；2026-12-15 F4a 起為六步分頁，取代 ADR-039 的四步與 ADR-040 V3 的子步驟列，依審查建議，Howard 授權，ADR-041）
       - SIMO 標記列（simo_group_id 非空）貢獻 0，時間由未標記主列吸收；不取 group max（ADR-020，對齊 v3 認證版）
       - most_cycle.wi_row_id 為 1:1（worksheet 情境）；clone 必須保留全部 LB tag 欄與 wi_group

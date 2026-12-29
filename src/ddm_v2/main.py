@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 # 例外 handler 與 v2 路由清單都抽在 api/ 底下：preview_server 共用同一份，不另抄
 from ddm_v2.api.error_handlers import register_exception_handlers
 from ddm_v2.api.route_registry import mount_v2_routers
+from ddm_v2.api.spa_fallback import NO_CACHE, install_spa_fallback
 from ddm_v2.auth.startup_checks import (  # noqa: F401  （TRUSTED_GATEWAY_ENV 對外沿用舊匯入路徑）
     TRUSTED_GATEWAY_ENV,
     warn_if_identity_config_insecure,
@@ -216,8 +217,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def root():
         index = dist / "index.html"
         if index.exists():
-            return FileResponse(index)
+            return FileResponse(index, headers=NO_CACHE)
         return RedirectResponse(url="/docs", status_code=302)
+
+    # 前端網址路由（path 式）：深連結重新整理要回 SPA，不是 404（/api 不存在的路徑仍回 404 JSON）
+    install_spa_fallback(app, dist)
 
     return app
 
