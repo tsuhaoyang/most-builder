@@ -8,6 +8,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
 import { useWiStore } from '../wi-workbench/store'
+import { isDistanceUnmarked } from '../wi-workbench/drafts/logic'
 import { useLevelStore } from '../level-system/store'
 import { usePrecedenceStore } from '../level-system/precedenceStore'
 import { useWorksheet } from '../wi-workbench/api'
@@ -62,7 +63,7 @@ function useProgress(ws: string) {
     && r.issues.some((i) => i.severity === 'block' && i.code !== 'distance_missing')).length
   const hasVersion = Array.isArray(versions?.versions) && versions!.versions.length > 0
   const checkRequired = !!wsData?.distance_check_required
-  const unmarked = rows.filter((r) => !r.distanceStatus).length
+  const unmarked = rows.filter(isDistanceUnmarked).length
   return {
     openDrafts,
     blockedDrafts,

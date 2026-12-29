@@ -64,7 +64,7 @@ async def test_list_shows_checks_and_confirm_is_blocked_until_fixed(client, db_s
 
     # 處理：沒有物件的標「此動作無距離」、沒歸區的刪掉
     p = await client.patch(f"/api/v2/worksheet-drafts/{empty['id']}",
-                           json={"content": {**w.gm(), "distance_status": "not_applicable"}})
+                           json={"content": {**w.gm(), "distance_status": "manual"}})
     assert p.status_code == 200, p.text
     assert (await client.delete(f"/api/v2/worksheet-drafts/{loose['id']}")).status_code == 204
     r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": rev})
@@ -169,13 +169,13 @@ async def test_stale_draft_reason_is_listed_and_blocked_rows_only_count_drafts(c
 
 async def test_ai_unknown_code_blocks_until_edited(client, db_session):
     w = await World().build(db_session)
-    (d,) = await _add(client, w.ws_id, [{**w.gm(), "distance_status": "not_applicable"}])
+    (d,) = await _add(client, w.ws_id, [{**w.gm(), "distance_status": "manual"}])
     row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]))
     row.parse_snapshot = {"complete": True, "issues": ["ai_unknown_code"]}
     await db_session.commit()
     assert _codes((await _rows(client, w.ws_id))["items"][0]) == ["ai_unknown_code"]
     p = await client.patch(f"/api/v2/worksheet-drafts/{d['id']}",
-                           json={"content": {**w.gm(), "distance_status": "not_applicable", "narrative": "改過"}})
+                           json={"content": {**w.gm(), "distance_status": "manual", "narrative": "改過"}})
     assert p.status_code == 200, p.text
     assert _codes((await _rows(client, w.ws_id))["items"][0]) == []
 
@@ -202,14 +202,14 @@ async def test_marking_only_the_distance_does_not_count_as_handling_an_unknown_c
     row.parse_snapshot = {"complete": True, "issues": ["ai_unknown_code"]}
     await db_session.commit()
     p = await client.patch(f"/api/v2/worksheet-drafts/{d['id']}",
-                           json={"content": {**w.gm(), "distance_status": "not_applicable"}})
+                           json={"content": {**w.gm(), "distance_status": "manual"}})
     assert p.status_code == 200, p.text
     assert _codes((await _rows(client, w.ws_id))["items"][0]) == ["ai_unknown_code"]
     r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm",
                           json={"base_revision": await _rev(client, w.ws_id)})
     assert r.status_code == 409 and r.json()["error"]["detail"]["rows"][0]["codes"] == ["ai_unknown_code"]
     p = await client.patch(f"/api/v2/worksheet-drafts/{d['id']}",
-                           json={"content": {**w.gm(), "distance_status": "not_applicable", "wi_group": "核對過"}})
+                           json={"content": {**w.gm(), "distance_status": "manual", "wi_group": "核對過"}})
     assert p.status_code == 200, p.text
     assert _codes((await _rows(client, w.ws_id))["items"][0]) == []
 
@@ -217,7 +217,7 @@ async def test_marking_only_the_distance_does_not_count_as_handling_an_unknown_c
 # ═════════ 「已核對」：看過不認得的代碼、確認沒問題（不必改內容） ═════════
 
 async def _unknown_code_draft(client, db_session, w, **extra):
-    (d,) = await _add(client, w.ws_id, [{**w.gm(), "distance_status": "not_applicable"}])
+    (d,) = await _add(client, w.ws_id, [{**w.gm(), "distance_status": "manual"}])
     row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]))
     row.parse_snapshot = {"complete": True, "issues": ["ai_unknown_code"], **extra}
     await db_session.commit()
@@ -274,7 +274,7 @@ async def test_review_keeps_the_stage_of_an_earlier_real_edit(client, db_session
     w = await World().build(db_session)
     d = await _unknown_code_draft(client, db_session, w)
     p = await client.patch(f"/api/v2/worksheet-drafts/{d['id']}",
-                           json={"content": {**w.gm(), "distance_status": "not_applicable", "narrative": "先改內容"}})
+                           json={"content": {**w.gm(), "distance_status": "manual", "narrative": "先改內容"}})
     assert p.status_code == 200, p.text
     before = (await _rows(client, w.ws_id))["items"][0]["stages"]["human_edit"]
     assert (await client.post(_review_url(w, d["id"]))).json()["recorded"] is False, "改過內容就已算處理過，不再記"
@@ -286,7 +286,7 @@ async def test_a_patch_after_the_review_keeps_the_review_and_the_row_confirmable
     d = await _unknown_code_draft(client, db_session, w)
     assert (await client.post(_review_url(w, d["id"]))).status_code == 200
     p = await client.patch(f"/api/v2/worksheet-drafts/{d['id']}",
-                           json={"content": {**w.gm(), "distance_status": "not_applicable", "narrative": "核對後再改"}})
+                           json={"content": {**w.gm(), "distance_status": "manual", "narrative": "核對後再改"}})
     assert p.status_code == 200, p.text
     assert _codes((await _rows(client, w.ws_id))["items"][0]) == []
     c = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": await _rev(client, w.ws_id)})
@@ -306,7 +306,7 @@ async def test_review_works_on_a_draft_left_confirmed_by_the_old_flow(client, db
 
 async def test_review_is_refused_when_there_is_nothing_to_review(client, db_session):
     w = await World().build(db_session)
-    (plain,) = await _add(client, w.ws_id, [{**w.gm(), "distance_status": "not_applicable"}])
+    (plain,) = await _add(client, w.ws_id, [{**w.gm(), "distance_status": "manual"}])
     r = await client.post(_review_url(w, plain["id"]))
     assert r.status_code == 409 and r.json()["error"]["detail"]["code"] == "CONFLICT", r.text
     assert r.json()["error"]["message"] == "這一列沒有需要核對的代碼", "訊息是給人看的，不是列 id"

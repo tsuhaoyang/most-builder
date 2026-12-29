@@ -7,7 +7,7 @@ import { useActiveRuleSet } from '../../../shared/api/useActiveRuleSet'
 import { TMU_SEC } from '../../../shared/config'
 import { useRuleSetOptions, useVocab } from '../api'
 import { buildPayload, defaultCycle, payloadToState, type CycleState } from '../cycle'
-import { sameCycle } from '../drafts/logic'
+import { canMarkNoDistance, sameCycle } from '../drafts/logic'
 import { CycleEditor } from '../editor/CycleEditor'
 import { useWiStore, type Row } from '../store'
 import { RowDrawer } from './RowDrawer'
@@ -65,6 +65,7 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
     setLoadedId(row.id)
   }, [row, opts, loadedId])
 
+  const noDistanceOk = canMarkNoDistance({ seq: cur.seq, to: cur.nv.to })
   const dirty = !!opts && baseline !== null && snapshot(cur, wiGroup, distance, opts.code) !== baseline
   useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
   // 格位一改，舊的試算就不算數：等這次的結果回來才能套用（防抖期間不會用到上一次的 TMU）
@@ -127,9 +128,14 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
             <option value="">{t('workbench.drawer.distanceNone')}</option>
             {(row.distanceStatus ?? '') === 'confirmed' && <option value="confirmed">{t('workbench.drawer.distanceConfirmed')}</option>}
             <option value="manual">{t('workbench.drawer.distanceManual')}</option>
-            <option value="not_applicable">{t('workbench.drawer.distanceNotApplicable')}</option>
+            <option value="not_applicable" disabled={!noDistanceOk} title={t('workbench.drawer.distanceNotApplicableTitle')}
+              data-testid="drawer-distance-na">{t('workbench.drawer.distanceNotApplicable')}</option>
           </select>
         </label>
+        {!noDistanceOk && distance === 'not_applicable'
+          && <p role="alert" className="basis-full text-xs text-red-600" data-testid="drawer-no-distance-invalid">{t('workbench.drawer.noDistanceInvalid')}</p>}
+        {!noDistanceOk && distance !== 'not_applicable'
+          && <p className="basis-full text-xs text-amber-800" data-testid="drawer-no-distance-blocked">{t('workbench.drawer.noDistanceBlocked')}</p>}
       </div>
       {msg && <p role="status" data-testid="drawer-msg" className="text-xs text-amber-700">{msg}</p>}
     </div>

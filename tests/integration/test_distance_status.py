@@ -68,7 +68,13 @@ async def _seed_ws(db_session):
     return ws, rs
 
 
+# _commit_two 寫入時給「無距離」那一列的目的地；整份存檔要帶回去，不然存檔會把它清成空（列 id → 詞彙 id）
+_TO_OF_ROW: dict[str, str] = {}
+
+
 def _save_row(row_id: str, seq_no: int, rs_code: str, **extra) -> dict:
+    if row_id in _TO_OF_ROW:
+        extra.setdefault("to_vocab_id", _TO_OF_ROW[row_id])
     return {
         "id": row_id, "seq_no": seq_no, "hand": "RH", "frequency": 1, "narrative": f"w2-{seq_no}",
         "cycle": {**GM_CYCLE, "rule_set_code": rs_code},
@@ -87,14 +93,26 @@ async def _save(client, ws_id, rows, base_revision):
     return await client.put(f"/api/v2/worksheets/{ws_id}", json={"rows": rows, "base_revision": base_revision})
 
 
+async def _vocab_id(db_session) -> str:
+    """第二列的「到哪裡」：GM 標「此動作無距離」要有目的地（ADR-049 T4）。"""
+    from ddm_v2.models.v2.vocab import WorkVocabItem
+
+    v = WorkVocabItem(id=uuid.uuid4(), kind="place", name_zh=f"地點{uuid.uuid4().hex[:4]}")
+    db_session.add(v)
+    await db_session.commit()
+    return str(v.id)
+
+
 async def _commit_two(client, db_session, ws_id) -> dict:
     """經編輯區寫入兩列：第一列 manual，第二列沒有距離狀態（舊工時表的樣子）。回傳寫入後的讀取結果。
 
     「確認全部」不放行沒有距離狀態的草稿，所以第二列先以「此動作無距離」寫入，再把已寫入的列清成沒有狀態。"""
+    to_id = await _vocab_id(db_session)
     items = [
         {"content": {"hand": "RH", "narrative": "a", "cycle": dict(GM_CYCLE),
                                          "distance_status": "manual"}},
-        {"content": {"hand": "RH", "narrative": "b", "cycle": dict(GM_CYCLE), "distance_status": "not_applicable"}},
+        {"content": {"hand": "RH", "narrative": "b", "cycle": dict(GM_CYCLE), "distance_status": "not_applicable",
+                     "to_vocab_id": to_id}},
     ]
     r = await client.post(f"/api/v2/worksheets/{ws_id}/drafts", json={"items": items})
     assert r.status_code == 201, r.text
@@ -103,6 +121,7 @@ async def _commit_two(client, db_session, ws_id) -> dict:
     assert r.status_code == 200, r.text
     written = (await _read(client, ws_id))["rows"]
     assert [x["distance_status"] for x in written] == ["manual", "not_applicable"], "寫入時帶過去的狀態不被改"
+    _TO_OF_ROW[second] = to_id
     await db_session.execute(text("UPDATE wi_rows SET distance_status = NULL WHERE id = :i"), {"i": uuid.UUID(second)})
     await db_session.commit()
     return await _read(client, ws_id)
@@ -297,3 +316,133 @@ async def test_roles(client, db_session):
     assert r.status_code == 404, r.text  # viewer 看不到別人的草稿（Q2 改判 2026-12-29）；守門先於角色門檻
     p = await client.post(f"/api/v2/worksheets/{ws.id}/publish", headers=analyst)
     assert p.status_code == 403, p.text
+
+
+# ── ADR-049 D5／T4：GM 缺「到哪裡」不能標「此動作無距離」 ──
+
+CM_CYCLE = {"seq": "CM", "a0": {"reach_cm": 5}, "g2": {"g_code": "g_grasp"},
+            "m3": {"m_components": [{"verb_code": "m_push", "distance_cm": 5}]}}
+
+
+async def _no_distance_drafts(client, ws_id, items: list[dict]) -> list[dict]:
+    r = await client.post(f"/api/v2/worksheets/{ws_id}/drafts", json={"items": [{"content": c} for c in items]})
+    assert r.status_code == 201, r.text  # 儲存不擋
+    return r.json()["items"]
+
+
+async def _confirm(client, ws_id, rev=1):
+    return await client.post(f"/api/v2/worksheets/{ws_id}/work-rows/confirm", json={"base_revision": rev})
+
+
+async def test_gm_without_destination_marked_no_distance_is_blocked_on_confirm(client, db_session):
+    ws, _rs = await _seed_ws(db_session)
+    to_id = await _vocab_id(db_session)
+    base = {"hand": "RH", "narrative": "x", "cycle": dict(GM_CYCLE), "distance_status": "not_applicable"}
+    (d,) = await _no_distance_drafts(client, ws.id, [base])
+
+    listed = (await client.get(f"/api/v2/worksheets/{ws.id}/work-rows")).json()["items"]
+    (issue,) = [i for i in next(x for x in listed if x["id"] == d["id"])["issues"]]
+    assert (issue["code"], issue["field"], issue["detail"]) == ("distance_missing", "to_vocab_id", {"reason": "to_missing"})
+
+    r = await _confirm(client, ws.id)
+    assert r.status_code == 409 and _error(r)["code"] == "ROWS_BLOCKED", r.text
+    assert _error(r)["detail"]["rows"] == [{"row_id": d["id"], "codes": ["distance_missing"]}]
+
+    # 補上目的地（仍是無距離）→ 通過
+    r = await client.patch(f"/api/v2/worksheet-drafts/{d['id']}", json={"content": {**base, "to_vocab_id": to_id}})
+    assert r.status_code == 200, r.text
+    r = await _confirm(client, ws.id)
+    assert r.status_code == 200, r.text
+    assert [x["distance_status"] for x in (await _read(client, ws.id))["rows"]] == ["not_applicable"]
+
+
+async def test_cm_in_place_marked_no_distance_confirms_without_destination(client, db_session):
+    ws, _rs = await _seed_ws(db_session)
+    await _no_distance_drafts(client, ws.id, [{"hand": "RH", "narrative": "cm", "cycle": dict(CM_CYCLE),
+                                               "distance_status": "not_applicable"}])
+    r = await _confirm(client, ws.id)
+    assert r.status_code == 200, r.text
+
+
+async def test_written_gm_without_destination_blocks_publish_and_counts_as_unmarked(client, db_session):
+    """已寫入（舊資料或存檔後）的列：開了距離檢查時，缺目的地的 GM 標無距離不算標過；核准擋下、清單待辦數也算。"""
+    from ddm_v2.models.v2.worksheet import WiRow
+
+    ws, rs = await _seed_ws(db_session)
+    ids = await _prepare_blocked(client, db_session, ws.id, rs.code)
+    _TO_OF_ROW.pop(ids[1], None)  # 第二列存檔時不帶目的地
+    out = await _read(client, ws.id)
+    r = await _save(client, ws.id, [_save_row(ids[0], 1, rs.code),
+                                    _save_row(ids[1], 2, rs.code, distance_status="not_applicable")],
+                    out["revision_no"])
+    assert r.status_code == 200, r.text  # 存檔不擋
+    assert (await _read(client, ws.id))["rows"][1]["distance_status"] == "not_applicable"
+
+    listed = (await client.get(f"/api/v2/worksheets/{ws.id}/work-rows")).json()["items"]
+    row2 = next(x for x in listed if x["id"] == ids[1])
+    assert [(i["code"], i["field"]) for i in row2["issues"]] == [("distance_missing", "to_vocab_id")]
+
+    p = await client.post(f"/api/v2/worksheets/{ws.id}/publish")
+    assert p.status_code == 409, p.text
+    assert _error(p)["code"] == "DISTANCE_STATUS_MISSING"
+    assert _error(p)["detail"]["rows"] == [{"wi_row_id": ids[1], "seq_no": 2}]
+
+    # 補目的地 → 核准通過
+    row = await db_session.get(WiRow, uuid.UUID(ids[1]))
+    to_id = await _vocab_id(db_session)
+    await db_session.execute(text("UPDATE wi_rows SET to_vocab_id = :v WHERE id = :i"),
+                             {"v": uuid.UUID(to_id), "i": row.id})
+    await db_session.commit()
+    p = await client.post(f"/api/v2/worksheets/{ws.id}/publish")
+    assert p.status_code == 200, p.text
+
+
+async def test_written_cm_marked_no_distance_still_publishes(client, db_session):
+    ws, rs = await _seed_ws(db_session)
+    ids = await _prepare_blocked(client, db_session, ws.id, rs.code)
+    out = await _read(client, ws.id)
+    cm = {**_save_row(ids[1], 2, rs.code, distance_status="not_applicable"), "cycle": {**CM_CYCLE, "rule_set_code": rs.code}}
+    r = await _save(client, ws.id, [_save_row(ids[0], 1, rs.code), cm], out["revision_no"])
+    assert r.status_code == 200, r.text
+    v = await client.post(f"/api/v2/worksheets/{ws.id}/level/validate")
+    assert v.status_code == 200 and v.json()["valid"] is True, v.text
+    p = await client.post(f"/api/v2/worksheets/{ws.id}/publish")
+    assert p.status_code == 200, p.text
+
+
+async def test_sql_clause_matches_python_rule(client, db_session):
+    """SQL（核准 gate、清單待辦）與 Python（編輯區檢查）同一條規則：逐種組合比對。"""
+    from sqlalchemy import select
+
+    from ddm_v2.models.v2.worksheet import MostCycle, WiRow
+    from ddm_v2.services.v2 import row_checks as rc
+
+    ws, rs = await _seed_ws(db_session)
+    to_id = uuid.UUID(await _vocab_id(db_session))
+    cases = []
+    n = 0
+    for status in (None, "manual", "confirmed", "not_applicable"):
+        for seq in ("GM", "CM"):
+            for to in (None, to_id):
+                n += 1
+                rid = uuid.uuid4()
+                db_session.add(WiRow(id=rid, worksheet_id=ws.id, seq_no=n, hand="RH", frequency=1,
+                                     provenance="manual", distance_status=status, to_vocab_id=to))
+                await db_session.flush()
+                db_session.add(MostCycle(id=uuid.uuid4(), wi_row_id=rid, rule_set_id=rs.id, seq_kind=seq,
+                                         slot_inputs={}))
+                cases.append((rid, status, seq, to))
+    # 沒有 cycle 的列（LEFT JOIN 缺值）：當 GM，與 Python「沒寫類型當 GM」一致
+    for status in (None, "not_applicable"):
+        for to in (None, to_id):
+            n += 1
+            rid = uuid.uuid4()
+            db_session.add(WiRow(id=rid, worksheet_id=ws.id, seq_no=n, hand="RH", frequency=1,
+                                 provenance="manual", distance_status=status, to_vocab_id=to))
+            cases.append((rid, status, None, to))
+    await db_session.commit()
+    flagged = set((await db_session.execute(
+        select(WiRow.id).where(WiRow.worksheet_id == ws.id, rc.distance_unmarked_clause()))).scalars())
+    for rid, status, seq, to in cases:
+        expect = status is None or rc.no_distance_invalid(status, seq, to)
+        assert (rid in flagged) == expect, (status, seq, to)

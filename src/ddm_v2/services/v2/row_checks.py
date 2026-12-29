@@ -8,7 +8,7 @@
 | `object_not_zoned` | block | 列上的目標物／從哪裡／到哪裡在釘住的設置版本沒有歸區，且距離狀態不是「此動作無距離」。只看**要自己歸區**的物件（ADR-043 D1）：地點、工具都要；零件只在當 GM 目標物時要（其他角色用治具區）；手不歸區 |
 | `parse_incomplete` | block | 草稿解析不完整，且格位沒被人補過（取代 DRAFT_INCOMPLETE 成為使用者看到的擋下） |
 | `ai_unknown_code` | block | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有人處理過：改過距離狀態以外的內容，或按過「已核對」（nlp-compiler：無人確認的採用要排除這類列） |
-| `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」）。GM 沒有「到哪裡」時 `field=to_vocab_id`（畫面顯示「待補：到哪裡」，ADR-043 D4） |
+| `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」）。GM 沒有「到哪裡」時 `field=to_vocab_id`（畫面顯示「待補：到哪裡」，ADR-043 D4）。**GM 缺「到哪裡」又標「此動作無距離」不算標過**（ADR-049 D5／T4：無距離＝真實 A0，手不移動）：同樣回 `field=to_vocab_id`、`reason=to_missing`；CM 原地動作與已有目的地的 GM 照舊可標。草稿存檔不擋，確認寫入與核准才擋（核准 gate 與清單待辦數共用 `no_distance_invalid`／`distance_unmarked_clause`） |
 | `compute_stale` | auto | 待確認草稿有位置但沒算過，或上次計算的輸入指紋 ≠ 現在（確認時系統自動重算） |
 
 已寫入的工時表列：`object_not_zoned`、`distance_missing` 只在 `distance_check_required`（經新工作區寫入過）時檢查，
@@ -40,6 +40,29 @@ RowKind = Literal["draft", "row"]
 LOCATION_FIELDS = ("object_vocab_id", "from_vocab_id", "to_vocab_id")
 _ROLE_OF = {"object_vocab_id": "object", "from_vocab_id": "from", "to_vocab_id": "to"}
 NO_DISTANCE = "not_applicable"
+
+
+def no_distance_invalid(distance_status: str | None, seq: str | None, to_vocab_id: Any) -> bool:
+    """標了「此動作無距離」但不合法：GM（沒填視為 GM）沒有「到哪裡」（ADR-049 D5／T4）。
+
+    CM 是原地動作，GM 有目的地時可標；GM 缺目的地要補目的地（或把「到哪裡」選成和「從哪裡」一樣）。
+    草稿檢查（`DistanceMissing`）、核准 gate、清單待辦數都用這一個判斷。"""
+    return distance_status == NO_DISTANCE and (seq or "GM") == "GM" and not to_vocab_id
+
+
+def distance_unmarked_clause() -> Any:
+    """SQL 版（`wi_rows` 左接 `most_cycles`）：距離狀態為空，或標了無距離但不合法。與 `DistanceMissing` 同規則。
+
+    沒有 cycle 的列（子查詢為 NULL）當 GM，和 Python 版「沒寫類型當 GM」一致。
+    WiRow／MostCycle 只有這個函式用，延後到呼叫時才 import（本模組頂層只放檢查類別需要的 model；不是為了避開循環 import）。"""
+    from sqlalchemy import and_, func, or_
+
+    from ddm_v2.models.v2.worksheet import MostCycle, WiRow
+
+    seq = select(MostCycle.seq_kind).where(MostCycle.wi_row_id == WiRow.id).scalar_subquery()
+    seq_is_gm = func.coalesce(seq, "GM") == "GM"
+    return or_(WiRow.distance_status.is_(None),
+               and_(WiRow.distance_status == NO_DISTANCE, WiRow.to_vocab_id.is_(None), seq_is_gm))
 
 
 def _uuid(v: Any) -> uuid.UUID | None:
@@ -174,10 +197,15 @@ class DistanceMissing:
     code, severity = "distance_missing", "block"
 
     def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
-        if row.distance_status is not None:
+        if row.distance_status is not None and not no_distance_invalid(
+                row.distance_status, row.seq, row.vocab("to_vocab_id")):
             return None
         if row.kind == "row" and not ctx.distance_check_required:
             return None
+        if row.distance_status == NO_DISTANCE:
+            # 標了無距離但 GM 缺「到哪裡」（走到這裡必為無效的無距離）：直接回傳，刻意略過歸區與過期判斷——
+            # 無距離的列不算距離，歸區與重算都不會讓它變有效，只有補目的地才行
+            return Issue(self.code, self.severity, "to_vocab_id", {"reason": "to_missing"})
         if ObjectNotZoned().check(row, ctx) is not None:
             return None  # 先歸區；歸區後重算會補上距離狀態
         if ComputeStale().check(row, ctx) is not None:

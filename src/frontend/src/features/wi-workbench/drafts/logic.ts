@@ -39,6 +39,32 @@ export function contentOf(d: WiDraft): WiDraftContent {
   return d.content as unknown as WiDraftContent
 }
 
+/**
+ * 這個動作能不能標「此動作無距離」（ADR-049 D5／T4）。無距離＝真實的 A0（手不移動）：
+ * CM 是原地動作可以標；GM 要有「到哪裡」才能標（缺目的地要先補，東西放在原位就把「到哪裡」選成和「從哪裡」一樣）。
+ * 與後端 `row_checks.no_distance_invalid` 同一條規則（後端沒寫動作類型時當 GM）。
+ */
+export interface NoDistanceInput { seq?: string | null; to?: string | null }
+export function canMarkNoDistance(r: NoDistanceInput): boolean {
+  return r.seq === 'CM' || !!r.to
+}
+
+/**
+ * 已寫入的列算不算「未標距離」：沒有距離狀態，或標了無距離但不合法（GM 缺「到哪裡」）。
+ * 與後端 `distance_unmarked_clause`／核准 gate 同一條規則；步驟 4 計數、核准 blockers、距離表、工作台都用這個。
+ * 註：`to` 只看有沒有值，不驗詞彙類別（「到手」與同治具端點是 IE 明確聲明，ADR-049 追記）。
+ */
+export function isDistanceUnmarked(r: { distanceStatus?: string | null; seq?: string | null; nv?: { to?: string | null } }): boolean {
+  return !r.distanceStatus
+    || (r.distanceStatus === 'not_applicable' && !canMarkNoDistance({ seq: r.seq, to: r.nv?.to }))
+}
+
+/** 草稿內容取出判斷「無距離」要的兩個欄位。 */
+export function draftNoDistanceInput(d: WiDraft): NoDistanceInput {
+  const c = d.content as { cycle?: { seq?: string | null } | null; to_vocab_id?: string | null }
+  return { seq: c.cycle?.seq ?? null, to: c.to_vocab_id ?? null }
+}
+
 export interface DraftCounts { pending: number; confirmed: number; committed: number }
 
 export function countDrafts(drafts: WiDraft[]): DraftCounts {

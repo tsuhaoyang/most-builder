@@ -41,10 +41,10 @@ const CAT = { id: 'cat-pick', code: 'pick', name_zh: '拿料區', name_en: 'Pick
 const VOCAB = 'v-screw'
 const NOW = '2026-11-24T10:00:00Z'
 
-function row(id: string, seq: number, narrative: string) {
+function row(id: string, seq: number, narrative: string, to: string | null = null) {
   return {
     wi_row_id: id, seq_no: seq, hand: 'RH', sub_activity: null, key_parts: null,
-    object_vocab_id: VOCAB, from_vocab_id: null, to_vocab_id: null, tool_vocab_id: null,
+    object_vocab_id: VOCAB, from_vocab_id: null, to_vocab_id: to, tool_vocab_id: null,
     frequency: 1, simo_group_id: null, wi_group: '上料', distance_status: null as string | null,
     source_module_id: null, source_module_version: null,
     cycle: { seq_kind: 'GM', total_tmu: 10, total_seconds: 0.36, narrative, narrative_en: null,
@@ -67,7 +67,7 @@ function suggestion(wiRowId: string, slot: string, status: string, extra: Record
 class FakeDistance {
   revision = 3
   status = 'draft'
-  rows = [row('r1', 1, '拿起螺絲'), row('r2', 2, '放到治具')]
+  rows = [row('r1', 1, '拿起螺絲'), row('r2', 2, '放到治具', 'v-place')]  // r1 沒有「到哪裡」：不能標無距離（ADR-049 T4）
   // ADR-041 §3.5 修訂：SKU 的設置是不可變的版本；工時表釘住其中一版
   versions: Array<{ id: string; version_no: number; zones: Array<Record<string, unknown>>; base: string | null }> = []
   pinnedId: string | null = null
@@ -307,6 +307,11 @@ test('調整並擷取設置 → 歸區 → 算距離 → 套用 → 標無距離
   expect(fake.applies[0]).toEqual({ base_revision: 3, computed_at: NOW, wi_row_ids: ['r1'] })
   await expect(rows.nth(0).getByTestId('distance-status')).toContainText('已確認')
 
+  // 缺「到哪裡」的 GM（r1）不能標無距離：鈕停用並說明；有目的地的 r2 可以標
+  await expect(rows.nth(0).getByTestId('distance-mark-na')).toBeDisabled()
+  await expect(rows.nth(0).getByTestId('distance-mark-na')).toHaveAttribute('title', /先補「到哪裡」/)
+  await expect(rows.nth(1).getByTestId('distance-mark-na')).toBeEnabled()
+  await expect(rows.nth(1).getByTestId('distance-mark-na')).toHaveAttribute('title', /手不移動（原地操作）/)
   await rows.nth(1).getByTestId('distance-mark-na').click()
   await expect(rows.nth(1).getByTestId('distance-status')).toContainText('此動作無距離（未儲存）')
   // 未存檔時步驟 4 不能核准（核准的是已存檔的版本）
@@ -353,6 +358,30 @@ test('缺距離狀態時核准鈕停用、列出原因，並指出是哪一列',
   // 指到該列：r1 有標 manual，r2 缺 → 第 2 列被標出
   await expect(page.locator('[data-testid="distance-row"][data-focus="true"]')).toHaveCount(1)
   await expect(page.getByTestId('distance-row').nth(1)).toHaveAttribute('data-focus', 'true')
+})
+
+test('已存的 GM＋無距離＋沒有「到哪裡」算未標：核准鈕停用、點原因跳到該列、距離表顯示「待補目的地」（ADR-049 T4）', async ({ page }) => {
+  const fake = new FakeDistance()
+  fake.rows[0].distance_status = 'not_applicable'  // r1：GM、沒有 to（後端核准 gate 會擋）
+  fake.rows[1].distance_status = 'manual'
+  await install(page, fake)
+  await page.goto('/')
+  await page.waitForLoadState('networkidle')
+  await page.locator('nav').first().getByRole('button', { name: /工時表/ }).click()
+  await page.getByText('距離測試').click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+  await page.getByTestId('ws-step-6').click()
+  await expect(page.getByTestId('check-distance')).toHaveAttribute('data-ok', 'false')
+  await expect(page.getByTestId('step4-approve')).toBeDisabled()
+  await expect(page.getByTestId('approve-blocker-distance')).toContainText('還有 1 列沒標距離狀態')
+  await page.getByTestId('approve-blocker-go-distance').click()
+  await expect(page.getByTestId('distance-panel')).toBeVisible()
+  await expect(page.locator('[data-testid="distance-row"][data-focus="true"]')).toHaveCount(1)
+  await expect(page.getByTestId('distance-row').nth(0)).toHaveAttribute('data-focus', 'true')
+  await expect(page.getByTestId('distance-unmarked')).toContainText('1')
+  await expect(page.getByTestId('distance-row').nth(0).getByTestId('distance-to-missing')).toContainText('待補目的地')
+  // 有目的地的 manual 列不受影響
+  await expect(page.getByTestId('distance-row').nth(1).getByTestId('distance-to-missing')).toHaveCount(0)
 })
 
 test('擷取後自動改用新版；可手動改回自己名下的舊版、唯讀檢視歷史；DSX 連不到；套用 409 列出原因', async ({ page }) => {
@@ -463,7 +492,7 @@ test('在步驟 3（Level）按儲存後，「未存檔」標示會清掉，步�
   fake.rows.forEach((r) => { r.distance_status = 'manual' })
   await install(page, fake)
   await enterWorkspace(page)
-  await page.getByTestId('distance-row').nth(0).getByTestId('distance-mark-na').click()
+  await page.getByTestId('distance-row').nth(1).getByTestId('distance-mark-na').click()
   await expect(page.getByTestId('ws-unsaved')).toBeVisible()
   await page.getByTestId('ws-step-5').click()
   await page.getByTestId('jobs-save').click()

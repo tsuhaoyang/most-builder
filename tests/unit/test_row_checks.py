@@ -35,7 +35,7 @@ def test_object_not_zoned_blocks_unless_no_distance():
     issues = rc.checks(row, _ctx(zoned=[A], fp="f"))
     assert [(i.code, i.field) for i in issues] == [("object_not_zoned", "to_vocab_id")]
     assert issues[0].detail == {"fields": ["to_vocab_id"], "vocab_ids": [str(B)]}
-    na = _draft(content={"object_vocab_id": str(A), "distance_status": "not_applicable"})
+    na = _draft(content={"object_vocab_id": str(A), "to_vocab_id": str(B), "distance_status": "not_applicable"})
     assert codes(na, _ctx()) == []
 
 
@@ -102,6 +102,50 @@ def test_a_gm_without_a_destination_opens_the_to_field():
     row = rc.RowView(id=A, kind="row", status="written", content={"object_vocab_id": str(A)}, seq_kind="GM")
     assert [(i.code, i.field) for i in rc.checks(row, _ctx(zoned=[A], required=True))] == \
         [("distance_missing", "to_vocab_id")]
+
+
+def test_no_distance_needs_a_destination_for_gm_only():
+    """ADR-049 D5／T4：GM 缺「到哪裡」不能標無距離（與「待補：到哪裡」同形）；CM 原地動作與有目的地的 GM 照舊可標。"""
+    na = {"distance_status": "not_applicable"}
+    gm_no_to = _draft(content={"object_vocab_id": str(A), "cycle": {"seq": "GM"}, **na})
+    (issue,) = rc.checks(gm_no_to, _ctx(zoned=[A]))
+    assert (issue.code, issue.severity, issue.field, issue.detail) == \
+        ("distance_missing", "block", "to_vocab_id", {"reason": "to_missing"})
+    assert [i.code for i in rc.checks(_draft(content={"cycle": {"seq": "GM"}, **na}), _ctx())] == ["distance_missing"]
+    # 補上目的地：通過
+    gm_to = _draft(content={"object_vocab_id": str(A), "to_vocab_id": str(B), "cycle": {"seq": "GM"}, **na})
+    assert codes(gm_to, _ctx()) == []
+    # CM 原地動作：沒有目的地也通過
+    assert codes(_draft(content={"object_vocab_id": str(A), "cycle": {"seq": "CM"}, **na}), _ctx()) == []
+    # 其他狀態（手動值）不受影響
+    assert codes(_draft(content={"cycle": {"seq": "GM"}, "distance_status": "manual"}), _ctx()) == []
+
+
+def test_no_distance_on_written_rows_only_checked_when_required():
+    row = rc.RowView(id=A, kind="row", status="written", seq_kind="GM",
+                     content={"object_vocab_id": str(A), "distance_status": "not_applicable"})
+    assert [(i.code, i.field) for i in rc.checks(row, _ctx(required=True))] == [("distance_missing", "to_vocab_id")]
+    assert rc.checks(row, _ctx(required=False)) == []
+    cm = rc.RowView(id=A, kind="row", status="written", seq_kind="CM", content={"distance_status": "not_applicable"})
+    assert rc.checks(cm, _ctx(required=True)) == []
+
+
+def test_no_distance_to_hand_vocab_counts_as_destination():
+    """ADR-049 追記：「到手」（to 是 hand 類詞彙）與「到同一治具」一樣是 IE 明確聲明，系統不驗證詞彙類別，視為有目的地。
+    規則只看 to_vocab_id 有沒有值，不看它是哪一類詞彙。"""
+    hand_vocab = uuid.uuid4()
+    gm = _draft(content={"to_vocab_id": str(hand_vocab), "cycle": {"seq": "GM"}, "distance_status": "not_applicable"})
+    assert rc.no_distance_invalid("not_applicable", "GM", str(hand_vocab)) is False
+    assert not [i for i in rc.checks(gm, _ctx(required=True)) if i.code == "distance_missing"]
+
+
+def test_no_distance_invalid_helper():
+    assert rc.no_distance_invalid("not_applicable", "GM", None)
+    assert rc.no_distance_invalid("not_applicable", None, None)  # 沒寫類型當 GM（與 RowView.seq 一致）
+    assert not rc.no_distance_invalid("not_applicable", "GM", str(B))
+    assert not rc.no_distance_invalid("not_applicable", "CM", None)
+    assert not rc.no_distance_invalid("manual", "GM", None)
+    assert not rc.no_distance_invalid(None, "GM", None)
 
 
 def test_ai_unknown_code_blocks_until_a_human_edits_the_row():

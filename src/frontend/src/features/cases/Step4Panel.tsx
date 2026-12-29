@@ -12,6 +12,7 @@ import { useMe, canPublish, canEdit, isAdmin } from '../../shared/auth/useMe'
 import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { useWiStore } from '../wi-workbench/store'
+import { isDistanceUnmarked } from '../wi-workbench/drafts/logic'
 import { useLevelStore } from '../level-system/store'
 import { usePrecedenceStore } from '../level-system/precedenceStore'
 import { useWorksheet } from '../wi-workbench/api'
@@ -62,7 +63,7 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
   const status = versions.data?.status ?? wsData?.status ?? ''
   const latest = isLatestOfLine(versions.data)
   const checkRequired = !!wsData?.distance_check_required
-  const unmarked = checkRequired ? rows.filter((r) => !r.distanceStatus).length : 0
+  const unmarked = checkRequired ? rows.filter(isDistanceUnmarked).length : 0
   const openDrafts = (drafts?.items ?? []).filter((d) => d.status === 'pending' || d.status === 'confirmed').length
   const block = approve.isError ? approveBlock(approve.error) : null
 
@@ -72,7 +73,7 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
   const blockers: Array<{ key: string; text: string; step: WorksheetStep; ids?: string[] }> = []
   if (loaded && (wsData?.rows.length ?? 0) === 0) blockers.push({ key: 'empty', text: t('cases.step4.block.empty'), step: 2 })
   if (loaded && unmarked > 0) blockers.push({ key: 'distance', text: t('cases.step4.block.distance', { count: unmarked }), step: 4,
-    ids: rows.filter((r) => !r.distanceStatus).map((r) => r.id) })
+    ids: rows.filter(isDistanceUnmarked).map((r) => r.id) })
   // 退役不限最新版：核准新版不會自動退役舊的已核准版（BL-ENG-25）
   const canRetire = status === 'approved' && isAdmin(me)
 

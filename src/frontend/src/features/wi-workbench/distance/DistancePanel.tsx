@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../../shared/api/client'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
+import { canMarkNoDistance, isDistanceUnmarked } from '../drafts/logic'
 import { useWiStore } from '../store'
 import { useWorkspace } from '../../../shared/workspace'
 import { useRowNarr } from '../useRowNarr'
@@ -35,7 +36,7 @@ export function DistancePanel({ worksheetId, editable, admin, checkRequired }: {
   worksheetId: string; editable: boolean; admin: boolean; checkRequired: boolean
 }) {
   const { t } = useTranslation()
-  const unmarked = useWiStore(st => st.rows.filter(r => !r.distanceStatus).length)
+  const unmarked = useWiStore(st => st.rows.filter(isDistanceUnmarked).length)
   // 核准要做距離檢查的工時表預設展開；其餘（舊工時表）收起，需要時再打開
   // 核准被擋時從步驟 4 帶過來的列：展開面板
   const focusCount = useWorkspace((s) => s.focusRowIds.length)
@@ -235,12 +236,15 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
           {rows.map((r, i) => {
             const sm = byRow.get(r.id)
             const ok = applicable(r.id)
+            const noDistanceOk = canMarkNoDistance({ seq: r.seq, to: r.nv.to })
+            // 標了無距離但缺「到哪裡」：後端視為未標，這裡照舊給建議並顯示「待補目的地」
+            const naInvalid = r.distanceStatus === 'not_applicable' && !noDistanceOk
             return (
               <tr key={r.id} ref={focus.includes(r.id) ? focusRef : undefined}
                 className={`border-t ${flags[r.id] ? 'bg-red-50' : focus.includes(r.id) ? 'bg-amber-50 ring-2 ring-amber-400' : ''}`}
                 data-testid="distance-row" data-flag={flags[r.id]} data-focus={focus.includes(r.id) || undefined}>
                 <td>
-                  {editable && ok && r.distanceStatus !== 'not_applicable' && (
+                  {editable && ok && (r.distanceStatus !== 'not_applicable' || naInvalid) && (
                     <input type="checkbox" checked={picked.has(r.id)} data-testid="distance-pick"
                       onChange={() => setPicked(p => { const n = new Set(p); if (n.has(r.id)) n.delete(r.id); else n.add(r.id); return n })} />
                   )}
@@ -250,14 +254,18 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
                 <td className="text-xs max-w-[16rem] truncate">{rowNarr(r)}</td>
                 {SLOT_ORDER.map(s => <SuggestionCell key={s} s={sm?.get(s)} />)}
                 <td className="text-xs" data-testid="distance-status">
-                  {r.distanceStatus ? t(`workbench.distance.status.${r.distanceStatus}`) : <span className="text-red-600">{t('workbench.distance.status.none')}</span>}
+                  {naInvalid
+                    ? <span className="text-red-600" data-testid="distance-to-missing">{t('workbench.distance.status.toMissing')}</span>
+                    : r.distanceStatus ? t(`workbench.distance.status.${r.distanceStatus}`) : <span className="text-red-600">{t('workbench.distance.status.none')}</span>}
                   {r.distanceStatusChanged && <span className="ml-1 text-amber-700">{t('workbench.distance.status.unsaved')}</span>}
                   {flags[r.id] && <div className="text-red-600">{t(dynKey(i18n, 'workbench.distance.reason', flags[r.id]))}</div>}
                 </td>
                 <td className="text-right whitespace-nowrap">
                   {editable && (
                     <>
-                      <button type="button" className="text-xs px-1.5 border rounded mr-1" data-testid="distance-mark-na"
+                      <button type="button" className="text-xs px-1.5 border rounded mr-1 disabled:opacity-40" data-testid="distance-mark-na"
+                        disabled={!noDistanceOk}
+                        title={noDistanceOk ? t('workbench.distance.mark.notApplicableTitle') : t('workbench.distance.mark.needTo')}
                         onClick={() => mark(r.id, 'not_applicable')}>{t('workbench.distance.mark.notApplicable')}</button>
                       <button type="button" className="text-xs px-1.5 border rounded" data-testid="distance-mark-manual"
                         onClick={() => mark(r.id, 'manual')}>{t('workbench.distance.mark.manual')}</button>

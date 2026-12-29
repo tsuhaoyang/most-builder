@@ -17,7 +17,7 @@ import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, usePatchDraft, type WiDraft } from './api'
 import {
-  contentOf, draftAsRow, groupBlocked, groupWorkRows, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
+  canMarkNoDistance, contentOf, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
   noteKeys, parseIssues, parsedIncomplete, quantityNote, visibleIssues, wiGroupTruncated, type BlockedGroup,
 } from './logic'
 import { useConfirmAll, useWorkRows, workRowsKey, type WorkRow } from './workRowsApi'
@@ -143,7 +143,10 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   const visibleIds = new Set(visible.map(r => r.id))
   const pickedDrafts = [...picked].filter(id => draftById.has(id) && visibleIds.has(id))
   // 勾選的草稿裡有「缺距離」的：才把「此動作無距離」鈕突顯出來
-  const pickedMissing = pickedDrafts.some(id => items.find(r => r.id === id)?.issues.some(i => i.code === 'distance_missing'))
+  // 能標無距離的勾選列；其餘（缺「到哪裡」的 GM）不標、保持勾選
+  const eligible = pickedDrafts.filter(id => canMarkNoDistance(draftNoDistanceInput(draftById.get(id)!)))
+  const notEligible = pickedDrafts.length - eligible.length
+  const pickedMissing = eligible.some(id => items.find(r => r.id === id)?.issues.some(i => i.code === 'distance_missing'))
 
   const groups = groupWorkRows(items, visibleIds)
   const multiKeys = groups.filter(g => g.rows.length > 1).map(g => `${g.key}:${g.rows[0].id}`)
@@ -186,21 +189,26 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     setMsg({ text: t('workbench.workRows.rowRemoved'), kind: 'warn' })
   }
 
+  /** 只標符合條件的列（CM 原地動作、或已有「到哪裡」的 GM）；其餘保持勾選並說明（ADR-049 T4）。 */
   async function batchNoDistance() {
-    if (!pickedDrafts.length) return
+    if (!eligible.length) return
     setMsg(null)
+    const skipped = new Set(pickedDrafts.filter(id => !eligible.includes(id)))
     let done = 0
     try {
-      for (const id of pickedDrafts) {
+      for (const id of eligible) {
         const d = draftById.get(id)!
         await patch.mutateAsync({ id, content: { ...contentOf(d), distance_status: 'not_applicable' } })
         done += 1
       }
-      setPicked(new Set())
-      setMsg({ text: t('workbench.workRows.markedNoDistance', { count: done }), kind: 'ok' })
+      setPicked(skipped)
+      const marked = t('workbench.workRows.markedNoDistance', { count: done })
+      setMsg(skipped.size
+        ? { text: `${marked} ${t('workbench.workRows.batchNoDistanceBlocked', { count: skipped.size })}`, kind: 'warn' }
+        : { text: marked, kind: 'ok' })
     } catch (e) {
-      setPicked(new Set(pickedDrafts.slice(done)))
-      setMsg({ text: t('workbench.workRows.batchPartial', { done, total: pickedDrafts.length, message: resolveErrorMessage(e, i18n) }), kind: 'err' })
+      setPicked(new Set([...skipped, ...eligible.slice(done)]))
+      setMsg({ text: t('workbench.workRows.batchPartial', { done, total: eligible.length, message: resolveErrorMessage(e, i18n) }), kind: 'err' })
     }
   }
 
@@ -446,13 +454,16 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
             <button type="button" data-testid="work-batch-no-distance" data-emphasis={pickedMissing ? 'true' : undefined}
               title={t('workbench.workRows.batchNoDistanceTitle')}
               className={`px-2 py-0.5 border rounded disabled:opacity-40 ${pickedMissing ? 'bg-amber-100 border-amber-500 text-amber-900 font-medium ring-1 ring-amber-400' : ''}`}
-              disabled={!pickedDrafts.length || busy} onClick={() => void batchNoDistance()}>{t('workbench.workRows.batchNoDistance')}</button>
+              disabled={!eligible.length || busy} onClick={() => void batchNoDistance()}>{t('workbench.workRows.batchNoDistance')}</button>
             <button type="button" className="px-2 py-0.5 border rounded text-red-600 disabled:opacity-40" data-testid="work-batch-delete"
               disabled={!pickedDrafts.length || busy} onClick={() => void batchDelete()}>{t('workbench.workRows.batchDelete')}</button>
           </span>
         )}
       </div>
       <p className="text-xs text-slate-500" data-testid="no-distance-help">{t('workbench.workRows.batchNoDistanceHelp')}</p>
+      {notEligible > 0 && (
+        <p className="text-xs text-amber-800" data-testid="no-distance-blocked">{t('workbench.workRows.batchNoDistanceBlocked', { count: notEligible })}</p>
+      )}
       {msg && (
         <div role="status" data-testid="draft-msg"
           className={`text-sm rounded px-2 py-1 ${msg.kind === 'ok' ? 'bg-emerald-50 text-emerald-800' : msg.kind === 'warn' ? 'bg-amber-50 text-amber-800' : 'bg-red-50 text-red-700'}`}>

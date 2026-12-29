@@ -19,7 +19,7 @@ import { CycleEditor } from './editor/CycleEditor'
 import { useCreateDrafts, workRowsKey } from './drafts/api'
 import { DraftDrawer } from './drawer/DraftDrawer'
 import { WorksheetRowDrawer } from './drawer/WorksheetRowDrawer'
-import { editorContent, resetDistanceRows } from './drafts/logic'
+import { editorContent, isDistanceUnmarked, resetDistanceRows } from './drafts/logic'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { useLevelStore } from '../level-system/store'
 import { derive } from '../level-system/logic'
@@ -164,7 +164,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
     // 已寫入的列沒距離：後端的檢查，或（需要距離檢查的工時表）表上還沒標距離狀態的列，取大者
     distance: Math.max(
       workItems.filter(r => r.kind === 'row' && r.issues.some(i => i.code === 'distance_missing')).length,
-      wsData?.distance_check_required ? rows.filter(r => !r.distanceStatus).length : 0),
+      wsData?.distance_check_required ? rows.filter(isDistanceUnmarked).length : 0),
     unsaved: useWiStore.getState().hasUnsaved(),
   }
 
