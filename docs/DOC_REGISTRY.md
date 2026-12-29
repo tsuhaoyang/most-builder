@@ -111,6 +111,7 @@ MOST→LB 匯出的語意以 [MOST_LB_DATA_CONTRACT_SPEC.md](lb-integration/MOST
 | [ADR-046](decisions/ADR-046-explicit-precedence-graph.md) | 明確前置圖：工序關係改成使用者建 group（cub）→ atomic group（wcub）→ 拉線，每個動作直接存要先做完哪些動作；只擋環與 atomic 跨 group；匯出直接用線；level 模式保留，附轉換腳本 | 🟢 已實作（前後端；核可 2026-12-22，實作 2026-12-24） |
 | [ADR-047](decisions/ADR-047-layout-per-worksheet-version.md) | 工作站設置改掛在工時表版本：資料與遷移、另存新版 A／B、擁有者與可見範圍、DSX session 核對；列出 ADR-041／043／038／019 的變更提案；Q1–Q8 已確認 | 🟢 已實作（2026-12-29；PR #113–#116、#118、#119） |
 | [ADR-048](decisions/ADR-048-simple-employee-login.md) | 簡易員編登入（無密碼）：開通、cookie 簽章、暴力限制、CSRF、關閉 JIT、已知限制（只適合內網） | 🟢 已實作（2026-12-28；PR #117） |
+| [ADR-049](decisions/ADR-049-quantity-and-frequency-definitions.md) | 次數與數量的三分法（這一句做幾次／同一次拿住動作重複幾次／一次處理幾個物件）、與 LB ADR-058 的對應、Excel 數量預填方向、「無距離」＝真實 A0 的定義與限制、AI 拆解緩解範圍 | 🟢 accepted（2026-12-29；實作待排程） |
 | [LB 回寫消費實作書](lb-integration/LB_WRITEBACK_CONSUMPTION_IMPLEMENTATION_SPEC.md) | 消費 `lb-most-writeback-v1`：資料模型、LB client、解析/聚合/差異、五端點、apply-offline、作業版產線視角 | ✅ 已落地（feature/lb-writeback，`6e1d139`..`79d8e4f`；B1–B6＋F1–F4，fixture 由 LB `aac992f` 實跑；真機端到端複驗、座標格式驗證、件數語意見 ADR-036 §5） |
 
 ## 架構決策
