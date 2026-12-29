@@ -9,6 +9,8 @@
 | `parse_incomplete` | block | 草稿解析不完整，且格位沒被人補過（取代 DRAFT_INCOMPLETE 成為使用者看到的擋下） |
 | `ai_unknown_code` | block | AI 回了 MOST 不認得的代碼（已丟掉），且這列還沒有人處理過：改過距離狀態以外的內容，或按過「已核對」（nlp-compiler：無人確認的採用要排除這類列） |
 | `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」）。GM 沒有「到哪裡」時 `field=to_vocab_id`（畫面顯示「待補：到哪裡」，ADR-043 D4）。**GM 缺「到哪裡」又標「此動作無距離」不算標過**（ADR-049 D5／T4：無距離＝真實 A0，手不移動）：同樣回 `field=to_vocab_id`、`reason=to_missing`；CM 原地動作與已有目的地的 GM 照舊可標。草稿存檔不擋，確認寫入與核准才擋（核准 gate 與清單待辦數共用 `no_distance_invalid`／`distance_unmarked_clause`） |
+| `ai_semantic_mismatch` | hint | AI 選的 code 與原句語意不符（規則表 `ai_integration/semantic_guard.py`，初始只有 `m_teartape`）；只提示、不擋確認；人改過就不再顯示（ADR-049 D6） |
+| `ai_possible_duplicate` | hint | 同一句相鄰兩個 motion 內容完全相同；只提示、不刪、不擋確認；人改過就不再顯示（ADR-049 D6） |
 | `compute_stale` | auto | 待確認草稿有位置但沒算過，或上次計算的輸入指紋 ≠ 現在（確認時系統自動重算） |
 
 已寫入的工時表列：`object_not_zoned`、`distance_missing` 只在 `distance_check_required`（經新工作區寫入過）時檢查，
@@ -193,6 +195,45 @@ class AiUnknownCode:
         return None
 
 
+def _snapshot_flags(row: RowView, prefix: str) -> list[str]:
+    # 只收「等於 prefix」或「prefix:」開頭的字串：`ai_possible_duplicate_x`、`x_ai_semantic_mismatch:..` 這類長得像的不算。
+    # `issues` 來自 JSONB，型別不可信，所以也濾掉非字串。
+    issues = (row.parse_snapshot or {}).get("issues") or []
+    return [i for i in issues if isinstance(i, str) and (i == prefix or i.startswith(f"{prefix}:"))]
+
+
+class AiSemanticMismatch:
+    """AI 選了原句沒有語意依據的 code（例：句中沒有「撕」，AI 卻選 `m_teartape`；ADR-049 D6）。只提示，不擋確認。
+
+    人改過內容（`human_edited`）就不再提示，與 `AiUnknownCode` 同一個「人處理過」的定義。
+    注意：`human_edited` 是整列一個旗標，改任何欄位都會讓 `ai_semantic_mismatch` 與 `ai_possible_duplicate`
+    **兩個提示一併消失**（不分是哪個欄位被改；ADR-049 D6）。"""
+
+    code, severity = "ai_semantic_mismatch", "hint"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        if row.kind != "draft" or row.human_edited:
+            return None
+        flags = _snapshot_flags(row, self.code)
+        if not flags:
+            return None
+        codes = [f.split(":", 1)[1] for f in flags if ":" in f]
+        return Issue(self.code, self.severity, "cycle", {"codes": codes})
+
+
+class AiPossibleDuplicate:
+    """同一句的相鄰 motion 內容完全相同（疑似 AI 重複展開；ADR-049 D6）。只提示，不刪、不擋確認。
+
+    與 `AiSemanticMismatch` 共用同一個 `human_edited` 規則：人改過任何欄位，兩個提示一併消失。"""
+
+    code, severity = "ai_possible_duplicate", "hint"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        if row.kind != "draft" or row.human_edited or not _snapshot_flags(row, self.code):
+            return None
+        return Issue(self.code, self.severity, "cycle")
+
+
 class DistanceMissing:
     code, severity = "distance_missing", "block"
 
@@ -233,7 +274,7 @@ class ComputeStale:
 
 # 順序＝畫面上的顯示順序（先擋下，再自動，最後提示）
 SPECIFICATIONS: tuple[Specification, ...] = (ParseIncomplete(), AiUnknownCode(), ObjectNotZoned(), DistanceMissing(),
-                                            ComputeStale())
+                                            ComputeStale(), AiSemanticMismatch(), AiPossibleDuplicate())
 
 
 def checks(row: RowView, ctx: CheckContext, specs: Sequence[Specification] = SPECIFICATIONS) -> list[Issue]:

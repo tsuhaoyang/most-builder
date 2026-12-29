@@ -245,6 +245,11 @@ def _result_from_run(run: AiParseRun, *, cached: bool, bundle_code: str) -> Pars
             source_revision=int(run.source_revision) if run.source_revision is not None else None,
         )
     llm = run.llm_raw_response if isinstance(run.llm_raw_response, dict) else {}
+    # 防護（ADR-049 D6）：外部 ai_service 的 run 也會在 `llm_raw_response` 存 `{bundle_code, motions, ...}`。
+    # 正常情況外部 run 在上面就回傳了；萬一 bundle_code 對不上（例如 bundle 被改名），這份 raw 不是 LLM planner 的
+    # 輸出，不能因為它非空就判成 planner="llm"，也不能讀它的 model／prompt_version。
+    if "motions" in llm and "bundle_code" in llm:
+        llm = {}
     planner = "rule_based_v1" if run.fallback or not llm else "llm"
     provenance = {
         "deployment_bundle_code": bundle_code,
@@ -878,7 +883,9 @@ async def _parse_external(
              # poc006 起（ADR-040 V6）：只在有值時帶，舊 bundle 的 provenance 形狀不變
              **{k: v for k, v in (("from_text", lb.from_text), ("to_text", lb.to_text),
                                   ("component_text", lb.component_text)) if v},
-             **{k: True for k, v in (("from_inferred", lb.from_inferred), ("to_inferred", lb.to_inferred)) if v}}
+             **{k: True for k, v in (("from_inferred", lb.from_inferred), ("to_inferred", lb.to_inferred)) if v},
+             # ADR-049 D6：需要審核的旗標；只在有值時帶，舊 run 的 provenance 形狀不變
+             **({"review_flags": list(lb.review_flags)} if lb.review_flags else {})}
             for aid, lb in build.labels.items()
         ]
         prov["dropped"] = list(build.dropped)
@@ -900,6 +907,7 @@ async def _parse_external(
         "compile": round((t_compile - t_ai) * 1000, 2),
         "engine": round((t_engine - t_compile) * 1000, 2),
     }
+    raw_response = res.raw_response
     result = ParseRunResult(
         run_id="",  # 下面寫入 run 後才有 id
         plan=build.plan,
@@ -958,7 +966,8 @@ async def _parse_external(
         plan=build.plan.model_dump(),
         slot_candidates=[c.model_dump() for c in build.candidates],
         drafts=[d.model_dump() for d in drafts],
-        llm_raw_response=None,
+        # ADR-049 D6：ai_service 回的 motions 原文（已過 schema；只供維運回報，不顯示、不重播）。降級路徑沒有
+        llm_raw_response=raw_response,
         routing_status=routing_status,
         routing_reasons=routing_reasons,
         fallback=False,

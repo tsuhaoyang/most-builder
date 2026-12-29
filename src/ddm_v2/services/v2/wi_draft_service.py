@@ -705,10 +705,16 @@ def drafts_from_parse(
     # ai_service 回了不在允許清單的代碼（mapper 已丟掉、不進計算）：ai_service 端的 schema 驗證不完整
     # （2026-11-24 ai_service 查明，修正為 S-085／poc004），在那之前每一列都要讓審核的人看得到（放最前面，不被截斷）。
     unknown_code = "ai_unknown_code" in result.routing_reasons
+    # ADR-049 D6：逐 motion 的「需要審核」旗標（語意不符、疑似重複）；只標記，不影響 cycle 與 complete
+    flags_by_action = {
+        lb.get("action_id"): [f for f in (lb.get("review_flags") or []) if isinstance(f, str)]
+        for lb in ((result.provenance or {}).get("motion_labels") or []) if isinstance(lb, dict)
+    }
     for idx, d in enumerate(drafts):
         issues = list(d.issues)
         if unknown_code and "ai_unknown_code" not in issues:
             issues.insert(0, "ai_unknown_code")
+        issues.extend(f for f in flags_by_action.get(d.action_id, ()) if f not in issues)
         complete = bool(d.complete and d.cycle and _engine_ok(d))
         narrative = (d.narrative or None) and d.narrative[:2000]
         try:

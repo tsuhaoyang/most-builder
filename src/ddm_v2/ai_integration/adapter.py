@@ -29,6 +29,7 @@ from ddm_v2.ai_integration.ports import (
     WiParseRequest,
     WiParseResult,
 )
+from ddm_v2.ai_integration.raw_response import build_raw_response
 from ddm_v2.ai_integration.schema import wi_motion_parse_schema
 from ddm_v2.nlp.normalization import MAX_PARSE_TEXT_CHARS
 
@@ -95,6 +96,7 @@ class AiServiceWiParser:
             status="ok",
             motions=tuple(motions),
             issues=tuple(issues),
+            raw_response=build_raw_response(completion.content, p.bundle_code),
             provenance={
                 "request_id": request_id,
                 "run_id": p.run_id,

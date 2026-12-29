@@ -99,6 +99,12 @@ class FakeDrafts {
     if (d.parse_snapshot?.complete === false) out.unshift({ code: 'parse_incomplete', severity: 'block', field: 'cycle', detail: {} })
     if (((d.parse_snapshot?.issues as string[] | undefined) ?? []).includes('ai_unknown_code') && !this.reviewed.has(d.id))
       out.push({ code: 'ai_unknown_code', severity: 'block', field: 'cycle', detail: {} })
+    // ADR-049 D6：AI 拆解的提示（hint，不擋確認）
+    const snapIssues = (d.parse_snapshot?.issues as string[] | undefined) ?? []
+    const mism = snapIssues.filter(i => i.startsWith('ai_semantic_mismatch:')).map(i => i.split(':')[1])
+    if (mism.length) out.push({ code: 'ai_semantic_mismatch', severity: 'hint', field: 'cycle', detail: { codes: mism } })
+    if (snapIssues.includes('ai_possible_duplicate'))
+      out.push({ code: 'ai_possible_duplicate', severity: 'hint', field: 'cycle', detail: {} })
     return out
   }
 
@@ -628,6 +634,34 @@ test('AI 回了不認得的代碼：草稿列顯示要逐格核對的提示', as
   // ai_candidate_preview 是系統內部標記（每一列 AI 草稿都有）：不顯示；ai_unknown_code 已有專用提示
   await expect(rows.nth(0).getByTestId('draft-issues')).toHaveCount(0)
   await expect(rows.nth(0)).not.toContainText('ai_candidate_preview')
+})
+
+test('AI 拆解提示（ADR-049 D6）：語意不符與疑似重複顯示白話提示與徽章，不算待處理，可用「AI 拆解需要確認」篩出', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const snap = (...issues: string[]) => ({ complete: true, issues: ['ai_candidate_preview', ...issues] }) as never
+  // 盲測案例：Tighten screws 被拆成 m_teartape（撕除）
+  fake.add({ cycle: GM, narrative: 'Tighten screws' }, { source: 'ai_service', parse_snapshot: snap('ai_semantic_mismatch:m_teartape') })
+  fake.add({ cycle: GM, narrative: 'Tighten screws' }, { source: 'ai_service',
+    parse_snapshot: snap('ai_semantic_mismatch:m_teartape', 'ai_possible_duplicate') })
+  fake.add({ cycle: GM, narrative: 'Remove the protective film' }, { source: 'ai_service', parse_snapshot: snap() })
+  await install(page, fake)
+  await enterWorkspace(page)
+  const rows = page.getByTestId('draft-row')
+  await expect(rows.nth(0).getByTestId('draft-semantic-mismatch')).toHaveText('這一句沒有「撕」的意思，AI 卻選了「撕除」，請確認動作。')
+  await expect(rows.nth(0).getByTestId('work-issue-ai_semantic_mismatch')).toHaveText('需要審核')
+  await expect(rows.nth(0).getByTestId('draft-possible-duplicate')).toHaveCount(0)
+  await expect(rows.nth(1).getByTestId('draft-possible-duplicate')).toHaveText('跟上一個動作一模一樣，可能重複了，要保留嗎？')
+  await expect(rows.nth(1).getByTestId('work-issue-ai_possible_duplicate')).toHaveText('疑似重複')
+  await expect(rows.nth(2).getByTestId('draft-semantic-mismatch')).toHaveCount(0)  // Remove film 選 m_teartape：不標
+  await expect(rows.nth(2).getByTestId('work-issue-ai_semantic_mismatch')).toHaveCount(0)
+  // 內部代碼不外露、不進「其他備註」
+  await expect(rows.nth(0).getByTestId('draft-issues')).toHaveCount(0)
+  await expect(rows.nth(0)).not.toContainText('m_teartape')
+  // 只提示：不算待處理，不擋確認；篩選「AI 拆解需要確認」只剩兩列
+  await expect(page.getByTestId('work-filter-todo')).toContainText('(0)')
+  await expect(page.getByTestId('work-filter-review')).toContainText('AI 拆解需要確認 (2)')
+  await page.getByTestId('work-filter-review').click()
+  await expect(rows).toHaveCount(2)
 })
 
 test('拆解備註：已知代碼轉白話（帶位置尾巴也認得），不認得的歸「其他備註」，不顯示代碼', async ({ page }) => {

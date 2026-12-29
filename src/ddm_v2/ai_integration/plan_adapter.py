@@ -23,12 +23,14 @@ SIMO（ADR-020）、手別（MOST 的來源是 Excel 欄、使用者輸入、確
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from ddm_v2.ai_integration.mapper import ISSUE_A_RETURN_NEEDS_REVIEW, ISSUE_UNKNOWN_CODE
+from ddm_v2.ai_integration.mapper import ISSUE_A_RETURN_NEEDS_REVIEW, ISSUE_SEMANTIC_MISMATCH, ISSUE_UNKNOWN_CODE
 from ddm_v2.ai_integration.ports import AllowLists, Hand, MotionSuggestion
+from ddm_v2.ai_integration.provenance import _FLAG_RE, MAX_REVIEW_FLAGS
 from ddm_v2.most_compiler.compile import compile_plan
 from ddm_v2.nlp.contracts import (
     ActionType,
@@ -39,6 +41,8 @@ from ddm_v2.nlp.contracts import (
     SourceRef,
     WorkInstructionPlan,
 )
+
+logger = logging.getLogger(__name__)
 
 Language = Literal["zh", "en", "mixed"]
 
@@ -51,6 +55,10 @@ REASON_RETURN_A = "ai_return_a_position"
 REASON_HAND_MISMATCH = "ai_hand_hint_mismatch"
 REASON_ADDON_TRUNCATED = "ai_addon_truncated"
 REASON_CANDIDATE_PREVIEW = "ai_candidate_preview"
+# 逐 motion 的「需要審核」旗標（ADR-049 D6）。不進 routing reasons（AI 路徑本來就一律不 auto），
+# 隨 `MotionLabel.review_flags` 進 provenance，由草稿端寫進 parse_snapshot.issues。
+FLAG_SEMANTIC_MISMATCH = "ai_semantic_mismatch"  # 格式 `ai_semantic_mismatch:<code>`
+FLAG_POSSIBLE_DUPLICATE = "ai_possible_duplicate"
 
 # parameter → field（與 `nlp/linking.py` 的欄位名一致，審核與落盤端用同一套鍵）
 _FIELD_BY_PARAMETER: dict[str, str] = {
@@ -78,6 +86,25 @@ class MotionLabel:
     component_text: str | None = None
     from_inferred: bool = False
     to_inferred: bool = False
+    # 需要審核的旗標（只標記，不改值；ADR-049 D6）：`ai_semantic_mismatch:<code>`、`ai_possible_duplicate`
+    review_flags: tuple[str, ...] = ()
+
+
+# 比對「同一個動作」時不看的欄位：index（順序編號）、issues（檢查結果）、sub_activity（模型自由文字，措辭不穩）
+_DUP_IGNORED = frozenset({"index", "issues", "sub_activity"})
+# 「至少一格有值」判斷看的 slot 欄位；必須是 `MotionSuggestion.model_fields` 的子集（單元測試鎖定，改名會紅）
+_SLOT_FIELDS = frozenset({"a0", "b1", "g2", "a3", "b4", "p5", "m3", "x4", "i5", "a6"})
+
+
+def _same_motion_content(a: MotionSuggestion, b: MotionSuggestion) -> bool:
+    """內容完全相同（物件、手、位置、各 slot code 與 A 位置全部一樣；不含 id、index、issues）。
+
+    至少要有一格有值：全空的兩個 motion 不算重複（那是解析失敗，不是重複展開）。"""
+    da = a.model_dump(exclude=_DUP_IGNORED)
+    if da != b.model_dump(exclude=_DUP_IGNORED):
+        return False
+    return any(v is not None for k, v in da.items() if k in _SLOT_FIELDS)
+
 
 
 @dataclass(frozen=True)
@@ -224,10 +251,20 @@ def build_plan_from_motions(
                 notes=AI_PLANNER_NOTE,
             )
         )
+        candidate_flags = [f"{FLAG_SEMANTIC_MISMATCH}:{i.split(':', 1)[1]}" for i in m.issues
+                           if i.startswith(f"{ISSUE_SEMANTIC_MISMATCH}:")]
+        if n > 1 and _same_motion_content(ordered[n - 2], m):
+            candidate_flags.append(FLAG_POSSIBLE_DUPLICATE)  # 跟上一個 motion 一模一樣：只提示，不刪（ADR-049 D6）
+        # 先用 provenance 的規則篩：不符的丟棄並記 log，否則寫入前的 `validate_provenance` 會 ValueError，整次解析失敗
+        flags = [f for f in candidate_flags if _FLAG_RE.fullmatch(f)]
+        if len(flags) != len(candidate_flags):
+            logger.warning("dropped %d review flag(s) that do not match the provenance format (%s)",
+                           len(candidate_flags) - len(flags), action_id)
+        flags = flags[:MAX_REVIEW_FLAGS]
         labels[action_id] = MotionLabel(
             sub_activity=m.sub_activity, object_text=m.object_text, hand_hint=m.hand_hint,
             from_text=m.from_text, to_text=m.to_text, component_text=m.component_text,
-            from_inferred=m.from_inferred, to_inferred=m.to_inferred,
+            from_inferred=m.from_inferred, to_inferred=m.to_inferred, review_flags=tuple(flags),
         )
         for parameter, codes in _slot_codes(m):
             if allow_lists is not None:

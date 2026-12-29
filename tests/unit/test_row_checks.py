@@ -169,3 +169,35 @@ def test_issue_detail_only_holds_ids_and_codes():
     for i in rc.checks(row, _ctx(fp="x")):
         for v in i.detail.values():
             assert isinstance(v, str) or (isinstance(v, list) and all(isinstance(x, str) for x in v))
+
+
+# ═════════ ADR-049 D6：AI 拆解的提示（hint，不擋確認）═════════
+
+def _ai_draft(issues, **kw):
+    return _draft(content={"distance_status": "manual"}, parse_snapshot={"issues": issues}, **kw)
+
+
+def test_semantic_mismatch_is_a_hint_with_the_code_and_does_not_block():
+    row = _ai_draft(["ai_candidate_preview", "ai_semantic_mismatch:m_teartape"])
+    issues = rc.checks(row, _ctx())
+    assert [(i.code, i.severity, i.field) for i in issues] == [("ai_semantic_mismatch", "hint", "cycle")]
+    assert issues[0].detail == {"codes": ["m_teartape"]}
+    assert rc.blocking(issues) == [], "只提示，不擋確認"
+
+
+def test_possible_duplicate_is_a_hint_and_does_not_block():
+    issues = rc.checks(_ai_draft(["ai_possible_duplicate"]), _ctx())
+    assert [(i.code, i.severity) for i in issues] == [("ai_possible_duplicate", "hint")]
+    assert rc.blocking(issues) == []
+
+
+def test_ai_hints_go_away_once_a_human_edited_the_row_and_never_apply_to_written_rows():
+    both = ["ai_semantic_mismatch:m_teartape", "ai_possible_duplicate"]
+    assert codes(_ai_draft(both, human_edited=True), _ctx()) == []
+    written = rc.RowView(id=uuid.uuid4(), kind="row", status="written", content={"distance_status": "manual"},
+                         parse_snapshot={"issues": ["ai_possible_duplicate"]})
+    assert codes(written, _ctx(required=False)) == []
+
+
+def test_ai_hints_ignore_look_alike_codes():
+    assert codes(_ai_draft(["ai_possible_duplicate_x", "x_ai_semantic_mismatch:m_teartape"]), _ctx()) == []

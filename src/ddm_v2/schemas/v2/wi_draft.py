@@ -293,7 +293,8 @@ class DraftComputeOut(BaseModel):
 # ════════ 步驟 4 統一列表（ADR-041 §2.6、§3.4，F2）════════
 
 IssueSeverity = Literal["block", "auto", "hint"]
-IssueCode = Literal["object_not_zoned", "parse_incomplete", "ai_unknown_code", "distance_missing", "compute_stale"]
+IssueCode = Literal["object_not_zoned", "parse_incomplete", "ai_unknown_code", "distance_missing", "compute_stale",
+                    "ai_semantic_mismatch", "ai_possible_duplicate"]
 WorkRowKind = Literal["draft", "row"]
 WorkRowStatus = Literal["pending", "confirmed", "written"]
 

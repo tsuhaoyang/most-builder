@@ -80,6 +80,16 @@ test('KNOWN_NOTES 與兩語系的 workbench.drafts.note 鍵一一對得上（加
   expect(noteKeysOf(en)).toEqual(want)
 })
 
+test('semanticCode 文案：兩語系的鍵一致（新增語意規則的 code 沒補翻譯會紅；後端對照見 test_ai_semantic_guard）', () => {
+  const codesOf = (res: unknown) => Object.keys((res as { workbench: { drafts: { semanticCode: Record<string, { word: string; name: string }> } } })
+    .workbench.drafts.semanticCode).sort()
+  expect(codesOf(en)).toEqual(codesOf(zhTW))
+  for (const res of [en, zhTW]) {
+    const sc = (res as { workbench: { drafts: { semanticCode: Record<string, { word: string; name: string }> } } }).workbench.drafts.semanticCode
+    for (const v of Object.values(sc)) expect(v.word && v.name).toBeTruthy()
+  }
+})
+
 test('canMarkNoDistance（ADR-049 T4）：CM 原地動作可標；GM 要有「到哪裡」；沒寫類型當 GM', () => {
   expect(canMarkNoDistance({ seq: 'CM', to: null })).toBe(true)
   expect(canMarkNoDistance({ seq: 'CM', to: '' })).toBe(true)

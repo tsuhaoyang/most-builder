@@ -21,6 +21,7 @@ from ddm_v2.ai_integration.errors import AiServiceErrorKind
 from ddm_v2.ai_integration.guard import GuardedWiParser
 from ddm_v2.ai_integration.mapper import map_content
 from ddm_v2.ai_integration.ports import WiParseResult
+from ddm_v2.ai_integration.raw_response import build_raw_response
 from ddm_v2.models.v2.ai_ops import AiParseRun
 from ddm_v2.services.v2 import wi_ai_service as svc
 from ddm_v2.services.v2.wi_ai_service import EXTERNAL_BUNDLE_CODE, ExternalAi
@@ -88,6 +89,7 @@ class _Port:
             return [WiParseResult(item_id=req.item_id, status="ok", provenance=self.provenance)]
         motions, issues = map_content(self.content, allow_lists, source_text=req.wi_statement)
         return [WiParseResult(item_id=req.item_id, status="ok", motions=tuple(motions), issues=tuple(issues),
+                              raw_response=build_raw_response(self.content, self.provenance.get("bundle_code")),
                               provenance=self.provenance)]
 
 
@@ -123,9 +125,41 @@ async def test_success_stores_an_external_run_with_candidates_only(db_session):
     assert legacy["provenance"]["parser"] == "ai_service" and legacy["provenance"]["slots_parser"] == "rule_based_v1"
 
     (run,) = await _external_runs(db_session)
-    assert run.upstream_run_id == "run-up-1" and run.fallback is False and run.llm_raw_response is None
+    assert run.upstream_run_id == "run-up-1" and run.fallback is False
     bundle = (await db_session.execute(text("SELECT code, kind FROM ai_deployment_bundles WHERE id = :i"), {"i": run.bundle_id})).one()
     assert (bundle.code, bundle.kind) == (EXTERNAL_BUNDLE_CODE, "external")
+
+
+async def test_raw_motions_are_stored_but_replay_and_response_never_read_them(db_session):
+    """ADR-049 D6：原文只供維運回報；重播只讀 provenance，回應不帶原文。"""
+    port = _Port()
+    t = _unique_text()
+    first, _ = await _parse(db_session, t, _ext(port))
+    (run,) = await _external_runs(db_session)
+    assert run.llm_raw_response == {"bundle_code": CFG_BUNDLE, "motions": [GM], "truncated": False,
+                                    "bytes": run.llm_raw_response["bytes"]}
+    assert t not in str(run.llm_raw_response), "語句只存在 raw_text，不重複存"
+    second, _ = await _parse(db_session, t, _ext(port))
+    assert second.provenance["planner"] == "ai_service" and second.provenance["model"] == "model-x"
+    assert "motions" not in str(first.provenance) and "llm_raw_response" not in str(first.model_dump())
+
+
+async def test_review_flags_are_stored_in_provenance_and_survive_replay(db_session):
+    tear = copy.deepcopy(GM)
+    tear["seq_kind"] = "CM"
+    tear["slots"] = {
+        "s0_A": None, "s1_B": None, "s2_G": "g_grasp", "s3": "m_teartape", "s4": None, "s5": None, "s6_A": None,
+    }
+    t = f"Tighten screws {uuid.uuid4().hex[:6]}"
+    port = _Port(content={"motions": [tear, copy.deepcopy(tear)]})
+    first, _ = await _parse(db_session, t, _ext(port))
+    labels = first.provenance["motion_labels"]
+    assert labels[0]["review_flags"] == ["ai_semantic_mismatch:m_teartape"]
+    assert labels[1]["review_flags"] == ["ai_semantic_mismatch:m_teartape", "ai_possible_duplicate"]
+    (run,) = await _external_runs(db_session)
+    assert run.provenance["motion_labels"] == labels
+    second, _ = await _parse(db_session, t, _ext(port))
+    assert len(port.calls) == 1 and second.provenance["motion_labels"] == labels
 
 
 async def test_engine_gate_runs_on_the_preview_drafts(db_session):
