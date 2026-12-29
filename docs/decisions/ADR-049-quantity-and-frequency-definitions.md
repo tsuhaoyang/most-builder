@@ -1,0 +1,174 @@
+# ADR-049：次數與數量的定義（三分法）、Excel 數量預填方向、「無距離」定義
+
+## 狀態
+
+🟢 **accepted**（Howard 2026-12-29 核可定義與預填規則方向）。**實作待排程**：本 ADR 只定義與列改動位置，尚未改任何程式；下文標「待實作」的規則在實作前不是現況。
+
+- **補充**：[ADR-037](ADR-037-ai-service-integration.md) D6（Excel 數量歸屬規則 2 的範圍）、[ADR-038](ADR-038-unified-wi-workspace-and-two-stage-distance.md) D6（「此動作無距離」的定義）。原文不改，影響寫在本 ADR。
+- **不改**：[ADR-044](ADR-044-lb-csv-v1-3-no-tool-split.md)（投影：frequency→quantity、slot repeat 算進 `duration`）、[ADR-045](ADR-045-splittable-atomic-groups.md)（只在〈與 ADR-045 的關係〉說明 Q2／Q3 用本 ADR 的詞怎麼重述）。
+
+## 背景
+
+「次數」「數量」「重複」在畫面、規格與 LB 契約裡指的不是同一件事，Excel 的「數量」欄又被預填成其中一種，導致：
+
+1. 同一個詞（「次數」「頻率」「動作次數」）在不同畫面指不同量，IE 無從判斷填哪裡。
+2. Excel 數量的預填只套 `process`、`move_place`（ADR-037 D6 規則 2），抓取、受控移動等類型留空，IE 要逐列補。
+3. LB ADR-058 新增「套數 Q／每套次數 f／一個 motion 裡的重複 N」，MOST 這邊要先說清楚這三個各對應 MOST 的哪一個量。
+4. 「標此動作無距離」的語意被讀成「不需要距離資料」，GM 缺「到哪裡」時也能標，讓距離為 0 的列當成正式工時（違反 ADR-031 I5 的精神）。
+
+## 現況（2026-12-29 實讀）
+
+| 項目 | 現況 | 位置 |
+|---|---|---|
+| frame frequency | `wi_rows.frequency`，整個 motion 的 TMU 乘數；工時表合計 `Σ(cycle_total_tmu × frequency)`，SIMO 標記列貢獻 0 | 規格 §6；`worksheet.py:132`；ADR-020 |
+| slot repeat | slot 的 `repeat_count`（1..99）；G／P／X／I 整格乘；M **只乘動詞分量**再取 max（手度、腳步不乘）；A、B 帶 repeat 回 422 `REPEAT_INVALID` | 規格 E4；`most_engine/calculate.py` `_repeat`、`_no_repeat` |
+| 物件數量 | **沒有欄位**。只有 `nlp/quantities.py` 的抽取（`extract_counts`、`extract_item_counts`），結果進證據判讀與 Excel 數量歸屬，不存成 motion 屬性 | `nlp/quantities.py` |
+| 投影到 LB | `frequency`＝整 motion 乘數 → `quantity`（非工具列）；slot repeat 算進該列 `duration`（v1.3 不拆工具列） | ADR-044 決策 2 |
+| Excel 數量預填 | `apply_excel_quantity`：規則 1（句中數量詞對得上物件）、規則 2（無數量詞→整句重複，**只預填 `QUANTITY_PREFILL_TYPES = {process, move_place}`**，其他類型標審核）、規則 3（AI 已展開成 N 個 motion）、規則 4（不猜）。一律寫 `content.frequency`，不寫 `repeat_count` | `wi_draft_service.py:860,899` |
+| 編輯器文案（zh-TW） | motion 整句乘數：摘要列標籤 `workbench.summary.frequency`＝「頻率」（`FlowRow.tsx:124`）；另有 `freqLabel` 兩處（約 712 行「次數」、約 1117 行「頻率」）；slot repeat：`workbench.slot.repeatCount`＝「動作次數」、`repeatHint`＝「此動作重複次數（不影響其他欄位）」、`gRepeatAria`／`pRepeatAria`＝「G／P 動作次數」；LB 檢查文案又叫「重複次數」「次數」（`E_ATOMIC_QUANTITY` 等） | `shared/i18n/resources/zh-TW.ts`（約 316、712、776、829、907–912、1117、2164–2306 行） |
+| 無距離 | 草稿 `content.distance_status='not_applicable'`；批量鈕 `batchNoDistance` 對勾選的草稿一律寫入，**不檢查動作類型或有無「到哪裡」**；`row_checks.DistanceMissing` 只看 `distance_status` 是否為空；`ObjectNotZoned`、`ComputeStale` 遇到 `not_applicable` 直接略過 | `WorkTable.tsx:145,190–196`；`row_checks.py:42,141,174,195` |
+
+## 決定
+
+### D1 三種量的定義
+
+> **依據與限制**：公開資料沒有寫 MOST 的 frequency 完整定義（完整定義在授權資料卡）。本 D1 以**專案規格**（`minimost-sequence-model-core-logic-spec.md` §6、E4）與現行引擎行為為依據。**待 IE 對照授權資料卡確認**；對照結果與本 ADR 不同時，以資料卡為準並修訂本 ADR。
+
+| | (a) 這一句做幾次 | (b) 同一次拿住，動作重複幾次 | (c) 一次處理幾個物件 |
+|---|---|---|---|
+| 程式名稱 | frame frequency（`wi_rows.frequency`） | slot repeat（`repeat_count`） | 物件數量（**目前沒有欄位**） |
+| 乘什麼 | 整句（整個 motion 的 TMU） | 只乘該動作那一格 | **不乘工時** |
+| 適用 | 所有 motion | G／P／X／I 整格；M 只乘動詞分量；**A、B 禁用** | G／P 的選擇（難度） |
+| 進單次 duration？ | 否：`duration` 是做一次，次數另帶 | **是**：算進單次 `duration`（ADR-044） | 否：影響選哪個 G／P 代碼，不是乘數 |
+| 匯出 LB | `quantity` | 併進 `duration`（v1.3） | 不匯出（已反映在代碼與 TMU） |
+| 判斷方式 | 這句整個重來（手可以放開、再拿） | 手不放，同一個動作連續做 | 一次動作碰到幾個物件 |
+
+**例子：鎖螺絲 8 顆**
+
+| 情境 | 該用 | 說明 |
+|---|---|---|
+| 每顆都重新拿起、對位、鎖，一共 8 顆；Excel 寫 8 | (a)＝8 | 整句做 8 次。現場 IE 人工判斷即如此 |
+| 拿一次電動起子，連續鎖 8 顆，起子沒放下 | 拿取 (a)＝1；鎖附那一格 (b)＝8 | 起子只拿一次；鎖附在同一次拿住下重複 8 次 |
+| 句子寫「用起子鎖 8 顆」，Excel 寫 8，有拿工具 | 建議 (b)，**標需確認** | 句子沒說手有沒有放，系統不替 IE 決定 |
+| 一次從料盒抓 8 顆螺絲放進手裡 | (c)＝8 | 抓一次，不乘工時；8 顆同時抓影響 G 的選擇（例如 G3 含同時拿多個） |
+| 8 顆分 2 批、每批一次抓 4 顆 | (a)＝2 且 (c)＝4 | 整句做 2 次；每次一次處理 4 個 |
+
+**欄位的白話名稱（待實作；zh-TW，英文對應另定並維持 ADR-032 對稱）**：
+
+- (a)：「這一句做幾次」
+- (b)：「同一次拿住，動作重複幾次」
+- (c)：「一次處理幾個物件」——是否新增欄位，見〈待決項〉T1。
+
+「頻率」「次數」「動作次數」「重複次數」不再單獨使用，避免同一詞指不同量（LB 檢查文案中的「重複次數」指 (a)，改字時一併處理）。
+
+### D2 與 LB 的對應
+
+- **現行（v1.3，ADR-044）**：(a) frequency → `quantity`；(b) slot repeat 併進 `duration`；(c) 不匯出。
+- **LB ADR-058（Accepted，尚未落地；原文見匯出檔 `ADR-058_MOST_SECTION.md`）**：
+
+| ADR-058 的量 | 對應 | 說明 |
+|---|---|---|
+| 每套次數 f（`per_unit`，`frequency=f`） | (a) | 一套之內，這個 motion 做幾次 |
+| 套數 Q（套別的 `quantity`） | **新的第四種「整批做幾套」，不在三分法內** | Q 是 LB 的批次維度（可分給多人的單位），MOST 沒有同名欄位；ADR-045 建議把 `frequency` 存成 Q×f，等於把 (a) 拆成 Q×f，等於把 (a) 拆成 Q×f |
+| 一個 motion 裡的重複 N（手不放） | (b) | 同一次拿住重複 N 次；LB 要可分給多人時，MOST 用 decompose 切成前段、重複段、後段，重複段 `per_unit`、`frequency=1`、Q＝N |
+| `once_per_person` | (a)＝1 的語意 | 每位參與者做一次，與 MOST 的 `frequency` 無對應欄 |
+
+- **(c) 不進 LB**。ADR-058 沒有對應量，也不需要。
+
+### D3 與 ADR-045 待決項 Q2、Q3 的關係（ADR-045 原文不改）
+
+用三分法重新陳述：
+
+- **Q2（成員 f 怎麼對應 `wi_rows.frequency`）**：問題是「ADR-058 的 Q×f 兩個量，要怎麼存進 MOST 只有一個的 (a)」。三分法讓選項更清楚：選項 B（`frequency`＝Q×f，畫面顯示 f）是把 (a) 的定義改成「整批總次數」，與 D1 的「這一句做幾次」仍一致（整批 Q 套，每套 f 次，這一句總共做 Q×f 次）；選項 A、C 則讓 (a) 的合計與 LB 的總次數不同。**本 ADR 不選**，但要求：無論選哪個，畫面上 (a) 的白話名稱與意義不變，Q 與 f 另外標示，不借用「這一句做幾次」。
+- **Q3（F>1 且 N>1 的 TMU 守恆）**：F＝(a)，N＝(b)。「不同套」＝Q 取 (a) 的次數、重複段 `frequency=N`；「併成一次處理」＝把 (a)×(b) 合成一個連續動作。守恆差額 `(F−1)(pre+post)` 的來源是「(a) 每次都要重拿重放，(b) 只在同一次拿住內重複」，兩個量物理語意不同。本 ADR 不決定 Q3，只要求兩個選項在畫面上用 D1 的白話名稱並列，避免 IE 把 (b) 誤填成 (a)。
+- ADR-045 的 D9 暫行守衛（F>1 且 N>1 一律擋匯出）不受本 ADR 影響。
+
+### D4 Excel 數量預填規則（方向；待實作）
+
+修訂 ADR-037 D6 規則 2 的範圍，規則 1、3、4 的判斷順序與語意不變：
+
+1. **預設**：Excel 數量＝(a)「這一句做幾次」（現場 IE 人工判斷即如此）。
+2. **句子明確寫「一次拿 N 個」** → (c) 物件數量，**不乘工時**，不寫 `frequency`。
+3. **句子寫「用 X 鎖 N 顆」且有拿工具** → 建議 (b)「動作重複」，**標「需確認」，不直接套用**；IE 確認後才寫 `repeat_count`（只能寫在 G／P／X／I／M，A、B 不可）。
+4. **所有動作類型都納入預填**（含 `controlled_move`、抓取），取代目前只套 `process`、`move_place`。
+5. **不確定就留空交 IE**（規則 4 不變：不猜）。
+6. 每項結果仍顯示套用依據，預填仍逐項審核，不存在自動落盤（ADR-037 D6 不變）。
+
+### D5 「無距離」的定義
+
+**「標此動作無距離」＝真實的 A0（手不移動），不是「不需要距離資料」。**
+
+- 公開資料的 A 檔：A0＝約兩吋以下，A1＝手臂可及範圍內。**專案現行的 reach 門檻是 A0≤2.5 cm、A1≤5 cm**（規格 §4.1 `A_REACH_BANDS`；ADR-038 D6 也寫「A0（2.5 公分以內）」），兩者數字不同，見〈待決項〉T3。
+- 專案規格（§8.4）已明定：1128 表的 `A0 B0 G0…` 全 0 是「尚未填值」的占位，**不得把模板占位 A0 當真實 A0**。標「無距離」要有人負責說「這個動作手真的沒移動」。
+- **限制（Howard 核可）**：
+  - 有「到哪裡」欄位的動作（GM 的放置）：**缺目的地時不能標無距離**。必須補目的地，或明確選「放在原位」。
+  - **原地動作**才可標無距離：CM 且沒有目的地、手已拿住、原地操作（例：純目視檢查、在原位按壓）。
+  - 動作類型與「到哪裡」判斷依據同 `row_checks.DistanceMissing` 現行用的 `seq`、`has_location()`、`to_vocab_id`。
+
+### D6 AI 拆解緩解（與 ai_service 回報的關係）
+
+2026-12-27 驗收庫 `ddm_accept` 觀察到 `most-wi-motion-parse-poc007`（`qwen2.5:7b`，shadow）把「Tighten screws」等鎖附句的 M 選成 `m_teartape`（撕除），同樣影響本 ADR 的數量判斷（鎖附 N 顆是 (a) 還是 (b) 取決於拆成幾個 motion）。
+
+- **給 ai_service 的回報**：`/tmp/ai_service_issue_wi_motion_parse_poc007_20261227.md`（草稿，**待 Howard 核可後轉交**；內容為代碼語意錯誤的樣本、MOST 端只做白名單檢查、system prompt 沒有 M／X 語意說明）。本 ADR 不複製其內容。
+- **MOST 端緩解範圍（待實作，與 ai_service 修不修無關）**：
+  1. 句中沒有 `tear`／`peel`／`撕`／`剝` 卻選 `m_teartape` → 標審核，不放行；
+  2. 相鄰重複 motion（同物件、同動作、同代碼）標記，提示 IE 是否為 AI 重複展開（與 ADR-037 D6 規則 3 同一類提示）；
+  3. 保存 ai_service 的 raw response（現在 `llm_raw_response` 為 null，無法事後重現）。
+- 範圍以外：不改 ai_service 模型、prompt 或 bundle；不改 MOST 的白名單機制。
+
+## 要改的位置與工作量（待實作；每步可獨立 PR）
+
+### A. 次數與數量
+
+| 步驟 | 位置 | 工作量 |
+|---|---|---|
+| A1 文案：統一白話名稱（zh-TW／en 對稱，ADR-032） | `zh-TW.ts`／`en.ts` 的 `workbench.summary.frequency`、`slot.freqLabel`（兩處）、`slot.repeatCount`／`repeatHint`／`gRepeatAria`／`pRepeatAria`、LB 檢查文案中的「重複次數」；`FlowRow.tsx:124` 欄位標籤；草稿編輯器欄位 | S |
+| A2 預填範圍：移除 `QUANTITY_PREFILL_TYPES` 限制，改所有動作類型 | `wi_draft_service.py:860,972`；`apply_excel_quantity` 規則 2 的 `no_process_or_move_place` 原因碼與審核文案 | S |
+| A3 規則：句中「一次拿 N 個」→ 物件數量、不寫 `frequency`；「用 X 鎖 N 顆」＋有工具→建議 (b) 並標需確認 | `apply_excel_quantity`；`nlp/quantities.py` 判斷「一次」「同時」語；`parse_snapshot["quantity"]` 加建議欄（`suggest: "repeat"`、`needs_confirm`） | M |
+| A4 畫面：審核處顯示「建議：同一次拿住重複 N 次，需確認」並提供一鍵採用（寫 `repeat_count`，A／B 格不可選） | 草稿編輯器與審核列；`repeat_count` 的 slot 選擇 | M |
+| A5 測試：ADR-037 D6 既有案例（規則 1–4）更新預期；新增「controlled_move 預填」「一次拿 N 個」「用 X 鎖 N 顆」 | `tests/unit`（`apply_excel_quantity` 純函式）、審核列前端測試 | S |
+| A6 物件數量 (c) 欄位 | 見 T1；若新增欄位需 migration、schema、引擎是否讀（見 T1） | L（決定前不排） |
+
+### B. 無距離
+
+| 步驟 | 位置 | 工作量 |
+|---|---|---|
+| B1 後端規則：`not_applicable` 的合法性檢查——GM 有「到哪裡」欄位且 `to_vocab_id` 為空、也沒有「放在原位」標記 → 422（或回 `distance_missing`，見 T4） | `row_checks.py`（`NO_DISTANCE` 判斷處 141、195）；草稿 PATCH 與整份存檔對 `distance_status` 的驗證 | M |
+| B2 「放在原位」的表示方式 | 見 T2；若需要新值或旗標，會影響 `ck_wi_rows_distance_status` CHECK 與 migration | M（決定前不排） |
+| B3 批量鈕只標符合條件的列，其餘跳過並列出原因 | `WorkTable.tsx` `batchNoDistance`（190–196）；文案 `batchNoDistance`、`batchNoDistanceHelp`、`noObjectDrafts`、`distance_missing` 提示（`zh-TW.ts` 約 224、305、351–365、599、636–650、1756、1870） | S |
+| B4 抽屜（距離建議）與草稿編輯的「此動作無距離」入口同一規則 | `zh-TW.ts` 約 599、645–650 對應的元件 | S |
+| B5 文案改為「手不移動（真實 A0）」並說明限制；ADR-038 D6 追記 | 同 B3；文件追記（本 ADR 已寫，原文不動） | S |
+| B6 測試 | `row_checks` 單元測試、草稿 PATCH 整合測試、批量鈕前端測試 | S |
+
+建議順序：A1 → A2＋A5 → B1（先決 T2）＋B3 → A3＋A4；T1 決定後再排 A6。
+
+## 待決項
+
+| # | 問題 | 選項／建議 | 決定者 |
+|---|---|---|---|
+| T0 | 三分法與 MOST frequency 定義對照授權資料卡 | 資料卡與本 ADR 不同時修訂本 ADR | IE |
+| T1 | 是否新增「一次處理幾個物件」(c) 欄位 | A 不新增：只記在 `parse_snapshot`（句子寫了 N 個，審核看得到），不進 `content`；B 新增 `object_count`（要 migration、引擎是否讀它選 G／P 都要另定）。建議先 A，等 IE 實際遇到再升級 | Howard／IE |
+| T2 | 「放在原位」怎麼表示 | 選項：用現有 `to_vocab_id` 指向「原位」詞彙；或新旗標。建議先查 ADR-043 的 GM 目的地詞彙能否直接表達 | Howard |
+| T3 | A0 門檻：公開資料「約兩吋以下」vs 專案 `A_REACH_BANDS`＝≤2.5 cm（約 1 吋） | 屬 rule-set 資料，不在本 ADR 改；請 IE 對照授權資料卡，不一致時走 rule-set 版本流程 | IE |
+| T4 | GM 缺目的地又標無距離時，後端是擋存檔（422）還是只在核准／發布時擋（沿用 ADR-038 D6「草稿可以存檔」） | 建議後者：存檔放行、`distance_missing` 照舊擋核准與發布；不讓草稿因此存不了 | Howard |
+| T5 | ADR-045 Q2、Q3 | 本 ADR 只重述，不決定 | Howard（與 LB） |
+| T6 | 給 ai_service 的回報何時轉交 | 草稿已備，待 Howard 核可 | Howard |
+
+## 後果
+
+- 現況不變：在實作前，Excel 數量仍是 ADR-037 D6 現行規則（只預填 `process`、`move_place`），`distance_status` 仍可對任何列標 `not_applicable`。
+- 實作後，IE 看到的是三個白話名稱，預填更完整，但「動作重複」需 IE 確認，審核量不會減少，只是不用逐列補。
+- 「無距離」變嚴：GM 缺目的地的列要補目的地或選原位；既有已標 `not_applicable` 的列不回溯修改（要不要重檢是實作時的決定，未定）。
+
+## 追記
+
+> **2026-12-29，ADR-049 建立（次數與數量三分法、Excel 數量預填方向、無距離定義），依審查建議，Howard 授權**：核可定義與預填規則方向；實作待排程。已登記 DOC_REGISTRY、decisions/README、domains.yaml（wi-workbench、lb-projection、spatial-distance 的 invariant 標「待實作」）。ADR-037 D6、ADR-038 D6、ADR-045 原文未動。
+
+## 追記（2026-12-29，待決項定案，依審查建議，Howard 授權）
+
+- **T1**：「一次處理幾個物件」先不新增欄位，只記在 `parse_snapshot`（供判斷與顯示）。是否新增欄位待之後決定。
+- **T2**：不另做「放在原位」旗標。原地放置時，使用者把「到哪裡」選成與「從哪裡」相同的位置。
+- **T3**：不是不一致。公開資料描述的是 BasicMOST（A0＝兩吋以下），專案採 MiniMOST 自己的距離帶（A0≤2.5 cm）。維持現狀。
+- **T4**：缺目的地的一般移動（GM）標「無距離」時，**儲存不擋**；該列在「確認寫入」與核准時視為缺距離而被擋下。批量「標此動作無距離」只標符合條件的列（原地動作，或已有目的地者），其餘列保持勾選並說明原因。
+- **T0（IE 對照授權資料卡）、T5（ADR-045 Q2／Q3，與 LB 決定）、T6（ai_service 回報何時轉交）仍待 Howard。**
+- 實作順序：A1 文案統一 → A2 預填涵蓋所有動作類型（A5 測試）→ B1＋B3＋B4＋B5 無距離限制 → AI 緩解 → A3＋A4（規則與審核畫面）。A6 與 B2 不排。
