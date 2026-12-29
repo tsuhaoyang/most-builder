@@ -100,6 +100,13 @@
 - **畫布與位置存檔**：畫布工具列、載入／編輯後推開重疊卡片、`pagehide` 補存（`keepalive`，body > 60000 字元不帶）。`markLayoutSaved(sent)` 只在送出的位置仍是現在位置時清未存，失敗維持未存。
 - **layout 存檔的審計節流**：`precedence_layout_save` 距上次同一版本的同名紀錄超過 10 分鐘才寫一筆，只登記大致何時整理過位置。`GET /audit-log` 新增 `exclude_action`（最多 20 個、單項 64 字元；`action`、`entity_type`、`actor` 也有 64 字元上限），歷程畫面用它隱藏 `precedence_layout_save`。
 
+### 實作追記（2026-12-29，新工時表預設 explicit，依審查建議，Howard 授權）
+
+- **新建的工時表一律 `precedence_mode='explicit'`**：`catalog_service.create_worksheet` 明確設定（wi-set 實體化走同一個函式）。第四輪盲測發現新工時表沿用欄位的 `server_default 'level'`，寫入沒有排資料的列後，步驟 5 立刻出現 `E_LEVEL_INVALID`、`R3_ORPHAN`。`server_default` 與既有資料、migration 都不動。
+- **另存新檔（clone）仍沿用來源的 mode**：level 來源的 clone 還是 level，轉換由使用者在步驟 5 儲存時進行（D6 不變）。
+- **既有 level 模式、換算不出線的工時表**：步驟 5 的說明改成白話（「這份工時表記的舊工序資料無法轉成線，請在下方重新拉線」），不顯示代碼；`derive_issue` 代碼只放在說明的 `title`。
+- 測試：`tests/integration/test_new_worksheet_explicit.py`、`e2e/precedence-ui.spec.ts`（新建工時表進步驟 5 沒有警告）。
+
 ## 後果
 
 - **使用者**：要自己拉線。轉換後的線是傳遞縮減後的最小集合，與原來匯出的 predecessors 相同。

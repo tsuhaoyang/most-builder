@@ -82,6 +82,14 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
     if (meta) useWorkspace.getState().setActiveCase(worksheetId, { ...meta, status: next })
   }
 
+  // 同一個原因只講一次：下方（還不能核准清單、編輯區橫幅）已經有說明時，檢查清單那一列只留狀態記號與「見下方」
+  const shownBelow = new Set<string>()
+  if (canApprove && loaded) {
+    if (blockers.some((b) => b.key === 'empty')) shownBelow.add('rows')
+    if (blockers.some((b) => b.key === 'distance')) shownBelow.add('distance')
+    if (openDrafts > 0) shownBelow.add('drafts')
+  }
+
   // ok：true 已就緒、false 要處理、null 由核准時後端檢查（畫面無法事先判斷）
   type Item = { key: string; ok: boolean | null; text: string; step?: WorksheetStep }
   const items: Item[] = [
@@ -106,8 +114,8 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
               <span className={it.ok ? 'text-emerald-600' : it.ok === false ? 'text-amber-600' : 'text-slate-400'} aria-hidden>
                 {it.ok ? '✓' : it.ok === false ? '!' : '·'}
               </span>
-              <span className="flex-1">{it.text}</span>
-              {it.step && it.ok !== true && (
+              <span className="flex-1">{shownBelow.has(it.key) ? t('cases.step4.seeBelow') : it.text}</span>
+              {it.step && it.ok !== true && !shownBelow.has(it.key) && (
                 <button type="button" className="text-xs text-sky-700 underline" onClick={() => setStep(it.step!)}>
                   {t('cases.step4.goStep', { step: it.step })}
                 </button>
@@ -149,7 +157,6 @@ export function Step4Panel({ worksheetId }: { worksheetId: string }) {
         <div className="flex flex-wrap gap-2">
           {canApprove && (
             <button type="button" disabled={approve.isPending || unsaved || blockers.length > 0} data-testid="step4-approve"
-              title={blockers.length ? t('cases.step4.block.title') : undefined}
               onClick={() => approve.mutate(undefined, { onSuccess: () => syncMeta('approved') })}
               className="px-3 py-1.5 bg-emerald-600 text-white rounded text-sm disabled:opacity-40 hover:bg-emerald-700">
               {approve.isPending ? t('cases.detail.processing') : t('cases.detail.approve')}

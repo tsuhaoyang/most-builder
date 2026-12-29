@@ -191,14 +191,21 @@ export async function saveWritebackReplica(
 
   const listed = await request.get(`/api/v2/skus/${skuId}/worksheets`, { headers: AUTH })
   if (listed.status() !== 200) throw new Error(`列 SKU worksheet 失敗：${listed.status()} ${await listed.text()}`)
-  let worksheetId = ((await listed.json()) as Array<{ worksheet_id: string; status: string; model_label: string | null }>)
+  const candidate = ((await listed.json()) as Array<{ worksheet_id: string; status: string; model_label: string | null }>)
     .find(w => w.model_label === label && w.status === 'draft')?.worksheet_id
+  // 複本要驗 level 模式的匯出／回寫。新建的工時表預設 explicit（ADR-046 追記；存檔會清掉 level 欄位、投影走線），
+  // 而且沒有 API 能切回 level，所以標記的草稿若已是 explicit（CI 全新 DB／被別的測試改過）就不用，
+  // 改從 demo worksheet 另存新版（沿用來源的 level 模式）。
+  let worksheetId: string | undefined
+  if (candidate) {
+    const prec = await request.get(`/api/v2/worksheets/${candidate}/precedence`, { headers: AUTH })
+    if (prec.status() !== 200) throw new Error(`讀複本 precedence 失敗：${prec.status()} ${await prec.text()}`)
+    if (((await prec.json()) as { mode: string }).mode === 'level') worksheetId = candidate
+  }
   if (!worksheetId) {
-    const created = await request.post(`/api/v2/skus/${skuId}/worksheets`, {
-      headers: AUTH, data: { model_label: label },
-    })
-    if (created.status() !== 201) throw new Error(`建複本 worksheet 失敗：${created.status()} ${await created.text()}`)
-    worksheetId = ((await created.json()) as { worksheet_id: string }).worksheet_id
+    const created = await request.post(`/api/v2/worksheets/${demoWorksheetId}/clone`, { headers: AUTH, data: {} })
+    if (created.status() !== 200 && created.status() !== 201) throw new Error(`另存複本 worksheet 失敗：${created.status()} ${await created.text()}`)
+    worksheetId = ((await created.json()) as { new_worksheet_id: string }).new_worksheet_id
   }
 
   const rows = buildGoldenRows(vocab)

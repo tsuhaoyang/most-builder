@@ -333,7 +333,7 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
       {loaded && mode === 'level' && (
         <div data-testid="prec-level-note" className="text-xs bg-amber-50 border border-amber-200 rounded px-2 py-1 text-amber-900">
           {t('levelSystem.prec.levelNote')}
-          {deriveIssue && <div data-testid="prec-derive-issue" className="mt-0.5">{t('levelSystem.prec.deriveIssue', { code: deriveIssue })}</div>}
+          {deriveIssue && <div data-testid="prec-derive-issue" className="mt-0.5" title={deriveIssue}>{t('levelSystem.prec.deriveIssue')}</div>}
         </div>
       )}
       {loaded && autoGroups > 0 && <div data-testid="prec-auto-groups" className="text-xs bg-sky-50 border border-sky-200 rounded px-2 py-1 text-sky-900">{t('levelSystem.prec.autoGroups', { count: autoGroups })}</div>}

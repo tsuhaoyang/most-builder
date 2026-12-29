@@ -40,7 +40,7 @@ const errorsZh: ErrorCatalog = {
   },
   UNAUTHORIZED: '尚未登入或身分驗證失敗',
   CSRF_REJECTED: '請求來源檢查未通過，請重新整理頁面後再試',
-  USER_NOT_PROVISIONED: '尚未開通，請聯絡管理者',
+  USER_NOT_PROVISIONED: '尚未開通或已停用，請聯絡管理者',
   // ── 資源衝突（CONFLICT） ───────────────────────────────────────────────
   CONFLICT: {
     default: '資源衝突，操作無法完成',

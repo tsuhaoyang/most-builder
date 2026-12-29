@@ -70,7 +70,7 @@ async def test_login_trims_whitespace(sc):
 async def test_login_rejected_same_message(sc, emp):
     r = await _login(sc, emp)
     assert r.status_code == 401
-    assert r.json()["error"]["message"] == "尚未開通，請聯絡管理者"
+    assert r.json()["error"]["message"] == "尚未開通或已停用，請聯絡管理者"
     assert "set-cookie" not in r.headers
     assert (await sc.get("/api/v2/auth/me")).status_code == 401
 

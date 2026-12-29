@@ -1087,3 +1087,28 @@ test('步驟 3：真的沒有新物件（全是上一版沿用）時才說「都
   await openZoning(page, fake, () => [zobj('v-w', 'part', '線材', { carried: true, zone_id: 'z-pick' })])
   await expect(page.getByTestId('zoning-no-new')).toContainText('都沿用上一版')
 })
+
+test('步驟 3 沒有草稿：唯讀清單列出已寫入列的物件與所在區域；未指定標「未指定區域」且不勾完成', async ({ page }) => {
+  const fake = new FakeDistance()
+  fake.addVersion([{ code: 'Z-PICK-1', name: '料盒區', center: { x: 0, y: 40, z: 30 } }])
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('ws-step-3').click()
+  const list = page.getByTestId('zoning-ws-objects')
+  await expect(list).toContainText('這份工時表用到的物件與區域')
+  await expect(list.getByTestId('zoning-ws-object')).toHaveCount(1)
+  await expect(list.getByTestId('zoning-ws-object')).toContainText('螺絲')
+  await expect(list.getByTestId('zoning-ws-object-zone')).toHaveText('未指定區域')
+  await expect(page.getByTestId('ws-step-3-done')).toHaveCount(0)
+})
+
+test('步驟 3 沒有草稿：物件都已指定區域 → 清單顯示區域名稱，頁籤打勾', async ({ page }) => {
+  const fake = new FakeDistance()
+  fake.addVersion([{ code: 'Z-PICK-1', name: '料盒區', center: { x: 0, y: 40, z: 30 } }])
+  fake.assignments[VOCAB] = 'lv-1-Z-PICK-1'
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('ws-step-3').click()
+  await expect(page.getByTestId('zoning-ws-object-zone')).toHaveText('料盒區')
+  await expect(page.getByTestId('ws-step-3-done')).toBeVisible()
+})

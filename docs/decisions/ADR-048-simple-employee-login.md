@@ -23,7 +23,7 @@ Howard 的決定：現階段只要把每位使用者的工作區與權限分開�
 
 | 端點 | 行為 |
 |---|---|
-| `POST /login` `{employee_no}` | 驗 Origin（見 D6）。trim 後必須存在於 `app_users` 且 `is_active`；否則 401「尚未開通，請聯絡管理者」（不存在、停用、空字串同一訊息）。成功回 `{employee_no, roles, display_name, session_login:true}` 並設 cookie。非 simple 模式回 409。 |
+| `POST /login` `{employee_no}` | 驗 Origin（見 D6）。trim 後必須存在於 `app_users` 且 `is_active`；否則 401「尚未開通或已停用，請聯絡管理者」（不存在、停用、空字串同一訊息）。成功回 `{employee_no, roles, display_name, session_login:true}` 並設 cookie。非 simple 模式回 409。 |
 | `POST /logout` | 驗 D6 CSRF；清 cookie。只是用戶端登出，沒有伺服器端失效（見已知限制 6）。 |
 | `GET /me` | 目前身分；未登入、未開通、已停用一律 401。所有模式都可用（dev／gateway 回 `session_login:false`）。 |
 
@@ -35,11 +35,11 @@ Howard 的決定：現階段只要把每位使用者的工作區與權限分開�
 
 **D7 身分解析順序（simple 模式）**：`AUTH_DEV_USER`（非 production；e2e 相容）→ 簽章 cookie → 都沒有 401。**不讀 client 的 `X-Username`**。
 
-**D8 關閉 JIT**：simple 模式下，簽章合法但員編不在 `app_users`（例如登入後被刪）→ 403「尚未開通」，不自動建 viewer。gateway／verify 模式預設仍 JIT 建 viewer；新增 `DDM_AUTH_JIT=off` 可關閉（預設行為不變）。
+**D8 關閉 JIT**：simple 模式下，簽章合法但員編不在 `app_users`（例如登入後被刪）→ 403「尚未開通或已停用」，不自動建 viewer。gateway／verify 模式預設仍 JIT 建 viewer；新增 `DDM_AUTH_JIT=off` 可關閉（預設行為不變）。
 
 **D8b 錯誤信封**：simple 模式 401（`UNAUTHORIZED`）、CSRF 403（`CSRF_REJECTED`）、未開通 403（`USER_NOT_PROVISIONED`）都用 DomainError 家族（ADR-034 信封）；ErrorCode 與前端 `errorCodes.ts`、i18n 兩語同步新增。其他模式的裸 `HTTPException` 不動。
 
-**D9 前端**：`AuthGate` 先打 `/auth/me`，401 顯示登入頁（員編輸入框、「登入」、說明、失敗訊息「尚未開通，請聯絡管理者」）。頁首常駐員編與角色，cookie 登入時多一個「登出」（清 cookie、清 query cache、整頁重載以清掉記憶體中的工時表情境）。已進入 App 後任何 API 回 401（session 過期）或 403 `USER_NOT_PROVISIONED`（登入後被移除開通；`/api/v2/auth/*` 自己的回應除外，以 URL pathname 判斷）→ 登入頁蓋在原畫面上，App 狀態（工時表與步驟）保留，重新登入後 query 重抓即回到原處。`AUTH_DEV_USER` 有值時 `/auth/me` 回 200，不會出現登入頁。
+**D9 前端**：`AuthGate` 先打 `/auth/me`，401 顯示登入頁（員編輸入框、「登入」、說明、失敗訊息「尚未開通或已停用，請聯絡管理者」）。頁首常駐員編與角色，cookie 登入時多一個「登出」（清 cookie、清 query cache、整頁重載以清掉記憶體中的工時表情境）。已進入 App 後任何 API 回 401（session 過期）或 403 `USER_NOT_PROVISIONED`（登入後被移除開通；`/api/v2/auth/*` 自己的回應除外，以 URL pathname 判斷）→ 登入頁蓋在原畫面上，App 狀態（工時表與步驟）保留，重新登入後 query 重抓即回到原處。`AUTH_DEV_USER` 有值時 `/auth/me` 回 200，不會出現登入頁。
 
 **D10 啟動警告**：`startup_checks.warn_if_identity_config_insecure()` 在 simple 模式發 WARNING（無密碼、身分自己宣告、只適合內網）；以下在同一處拒絕啟動（RuntimeError）：production 缺 `DDM_SESSION_SECRET`、密鑰不足 32 bytes、`AUTH_DEV_USER` 有值而 `ENV` 不是明確的 `development`（否則等於免登入後門）。所有入口本來就必須呼叫它（`test_startup_security.py` 掃描）。
 

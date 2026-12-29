@@ -13,7 +13,7 @@ test('401 → 登入頁；未開通顯示訊息；登入成功進入 App，頁�
   await page.route('**/api/v2/auth/login', async r => {
     const body = JSON.parse(r.request().postData() ?? '{}') as { employee_no?: string }
     if (body.employee_no === 'E1001') { loggedIn = true; return r.fulfill({ json: ME }) }
-    return r.fulfill({ status: 401, json: { error: { code: 'UNAUTHORIZED', message: '尚未開通，請聯絡管理者' } } })
+    return r.fulfill({ status: 401, json: { error: { code: 'UNAUTHORIZED', message: '尚未開通或已停用，請聯絡管理者' } } })
   })
   await page.route('**/api/v2/me', r => r.fulfill({ json: { employee_no: 'E1001', roles: ['analyst'], plant_code: null, level: 1, locale: 'zh-TW' } }))
 
@@ -25,7 +25,7 @@ test('401 → 登入頁；未開通顯示訊息；登入成功進入 App，頁�
 
   await login.getByLabel('員工編號').fill('NOBODY')
   await login.getByRole('button', { name: '登入' }).click()
-  await expect(login.getByRole('alert')).toHaveText('尚未開通，請聯絡管理者')
+  await expect(login.getByRole('alert')).toHaveText('尚未開通或已停用，請聯絡管理者')
 
   await login.getByLabel('員工編號').fill(' E1001 ')
   await login.getByRole('button', { name: '登入' }).click()
