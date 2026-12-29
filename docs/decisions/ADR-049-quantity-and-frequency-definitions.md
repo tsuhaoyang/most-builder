@@ -172,3 +172,9 @@
 - **T4**：缺目的地的一般移動（GM）標「無距離」時，**儲存不擋**；該列在「確認寫入」與核准時視為缺距離而被擋下。批量「標此動作無距離」只標符合條件的列（原地動作，或已有目的地者），其餘列保持勾選並說明原因。
 - **T0（IE 對照授權資料卡）、T5（ADR-045 Q2／Q3，與 LB 決定）、T6（ai_service 回報何時轉交）仍待 Howard。**
 - 實作順序：A1 文案統一 → A2 預填涵蓋所有動作類型（A5 測試）→ B1＋B3＋B4＋B5 無距離限制 → AI 緩解 → A3＋A4（規則與審核畫面）。A6 與 B2 不排。
+
+## 追記（2026-12-29，A1、A2 已實作，依審查建議，Howard 授權）
+
+- **A1 已實作**：三種量的白話名稱統一（zh-TW／en 對稱，key 名不動）。整句乘數 `frequency` 一律叫「這一句做幾次」（en：Times this sentence is done），包含欄位標題、輸入框、aria、成功／失敗訊息、Excel 預填說明、LB 檢查與匯出錯誤文案；slot 重複 `repeat_count` 叫「同一次拿住，動作重複幾次」（en：Repeats within one grasp），提示為「例如拿一次起子，鎖 8 顆；只乘這個動作，不乘拿取與放回」。Excel 匯入欄位對應裡的「次數」是 Excel 欄名，不改。
+- **A2 已實作**：`QUANTITY_PREFILL_TYPES` 移除，規則 2 對所有動作類型預填 `frequency`。見 ADR-037 D6 追記。
+- **A5 部分完成**：`tests/unit/test_excel_quantity.py` 與前端 e2e 已更新（controlled_move 預填、不確定仍留空）；「一次拿 N 個」「用 X 鎖 N 顆」屬 A3，未做。

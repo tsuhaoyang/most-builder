@@ -54,12 +54,35 @@ def test_rule_4_sentence_number_differs_from_excel():
     assert (f, q["rule"], q["applied"], q["reason"]) == (1, "4", False, "sentence_quantity_differs")
 
 
-def test_rule_2_no_count_word_applies_to_process_and_move_place_only():
+def test_rule_2_no_count_word_applies_to_every_action_type():
+    """ADR-049 A2：整句重複預填到所有動作類型（含 acquire），一律寫 frequency。"""
     r = _result("拿起螺絲鎖到主板", [("acquire", "螺絲"), ("process", "螺絲"), ("move_place", "主板")])
     out = _apply(r, 4)
-    assert [f for f, _q in out] == [1, 4, 4]
-    assert out[0][1] == {"excel": 4, "rule": "2", "applied": False, "reason": "other_motion_not_applied"}
-    assert all(q["rule"] == "2" for _f, q in out)
+    assert [f for f, _q in out] == [4, 4, 4]
+    assert all(q == {"excel": 4, "rule": "2", "applied": True, "reason": None} for _f, q in out)
+
+
+@pytest.mark.parametrize("action_type", ["controlled_move", "acquire", "process", "move_place"])
+def test_rule_2_prefills_controlled_move_and_others(action_type):
+    """舊行為：controlled_move（Tighten／Press）走規則 4「no_process_or_move_place」；現在預填。"""
+    r = _result("按壓排線", [(action_type, "排線")])
+    ((f, q),) = _apply(r, 3)
+    assert (f, q["rule"], q["applied"], q["reason"]) == (3, "2", True, None)
+
+
+def test_rule_2_does_not_write_repeat_count():
+    r = _result("按壓排線", [("controlled_move", "排線")])
+    parsed = drafts_from_parse(r, text="x", hand=None, wi_group=None, ai_status="rule_based")
+    ((p),) = apply_excel_quantity(parsed, r, 3)
+    assert p.item.content.frequency == 3
+
+
+def test_rule_2_row_without_planned_action_stays_blank():
+    r = _result("拿起螺絲", [("acquire", "螺絲")])
+    parsed = drafts_from_parse(r, text="x", hand=None, wi_group=None, ai_status="rule_based")
+    parsed[0].snapshot["action_id"] = "missing"
+    ((p),) = apply_excel_quantity(parsed, r, 2)
+    assert p.item.content.frequency == 1 and p.snapshot["quantity"]["rule"] == "4"
 
 
 def test_rule_3_ai_expanded_into_n_motions_of_the_same_object():
@@ -69,6 +92,21 @@ def test_rule_3_ai_expanded_into_n_motions_of_the_same_object():
     assert {q["rule"] for _f, q in out} == {"3"} and {q["reason"] for _f, q in out} == {"ai_expanded"}
 
 
+@pytest.mark.parametrize("obj", ["排線", None])
+def test_rule_3_n_same_type_motions_with_or_without_object_text(obj):
+    """N² 防護：同類型 motion 剛好 N 個（含沒有物件文字）→ 規則 3，不再乘 N。"""
+    r = _result("按壓排線", [("controlled_move", obj)] * 3)
+    out = _apply(r, 3)
+    assert [f for f, _q in out] == [1, 1, 1]
+    assert {(q["rule"], q["applied"], q["reason"]) for _f, q in out} == {("3", False, "ai_expanded")}
+
+
+def test_single_row_without_object_text_is_still_rule_2():
+    r = _result("按壓排線", [("controlled_move", None)])
+    ((f, q),) = _apply(r, 3)
+    assert (f, q["rule"], q["applied"]) == (3, "2", True)
+
+
 @pytest.mark.parametrize("bad", [2.5, -1, 0, "abc", float("nan")])
 def test_rule_4_excel_value_not_a_positive_integer(bad):
     r = _result("拿起螺絲", [("process", "螺絲")])
@@ -76,10 +114,11 @@ def test_rule_4_excel_value_not_a_positive_integer(bad):
     assert (f, q["rule"], q["reason"]) == (1, "4", "excel_quantity_invalid")
 
 
-def test_rule_4_no_process_motion_without_count_word():
-    r = _result("拿起螺絲", [("acquire", "螺絲")])
-    ((f, q),) = _apply(r, 2)
-    assert (f, q["rule"], q["reason"]) == (1, "4", "no_process_or_move_place")
+def test_rule_4_uncertain_sentence_still_blank():
+    """句中有數量詞但對不到物件：仍不預填（與動作類型無關）。"""
+    r = _result("按壓排線3次", [("controlled_move", "排線")])
+    ((f, q),) = _apply(r, 3)
+    assert (f, q["rule"], q["applied"]) == (1, "4", False)
 
 
 def test_quantity_does_not_change_the_cycle_hash():

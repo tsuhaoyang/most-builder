@@ -852,12 +852,13 @@ async def resequence_open_drafts(session: AsyncSession, worksheet_id: uuid.UUID,
 # Excel 的數量欄是權威；MOST 依序判斷歸屬並**預填**到草稿的 frequency（仍逐項審核，不自動落盤）。
 # 每列草稿的 parse_snapshot["quantity"] 記下：Excel 值、套用的規則、這一列有沒有套用、原因（畫面顯示依據，IE 可改）。
 #   規則 1：句中有數量詞且數字與 Excel 一致 → 套到物件對得上被修飾物件的 motion，其餘為 1。
-#   規則 2：句中沒有數量詞 → 整句重複：套到 process／move_place 類；其他類不套，標「未套用」。
+#   規則 2：句中沒有數量詞 → 整句重複：套到所有拆出動作的 motion（ADR-049 A2，不再限 process／move_place）；
+#           沒有對應拆解動作的列不套，標「未套用」。
 #   規則 3：AI 已把數量展開成同物件的 N 個 motion → 不套，標審核「AI 已展開成 N 個 motion」。
 #   規則 4：其他（對不到、多個候選、數字不一致、Excel 值不是正整數）→ 不猜，標審核。
 # 持工具時 QuantityPolicyV2 會改走 repeat_count；外部 AI 的 plan 沒有工具依賴，這裡一律預填 frequency。
+# A2 只寫 frequency（這一句做幾次），不寫 repeat_count；持工具的 repeat_count 由 IE 在編輯時自行決定。
 
-QUANTITY_PREFILL_TYPES = frozenset({"process", "move_place"})
 # 數量詞之後幾個字內出現物件名稱，視為修飾該物件（例「兩顆螺絲」）；遇到標點就停（不跨子句）
 _QTY_OBJECT_WINDOW = 4
 _CLAUSE_BREAK = re.compile(r"[，,。．；;、\n]")
@@ -942,6 +943,10 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
     for key in {(o, t) for o, t in zip(objects, types) if o}:
         if sum(1 for o, t in zip(objects, types) if (o, t) == key) == n:
             return note("3", set(), "ai_expanded")
+    # 沒有物件文字的列：同類型 motion 剛好 N 個也視為展開（否則 N 個再各乘 N 會變 N²）
+    for t in {t for o, t in zip(objects, types) if t and not o}:
+        if sum(1 for o2, t2 in zip(objects, types) if t2 == t and not o2) == n:
+            return note("3", set(), "ai_expanded")
 
     if counts:
         hits = [c for c in counts if c.value == n]
@@ -969,9 +974,8 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
         return note("4", set(), "quantity_target_unclear")
 
     # 規則 2：沒有數量詞＝整句重複
-    applied = {i for i, (_p, a) in enumerate(rows) if a is not None and a.action_type in QUANTITY_PREFILL_TYPES}
-    if not applied:
-        return note("4", set(), "no_process_or_move_place")
+    # ADR-049 A2：所有動作類型都預填「這一句做幾次」（frequency），不寫 repeat_count；拿不準的情況在上面已走規則 4
+    applied = {i for i, (_p, a) in enumerate(rows) if a is not None}
     return note("2", applied, "other_motion_not_applied")
 
 

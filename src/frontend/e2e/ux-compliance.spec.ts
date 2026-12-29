@@ -565,7 +565,7 @@ test.describe('§A-04 首頁 (ADR-039 U5)', () => {
 // ─── § C-01: 動作清單 12 欄 (UX spec §2.4) ───────────────────────────────────
 
 test.describe('§C-01 動作清單 12 欄表格結構 (checklist C-01)', () => {
-  test('C-01-2: WiWorkbench (wi tab) 有完整欄位含 Base TMU / Eff TMU / CT(秒) / 頻率 (C-01-2 已修)', async ({ page }) => {
+  test('C-01-2: WiWorkbench (wi tab) 有完整欄位含 Base TMU / Eff TMU / CT(秒) / 這一句做幾次 (C-01-2 已修)', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
     // ADR-021：wi tab 已無側欄入口，經「分析案件 → 編輯工時表」到達 — 驗證功能未回歸
@@ -582,7 +582,7 @@ test.describe('§C-01 動作清單 12 欄表格結構 (checklist C-01)', () => {
     await expect(tableHead.getByText('Base TMU')).toBeVisible()
     await expect(tableHead.getByText('Eff TMU')).toBeVisible()
     await expect(tableHead.getByText('CT(秒)')).toBeVisible()
-    await expect(tableHead.getByText('頻率')).toBeVisible()
+    await expect(tableHead.getByText('這一句做幾次')).toBeVisible()
   })
 })
 
@@ -1370,7 +1370,7 @@ test('步驟 2 手填用交錯句型列：GM／CM 欄位順序、摘要列、點
   await page.getByTestId('flow-seq').selectOption('CM')
   await expect.poll(order).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'M', 'to', 'X', 'I', 'A3'])
   const bar = page.getByTestId('summary-bar')
-  for (const label of ['動作類型', '使用手', '基礎 TMU', '頻率', '有效 TMU', 'CT (秒)', 'SIMO', '納入總時間', 'MI 語句']) {
+  for (const label of ['動作類型', '使用手', '基礎 TMU', '這一句做幾次', '有效 TMU', 'CT (秒)', 'SIMO', '納入總時間', 'MI 語句']) {
     await expect(bar).toContainText(label)
   }
   // ADR-040 V2：元件是可選的詞彙欄（會存檔）；CM 沒有「哪裡」欄

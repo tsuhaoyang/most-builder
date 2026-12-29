@@ -545,12 +545,16 @@ test('匯入草稿顯示 Excel 數量的預填依據', async ({ page }) => {
   fake.add({ cycle: GM, narrative: '鎖螺絲', frequency: 2 }, { source: 'imported',
     parse_snapshot: { complete: true, quantity: { excel: 2, rule: '2', applied: true, reason: null } } })
   fake.add({ cycle: GM, narrative: '拿螺絲' }, { source: 'imported',
-    parse_snapshot: { complete: true, quantity: { excel: 2, rule: '2', applied: false, reason: 'other_motion_not_applied' } } })
+    parse_snapshot: { complete: true, quantity: { excel: 2, rule: '4', applied: false, reason: 'quantity_target_unclear' } } })
+  // 舊 snapshot（ADR-049 前寫入）的原因碼仍要能讀、能顯示
+  fake.add({ cycle: GM, narrative: '按壓排線' }, { source: 'imported',
+    parse_snapshot: { complete: true, quantity: { excel: 2, rule: '4', applied: false, reason: 'no_process_or_move_place' } } })
   await install(page, fake)
   await enterWorkspace(page)
   const q = page.getByTestId('draft-quantity')
-  await expect(q.nth(0)).toContainText('Excel 數量 2：已預填（規則 2）')
-  await expect(q.nth(1)).toContainText('只套用到加工與放置類動作')
+  await expect(q.nth(0)).toContainText('Excel 數量 2：已預填「這一句做幾次」（規則 2）')
+  await expect(q.nth(1)).toContainText('看不出數量修飾哪個物件')
+  await expect(q.nth(2)).toContainText('（舊紀錄）沒有加工或放置類動作可套用')
 })
 
 
@@ -1177,7 +1181,7 @@ test('匯入欄位自動辨識：Operation／Time(s)／Qty 自動對應並標「
   await expect(page.getByTestId('auto-guess-seconds')).toBeVisible()
   // 改成不指定數量 → 顯示提示（不阻擋預覽）
   await colSel(page, '次數').selectOption('-1')
-  await expect(page.getByTestId('quantity-missing-hint')).toContainText('所有列的次數都會是 1')
+  await expect(page.getByTestId('quantity-missing-hint')).toContainText('所有列的「這一句做幾次」都會是 1')
   await page.getByRole('button', { name: '預覽' }).click()
   await expect(page.getByTestId('import-drafts-confirm')).toBeVisible()
   expect(fake.mapBody).toMatchObject({ column_map: { description: 0, seconds: 1 }, time_unit: 'sec' })
