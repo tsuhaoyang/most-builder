@@ -2101,6 +2101,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/worksheets/{worksheet_id}/rows/{row_id}/dismiss-hint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss Row Hint
+         * @description 「略過」數量提示（ADR-049 A4）：`repeat_suggestion`（用工具鎖 N 顆的重複建議）或 `object_count`（一次拿 N 個）。
+         *     記進這一列的解析快照，之後不再顯示；不改內容、不算人改過。重複略過不會重複記（`recorded=false`）。
+         */
+        post: operations["dismiss_row_hint_api_v2_worksheets__worksheet_id__rows__row_id__dismiss_hint_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/worksheets/{worksheet_id}/rows/{row_id}/events": {
         parameters: {
             query?: never;
@@ -4806,6 +4827,17 @@ export interface components {
              */
             template_id: string;
         };
+        /**
+         * RowDismissIn
+         * @description 「略過」數量提示（ADR-049 A4）。`code`：要略過的提示。
+         */
+        RowDismissIn: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "repeat_suggestion" | "object_count";
+        };
         /** RowEventOut */
         RowEventOut: {
             /** Stage */
@@ -4847,7 +4879,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_semantic_mismatch" | "ai_possible_duplicate";
+            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_semantic_mismatch" | "ai_possible_duplicate" | "repeat_suggestion" | "object_count";
             /**
              * Severity
              * @enum {string}
@@ -10531,6 +10563,42 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RowReviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dismiss_row_hint_api_v2_worksheets__worksheet_id__rows__row_id__dismiss_hint_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+                row_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RowDismissIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

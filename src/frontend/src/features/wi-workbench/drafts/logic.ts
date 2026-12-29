@@ -238,7 +238,8 @@ export function groupWorkRows(items: WorkRow[], visible: Set<string>): WorkGroup
 // ── 拆解備註（parse_snapshot.issues）：內部代碼不直接給人看 ──
 
 /** 不顯示的備註：只是系統內部標記，對審核的人沒有資訊（例：ai_candidate_preview 每一列 AI 草稿都有；ai_unknown_code 另有專用提示）。 */
-const HIDDEN_NOTES = new Set(['ai_candidate_preview', 'ai_unknown_code', 'ai_semantic_mismatch', 'ai_possible_duplicate'])
+const HIDDEN_NOTES = new Set(['ai_candidate_preview', 'ai_unknown_code', 'ai_semantic_mismatch', 'ai_possible_duplicate',
+  'repeat_suggestion', 'object_count'])
 /** 有白話說明的備註（i18n：workbench.drafts.note.<代碼>）。代碼可能帶「:位置」尾巴（例 `text_invalid:object`），比對只看前面。 */
 export const KNOWN_NOTES = [
   'no_motion_parsed', 'blank_from_import', 'cycle_invalid', 'ai_hand_hint_mismatch', 'ai_addon_truncated',
@@ -276,7 +277,7 @@ export function isChangedAfterCompute(i: IssueLike): boolean {
 }
 
 /** AI 拆解「需要確認」的提示（ADR-049 D6）：只提示、不擋確認（severity=hint）；人改過內容後端就不再回傳。 */
-export const AI_REVIEW_CODES = ['ai_semantic_mismatch', 'ai_possible_duplicate'] as const
+export const AI_REVIEW_CODES = ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count'] as const
 
 export function isAiReviewRow(r: { issues: readonly IssueLike[] }): boolean {
   return r.issues.some(i => (AI_REVIEW_CODES as readonly string[]).includes(i.code))
@@ -287,6 +288,34 @@ export function semanticMismatchCodes(issues: readonly IssueLike[]): string[] {
   const i = issues.find(x => x.code === 'ai_semantic_mismatch')
   const codes = ((i?.detail ?? {}) as { codes?: unknown }).codes
   return Array.isArray(codes) ? codes.filter((c): c is string => typeof c === 'string') : []
+}
+
+/** 「用工具鎖 N 顆」建議（ADR-049 A3／A4）：後端 `detail={n, slot, evidence}`；格式不對就當沒有。 */
+export interface RepeatSuggestionHint { n: number; slot: 'x4'; evidence: string }
+export function repeatSuggestionHint(issues: readonly IssueLike[]): RepeatSuggestionHint | null {
+  const d = (issues.find(x => x.code === 'repeat_suggestion')?.detail ?? {}) as { n?: unknown; slot?: unknown; evidence?: unknown }
+  return typeof d.n === 'number' && d.n >= 2 && d.slot === 'x4' ? { n: d.n, slot: 'x4', evidence: typeof d.evidence === 'string' ? d.evidence : '' } : null
+}
+
+/** 「一次拿 N 個」物件數量提示：只顯示，不改任何值。 */
+export function objectCountHint(issues: readonly IssueLike[]): { n: number; evidence: string } | null {
+  const d = (issues.find(x => x.code === 'object_count')?.detail ?? {}) as { n?: unknown; evidence?: unknown }
+  return typeof d.n === 'number' && d.n >= 2 ? { n: d.n, evidence: typeof d.evidence === 'string' ? d.evidence : '' } : null
+}
+
+type DraftContentLike = Record<string, unknown> & { cycle?: Record<string, unknown> | null }
+
+/** 「採用」：把建議那一格（X＝鎖附）的 repeat_count 設成 N，其他不動；之後由後端引擎重算 TMU。那一格沒有 x_code 時原樣回傳。 */
+export function adoptRepeatContent<T extends DraftContentLike>(content: T, hint: RepeatSuggestionHint): T {
+  const cycle = (content.cycle ?? {}) as Record<string, unknown>
+  const slot = (cycle[hint.slot] ?? {}) as Record<string, unknown>
+  if (!slot.x_code) return content  // 那一格沒有選「鎖附」等動作代碼：沒東西可重複，原樣回傳
+  return { ...content, cycle: { ...cycle, [hint.slot]: { ...slot, repeat_count: hint.n } } }
+}
+
+/** 「不採用，改成這一句做 N 次」：只改 frequency（這一句做幾次）。 */
+export function frequencyContent<T extends DraftContentLike>(content: T, n: number): T {
+  return { ...content, frequency: n }
 }
 
 /** 畫面上要顯示成標籤的問題：從沒算過的不掛標籤（確認時系統會算，別讓每一列都掛藍標）。 */

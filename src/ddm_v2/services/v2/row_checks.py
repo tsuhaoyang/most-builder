@@ -11,6 +11,8 @@
 | `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」）。GM 沒有「到哪裡」時 `field=to_vocab_id`（畫面顯示「待補：到哪裡」，ADR-043 D4）。**GM 缺「到哪裡」又標「此動作無距離」不算標過**（ADR-049 D5／T4：無距離＝真實 A0，手不移動）：同樣回 `field=to_vocab_id`、`reason=to_missing`；CM 原地動作與已有目的地的 GM 照舊可標。草稿存檔不擋，確認寫入與核准才擋（核准 gate 與清單待辦數共用 `no_distance_invalid`／`distance_unmarked_clause`） |
 | `ai_semantic_mismatch` | hint | AI 選的 code 與原句語意不符（規則表 `ai_integration/semantic_guard.py`，初始只有 `m_teartape`）；只提示、不擋確認；人改過就不再顯示（ADR-049 D6） |
 | `ai_possible_duplicate` | hint | 同一句相鄰兩個 motion 內容完全相同；只提示、不刪、不擋確認；人改過就不再顯示（ADR-049 D6） |
+| `repeat_suggestion` | hint | 句子寫「用工具鎖 N 顆」且拆解有一個動作選了「鎖附」（X 格）：建議把那一格重複 N 次（`detail={n, slot, evidence}`）。只提示，採用要人按；人改過或按「略過」就不再顯示（ADR-049 A3／A4） |
+| `object_count` | hint | 句子寫「一次拿 N 個」：物件數量不乘工時（`detail={n, evidence}`）。只提示；人改過或按「知道了」就不再顯示（ADR-049 A3／A4） |
 | `compute_stale` | auto | 待確認草稿有位置但沒算過，或上次計算的輸入指紋 ≠ 現在（確認時系統自動重算） |
 
 已寫入的工時表列：`object_not_zoned`、`distance_missing` 只在 `distance_check_required`（經新工作區寫入過）時檢查，
@@ -234,6 +236,49 @@ class AiPossibleDuplicate:
         return Issue(self.code, self.severity, "cycle")
 
 
+def _dismissed(row: RowView, key: str) -> bool:
+    return key in ((row.parse_snapshot or {}).get("dismissed") or [])
+
+
+def _snapshot_suggestion(row: RowView, key: str) -> dict[str, Any] | None:
+    """解析時記的數量建議（`parse_snapshot[key]`）；型別不可信（JSONB），n 不是 2 以上的整數就當沒有。"""
+    sug = (row.parse_snapshot or {}).get(key)
+    if not isinstance(sug, dict) or not isinstance(sug.get("n"), int) or isinstance(sug.get("n"), bool) or sug["n"] < 2:
+        return None
+    return sug
+
+
+class RepeatSuggestion:
+    """句子寫「用工具鎖 N 顆」：建議把「鎖附」那一格重複 N 次（ADR-049 A3）。只提示，不擋確認。
+
+    `human_edited`（改了任何欄位，含採用、改成這一句做 N 次）或按過「略過」就不再提示。"""
+
+    code, severity = "repeat_suggestion", "hint"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        if row.kind != "draft" or row.human_edited or _dismissed(row, self.code):
+            return None
+        sug = _snapshot_suggestion(row, "repeat_suggestion")
+        if sug is None or not isinstance(sug.get("slot"), str):
+            return None
+        return Issue(self.code, self.severity, "cycle",
+                     {"n": sug["n"], "slot": sug["slot"], "evidence": str(sug.get("evidence") or "")[:200]})
+
+
+class ObjectCount:
+    """句子寫「一次拿 N 個」：這是物件數量，不乘工時（ADR-049 A3）。只提示，不擋確認。"""
+
+    code, severity = "object_count", "hint"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        if row.kind != "draft" or row.human_edited or _dismissed(row, self.code):
+            return None
+        sug = _snapshot_suggestion(row, "object_count")
+        if sug is None:
+            return None
+        return Issue(self.code, self.severity, None, {"n": sug["n"], "evidence": str(sug.get("evidence") or "")[:200]})
+
+
 class DistanceMissing:
     code, severity = "distance_missing", "block"
 
@@ -274,7 +319,8 @@ class ComputeStale:
 
 # 順序＝畫面上的顯示順序（先擋下，再自動，最後提示）
 SPECIFICATIONS: tuple[Specification, ...] = (ParseIncomplete(), AiUnknownCode(), ObjectNotZoned(), DistanceMissing(),
-                                            ComputeStale(), AiSemanticMismatch(), AiPossibleDuplicate())
+                                            ComputeStale(), AiSemanticMismatch(), AiPossibleDuplicate(), RepeatSuggestion(),
+                                            ObjectCount())
 
 
 def checks(row: RowView, ctx: CheckContext, specs: Sequence[Specification] = SPECIFICATIONS) -> list[Issue]:

@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, get_args
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ddm_v2.errors.registry import ErrorCode
+from ddm_v2.exceptions import ConflictError
 from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
+from ddm_v2.schemas.v2.wi_draft import DismissableHint
 from ddm_v2.services.v2 import row_checks as rc
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.wi_draft_service import draft_source_texts
@@ -35,6 +38,13 @@ class NothingToReview(Exception):
 
     def __init__(self) -> None:
         super().__init__("這一列沒有需要核對的代碼")
+
+
+class NoSuchHint(ConflictError):
+    """這一列沒有這個可略過的數量提示（409，DomainError 家族，由全域處理器轉信封）。"""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"這一列沒有可略過的提示：{code}", detail={"code": ErrorCode.CONFLICT})
 
 
 # 「已核對」寫進處理紀錄的欄位名：`row_checks.substantive_edits` 把它算成人看過並處理（與改內容同等）
@@ -204,6 +214,46 @@ async def review_ai_unknown_code(session: AsyncSession, worksheet_id: uuid.UUID,
     await rr.record(session, row_id=row_id, worksheet_id=worksheet_id, stage="human_edit", outcome="done", actor=actor,
                     changes={REVIEWED_AI_UNKNOWN_CODE: [False, True]}, detail={"fields": [REVIEWED_AI_UNKNOWN_CODE]},
                     touch_stage=False)
+    # 人動過這一列：重新解析同一個 Excel 列時不再整列取代（add_parsed_drafts 以 updated_by 判斷）
+    d.updated_by = actor
+    d.updated_at = datetime.now(timezone.utc)
+    return True
+
+
+DISMISSABLE_HINTS: tuple[str, ...] = get_args(DismissableHint)
+
+
+async def dismiss_hint(session: AsyncSession, worksheet_id: uuid.UUID, row_id: uuid.UUID, code: str, *,
+                       actor: str) -> bool:
+    """「略過」數量提示（ADR-049 A4）：把提示代碼記進 `parse_snapshot.dismissed`，之後該列不再顯示這個提示。
+
+    與「已核對」（`review_ai_unknown_code`）的差別：略過**不算**人改過內容——不寫 `changes`，所以不會讓
+    `ai_unknown_code` 被放行，也不會讓其他提示（`ai_semantic_mismatch` 等）一併消失。處理紀錄只留一筆 detail。
+    略過會算「人動過這一列」（`updated_by`）：同一個 Excel 列重新解析時不再取代這一列。
+    回傳 True＝這次新記錄；False＝早已略過（冪等）。只有草稿、且快照真的有這個建議才能略過；沒有該建議 → `NoSuchHint`（409）。
+    """
+    from ddm_v2.services.v2 import wi_draft_service as wd
+
+    if code not in DISMISSABLE_HINTS:
+        raise NoSuchHint(code)
+    await wd.get_editable_worksheet(session, worksheet_id)
+    d = (await session.execute(select(WiDraftRow).where(WiDraftRow.id == row_id, WiDraftRow.worksheet_id == worksheet_id)
+                               .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+    if d is None:
+        raise RowNotFound(f"{worksheet_id}/{row_id}")
+    await wd.get_editable_worksheet(session, worksheet_id)
+    if d.status == "committed":
+        raise wd.DraftStateConflict("已寫入工時表的列不能略過提示")
+    snap = dict(d.parse_snapshot or {})
+    if not isinstance(snap.get(code), dict):
+        raise NoSuchHint(code)
+    dismissed = [x for x in (snap.get("dismissed") or []) if isinstance(x, str)]
+    if code in dismissed:
+        return False
+    snap["dismissed"] = [*dismissed, code]
+    d.parse_snapshot = snap
+    await rr.record(session, row_id=row_id, worksheet_id=worksheet_id, stage="human_edit", outcome="done", actor=actor,
+                    detail={"dismissed_hint": code}, touch_stage=False)
     # 人動過這一列：重新解析同一個 Excel 列時不再整列取代（add_parsed_drafts 以 updated_by 判斷）
     d.updated_by = actor
     d.updated_at = datetime.now(timezone.utc)

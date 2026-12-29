@@ -12,6 +12,7 @@ GET    /api/v2/worksheets/{worksheet_id}/work-rows       步驟 4 統一列表�
 POST   /api/v2/worksheets/{worksheet_id}/work-rows/confirm  確認全部未確認的列並寫入工時表（ADR-041 §1）
 GET    /api/v2/worksheets/{worksheet_id}/rows/{row_id}/events  一列的處理紀錄
 POST   /api/v2/worksheets/{worksheet_id}/rows/{row_id}/review  「已核對」：不認得的代碼人看過了（不必改內容）
+POST   /api/v2/worksheets/{worksheet_id}/rows/{row_id}/dismiss-hint  「略過」數量提示（ADR-049 A4）
 
 寫入檢查（W3，ADR-037 D3）：解析出的草稿不完整、而且 cycle 沒被人補過 → 「確認全部」回 409 `ROWS_BLOCKED`（`parse_incomplete`）；`DRAFT_INCOMPLETE` 只在寫入當下的第二道檢查才會出現。
 過期（ADR-037 D5）：寫入時的草稿若工時表改綁規則版本、或來源 Excel 列變了 → 409 `DRAFT_STALE`，
@@ -40,6 +41,7 @@ from ddm_v2.schemas.v2.wi_draft import (
     DraftObjectOut,
     DraftObjectsOut,
     NotSameIn,
+    RowDismissIn,
     RowEventsOut,
     RowReviewOut,
     WiDraftBlankFromImportIn,
@@ -487,6 +489,29 @@ async def review_row(
         raise NotFoundError("列不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "row",
                                                "row_id": str(row_id)}) from None
     except (NotEditable, svc.DraftStateConflict, wr.NothingToReview) as exc:
+        raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
+    return RowReviewOut(row_id=row_id, recorded=recorded)
+
+
+@router.post("/worksheets/{worksheet_id}/rows/{row_id}/dismiss-hint", response_model=RowReviewOut,
+             dependencies=[Depends(worksheet_access)])
+async def dismiss_row_hint(
+    worksheet_id: uuid.UUID,
+    row_id: uuid.UUID,
+    body: RowDismissIn,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    user: CurrentUser = Depends(require_role("analyst")),
+) -> RowReviewOut:
+    """「略過」數量提示（ADR-049 A4）：`repeat_suggestion`（用工具鎖 N 顆的重複建議）或 `object_count`（一次拿 N 個）。
+    記進這一列的解析快照，之後不再顯示；不改內容、不算人改過。重複略過不會重複記（`recorded=false`）。"""
+    try:
+        recorded = await wr.dismiss_hint(session, worksheet_id, row_id, body.code, actor=user.employee_no)
+    except WorksheetNotFound:
+        raise worksheet_not_found(worksheet_id) from None
+    except wr.RowNotFound:
+        raise NotFoundError("列不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "row",
+                                               "row_id": str(row_id)}) from None
+    except (NotEditable, svc.DraftStateConflict) as exc:
         raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
     return RowReviewOut(row_id=row_id, recorded=recorded)
 

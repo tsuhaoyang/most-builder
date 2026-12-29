@@ -176,7 +176,7 @@ async def _mark_confirmed(db_session, *draft_ids):
 def _result(drafts: list[CycleDraft], *, provenance: dict | None = None) -> ParseRunResult:
     """測試用的解析結果（只填 drafts_from_parse 會讀的欄位）。"""
     return ParseRunResult.model_construct(
-        run_id="", plan=SimpleNamespace(actions=[]), slot_candidates=[], drafts=drafts,
+        run_id="", plan=SimpleNamespace(actions=[], normalized_text="", source_text=""), slot_candidates=[], drafts=drafts,
         routing_status="review", routing_reasons=[], provenance=provenance or {}, source_revision=None,
     )
 
@@ -963,3 +963,144 @@ async def test_oversized_raw_response_is_replaced_by_a_marker(client, db_session
     run = await db_session.get(AiParseRun, uuid.UUID(body["ai"]["run_id"]))
     assert run.llm_raw_response["truncated"] is True and run.llm_raw_response["motions"] is None
     assert run.llm_raw_response["bytes"] > MAX_RAW_BYTES and run.llm_raw_response["motion_count"] == n
+
+
+# ═════════ ADR-049 A3／A4：數量建議（一次拿 N 個、用工具鎖 N 顆）═════════
+
+SCREW_FIX_CM = {
+    "hand": "RH", "seq_kind": "CM", "sub_activity": "Tighten screws", "object": "screws",
+    "slots": {"s0_A": None, "s1_B": None, "s2_G": "g_grasp", "s3": None, "s4": "x_screw_fix", "s5": None, "s6_A": None},
+}
+PICK_GM = {
+    "hand": "RH", "seq_kind": "GM", "sub_activity": "Pick up screws", "object": "screws",
+    "slots": {"s0_A": None, "s1_B": None, "s2_G": "g_grasp", "s3_A": None, "s4_B": None, "s5_P": None, "s6_A": None},
+}
+
+
+async def _hint_rows(client, ws_id, code):
+    rows = (await client.get(f"/api/v2/worksheets/{ws_id}/work-rows")).json()["items"]
+    return [(row, i) for row in rows for i in row["issues"] if i["code"] == code]
+
+
+async def test_repeat_suggestion_is_recorded_shown_as_hint_and_changes_nothing(client, db_session):
+    ws, body = await _sentence_with(client, db_session, "用起子鎖 8 顆螺絲", [SCREW_FIX_CM])
+    (item,) = body["items"]
+    snap = item["parse_snapshot"]
+    assert snap["repeat_suggestion"]["n"] == 8 and snap["repeat_suggestion"]["slot"] == "x4"
+    assert item["content"]["frequency"] == 1
+    assert (item["content"]["cycle"].get("x4") or {}).get("repeat_count") in (None, 1), "只建議，不自動套用"
+    ((row, issue),) = await _hint_rows(client, ws.id, "repeat_suggestion")
+    assert (issue["severity"], issue["detail"]["n"], issue["detail"]["slot"]) == ("hint", 8, "x4")
+
+
+async def test_adopting_sets_the_repeat_count_and_the_engine_tmu_follows(client, db_session):
+    ws, body = await _sentence_with(client, db_session, "用起子鎖 8 顆螺絲", [SCREW_FIX_CM])
+    (item,) = body["items"]
+    cycle = item["content"]["cycle"]
+    base = (await client.post("/api/v2/minimost/calculate", json=cycle)).json()
+    adopted = {**cycle, "x4": {**cycle["x4"], "repeat_count": 8}}
+    r = await client.patch(f"/api/v2/worksheet-drafts/{item['id']}", json={"content": {**item["content"], "cycle": adopted}})
+    assert r.status_code == 200, r.text
+    assert r.json()["content"]["cycle"]["x4"]["repeat_count"] == 8
+    after = (await client.post("/api/v2/minimost/calculate", json=adopted)).json()
+    assert after["total_tmu"] - base["total_tmu"] == pytest.approx(7 * 6)  # x_screw_fix 0.216 秒＝6 TMU，重複 8 次多 7 次
+    assert await _hint_rows(client, ws.id, "repeat_suggestion") == [], "人採用（改過內容）就不再顯示"
+    await _no_distance(db_session, ws.id)
+    r = await _confirm_all(client, ws.id)
+    assert r.status_code == 200, r.text
+    written = [x for x in (await client.get(f"/api/v2/worksheets/{ws.id}/work-rows")).json()["items"] if x["kind"] == "row"]
+    assert written[0]["total_tmu"] == pytest.approx(after["total_tmu"])
+
+
+async def test_use_the_sentence_n_as_frequency_instead_also_clears_the_hint(client, db_session):
+    ws, body = await _sentence_with(client, db_session, "用起子鎖 8 顆螺絲", [SCREW_FIX_CM])
+    (item,) = body["items"]
+    r = await client.patch(f"/api/v2/worksheet-drafts/{item['id']}", json={"content": {**item["content"], "frequency": 8}})
+    assert r.status_code == 200, r.text
+    assert await _hint_rows(client, ws.id, "repeat_suggestion") == []
+
+
+async def test_dismiss_is_recorded_idempotent_and_is_not_an_edit(client, db_session):
+    ws, body = await _sentence_with(client, db_session, "用起子鎖 8 顆螺絲", [SCREW_FIX_CM])
+    (item,) = body["items"]
+    url = f"/api/v2/worksheets/{ws.id}/rows/{item['id']}/dismiss-hint"
+    missing = await client.post(url, json={"code": "object_count"})
+    assert missing.status_code == 409, "沒有這個建議"
+    assert "沒有可略過的提示" in str(missing.json()) and "沒有需要核對的代碼" not in str(missing.json())
+    assert (await client.post(url, json={"code": "ai_unknown_code"})).status_code == 422
+    r = await client.post(url, json={"code": "repeat_suggestion"})
+    assert r.status_code == 200 and r.json()["recorded"] is True
+    assert (await client.post(url, json={"code": "repeat_suggestion"})).json()["recorded"] is False
+    assert await _hint_rows(client, ws.id, "repeat_suggestion") == []
+    d = next(x for x in await _drafts(client, ws.id) if x["id"] == item["id"])
+    assert d["parse_snapshot"]["dismissed"] == ["repeat_suggestion"]
+    assert d["content"] == item["content"], "略過不改內容"
+    ev = (await client.get(f"/api/v2/worksheets/{ws.id}/rows/{item['id']}/events")).json()["items"]
+    assert any(e["detail"].get("dismissed_hint") == "repeat_suggestion" and not e["changes"] for e in ev)
+    viewer = await _user(client, None)
+    assert (await client.post(url, json={"code": "repeat_suggestion"}, headers=viewer)).status_code in (403, 404)
+
+
+async def test_dismiss_does_not_count_as_a_human_edit_for_other_hints(client, db_session):
+    """略過數量提示不能順便放行 ai_unknown_code，也不能讓同一列的其他提示消失。"""
+    from ddm_v2.services.v2 import row_checks as rc
+
+    ws, body = await _sentence_with(client, db_session, "用起子鎖 8 顆螺絲", [SCREW_FIX_CM])
+    (item,) = body["items"]
+    await client.post(f"/api/v2/worksheets/{ws.id}/rows/{item['id']}/dismiss-hint", json={"code": "repeat_suggestion"})
+    assert await rc.substantive_edits(db_session, ws.id, [uuid.UUID(item["id"])]) == set()
+
+
+async def test_excel_quantity_is_left_blank_for_the_repeat_suggestion_and_for_pick_up_n(client, db_session):
+    port = _ContentPort({"motions": [SCREW_FIX_CM]})
+    _install(port)
+    ws, rs = await _seed_ws(db_session)
+    tag = uuid.uuid4().hex[:4]
+    rec = await _bound_import(db_session, ws.id, [{"_row": 1, "description": f"用起子鎖 8 顆螺絲 {tag}", "quantity": 8}])
+    await _tick_all(client, rec.id, rs.code)
+    (d,) = await _drafts(client, ws.id)
+    assert d["content"]["frequency"] == 1
+    q = d["parse_snapshot"]["quantity"]
+    assert (q["rule"], q["applied"], q["reason"]) == ("5", False, "repeat_suggested")
+    assert d["parse_snapshot"]["repeat_suggestion"]["n"] == 8
+
+    _install(_ContentPort({"motions": [PICK_GM]}))
+    ws2, rs2 = await _seed_ws(db_session)
+    rec2 = await _bound_import(db_session, ws2.id, [{"_row": 1, "description": f"一次拿 4 個螺絲 {tag}", "quantity": 4}])
+    await _tick_all(client, rec2.id, rs2.code)
+    (d2,) = await _drafts(client, ws2.id)
+    assert d2["content"]["frequency"] == 1
+    assert d2["parse_snapshot"]["object_count"]["n"] == 4
+    assert d2["parse_snapshot"]["quantity"]["reason"] == "object_count_not_frequency"
+    ((_row, issue),) = await _hint_rows(client, ws2.id, "object_count")
+    assert issue["severity"] == "hint" and issue["detail"]["n"] == 4
+    url = f"/api/v2/worksheets/{ws2.id}/rows/{d2['id']}/dismiss-hint"
+    assert (await client.post(url, json={"code": "object_count"})).json()["recorded"] is True
+    assert await _hint_rows(client, ws2.id, "object_count") == []
+
+
+async def test_reparse_keeps_a_dismissed_row_and_replaces_an_untouched_one(client, db_session):
+    from ddm_v2.models.v2.import_staging import ImportRow
+
+    _install(_ContentPort({"motions": [SCREW_FIX_CM]}))
+    ws, rs = await _seed_ws(db_session)
+    tag = uuid.uuid4().hex[:4]
+    rec = await _bound_import(db_session, ws.id, [{"_row": 1, "description": f"用起子鎖 8 顆螺絲 {tag}"},
+                                                   {"_row": 2, "description": f"用起子鎖 6 顆螺絲 {tag}"}])
+    await _tick_all(client, rec.id, rs.code)
+    first = await _drafts(client, ws.id)
+    assert len(first) == 2
+    dismissed = first[0]
+    await client.post(f"/api/v2/worksheets/{ws.id}/rows/{dismissed['id']}/dismiss-hint", json={"code": "repeat_suggestion"})
+    from ddm_v2.services.v2 import wi_draft_service as svc
+
+    for d in first:
+        row = await db_session.get(ImportRow, uuid.UUID(d["import_row_id"]))
+        await svc.add_parsed_drafts(db_session, ws.id, _result([COMPLETE]), text="x", hand=None, wi_group=None,
+                                    ai_status="rule_based", actor="IEC141289", import_row=row)
+    await db_session.commit()
+    second = {d["id"]: d for d in await _drafts(client, ws.id)}
+    assert dismissed["id"] in second and second[dismissed["id"]]["parse_snapshot"]["dismissed"] == ["repeat_suggestion"]
+    other = next(d for d in first if d["id"] != dismissed["id"])
+    assert other["id"] not in second, "沒人動過的被重新解析取代（建議跟著新結果重算）"
+    assert (await _hint_rows(client, ws.id, "repeat_suggestion")) == []

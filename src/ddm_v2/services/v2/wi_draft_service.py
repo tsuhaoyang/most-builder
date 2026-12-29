@@ -792,6 +792,7 @@ async def add_parsed_drafts(
             await session.delete(d)
         await session.flush()
     parsed = drafts_from_parse(result, text=text, hand=hand, wi_group=wi_group, ai_status=ai_status)
+    parsed = apply_quantity_suggestions(parsed, result)  # ADR-049 A3：只記建議，不改任何值
     if import_row is not None:
         parsed = apply_excel_quantity(parsed, result, excel_quantity)
     parsed = await link_parsed_objects(session, worksheet_id, parsed, result, ai_status=ai_status)
@@ -903,6 +904,69 @@ def _object_text(action: Any, labels: dict[str, Any]) -> str | None:
     return text or None
 
 
+_REPEAT_SLOT = "x4"
+_REPEAT_X_CODE = "x_screw_fix"  # 規則集唯一的「鎖附」代碼（X 格，固定秒數 0.216，repeat 整格乘）
+
+
+def _screw_fix_rows(parsed: list[ParsedDraft]) -> list[int]:
+    """cycle 的 X 格選了「鎖附」的草稿列索引。"""
+    out = []
+    for i, p in enumerate(parsed):
+        cyc = p.item.content.cycle
+        x4 = getattr(cyc, "x4", None)
+        if getattr(cyc, "seq", None) == "CM" and x4 is not None and x4.x_code == _REPEAT_X_CODE:
+            out.append(i)
+    return out
+
+
+def _has_tool_action(result: ParseRunResult) -> bool:
+    """拆解結果裡有動作帶「工具」角色（句子沒寫工具詞時的依據）。"""
+    for a in result.plan.actions:
+        role = (getattr(a, "roles", None) or {}).get("tool")
+        if role is not None and getattr(role, "text", None):
+            return True
+    return False
+
+
+def apply_quantity_suggestions(parsed: list[ParsedDraft], result: ParseRunResult) -> list[ParsedDraft]:
+    """ADR-049 A3：辨識句中的數量句型，只把建議記在 `parse_snapshot`，**不改 cycle、不改 frequency**。純函式。
+
+    - `object_count = {n, evidence}`：「一次拿 N 個」＝物件數量（不乘工時）。記在第一個「拿取」動作那一列（沒有拿取動作就不記）。
+    - `repeat_suggestion = {n, slot, evidence, tool}`：「用工具鎖 N 顆」且句子有工具詞、拆解結果剛好有一個動作選了
+      「鎖附」（X 格 `x_screw_fix`）→ 建議把那一格重複 N 次。slot 選 X：規則集裡「鎖附」只存在於 X 格
+      （M 的 `m_screw` 是「滑出螺絲」，不是鎖附）。有 0 個或多個鎖附動作（含 AI 展開成多個）就不確定，不給建議。
+    """
+    from ddm_v2.nlp.quantities import detect_object_count, detect_repeat_screws
+
+    if not parsed:
+        return parsed
+    text = result.plan.normalized_text or result.plan.source_text or ""
+    obj = detect_object_count(text)
+    rep = detect_repeat_screws(text, tool_in_plan=_has_tool_action(result))
+    if obj is None and rep is None:
+        return parsed
+    updates: dict[int, dict[str, Any]] = {}
+    if obj is not None:
+        # 沒有明確的「拿取」列就不記（不猜掛在哪一列）
+        actions = {a.action_id: a for a in result.plan.actions}
+        idx = next((i for i, p in enumerate(parsed)
+                    if getattr(actions.get(p.snapshot.get("action_id") or ""), "action_type", None) == "acquire"), None)
+        if idx is not None:
+            updates.setdefault(idx, {})["object_count"] = {"n": obj.n, "evidence": obj.evidence}
+    if rep is not None:
+        fix = _screw_fix_rows(parsed)
+        if len(fix) == 1:
+            updates.setdefault(fix[0], {})["repeat_suggestion"] = {
+                "n": rep.n, "slot": _REPEAT_SLOT, "evidence": rep.evidence, "tool": rep.tool,
+            }
+    if not updates:
+        return parsed
+    return [
+        ParsedDraft(item=p.item, candidates=p.candidates, snapshot={**p.snapshot, **updates.get(i, {})})
+        for i, p in enumerate(parsed)
+    ]
+
+
 def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_quantity: Any) -> list[ParsedDraft]:
     """依 ADR-037 D6 預填數量並在 snapshot 記依據。不改 cycle，只改 content.frequency。純函式。"""
     from ddm_v2.nlp.quantities import extract_item_counts
@@ -934,6 +998,13 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
 
     if not valid:
         return note("4", set(), "excel_quantity_invalid", n_value=raw_quantity)
+    # ADR-049 A3：句子寫「一次拿 N 個」（物件數量，不乘工時）或「用工具鎖 N 顆」（建議同一次拿住重複，要 IE 確認）時，
+    # Excel 數量不預填成 frequency，留空交 IE。物件數量與工具鎖附都只在 Excel 數量等於句中 N 時才走這條（不一致仍由規則 4 處理）。
+    if n is not None:
+        if any((p.snapshot.get("object_count") or {}).get("n") == n for p in parsed):
+            return note("5", set(), "object_count_not_frequency")
+        if any((p.snapshot.get("repeat_suggestion") or {}).get("n") == n for p in parsed):
+            return note("5", set(), "repeat_suggested")
     if excel_is_one:
         # Excel 寫 1，句子卻寫了別的數量：數字不一致，交 IE（規則 4）；一致或沒寫就不處理
         if any(c.value != 1 for c in counts) or (not counts and _LOOSE_COUNT.search(norm)):

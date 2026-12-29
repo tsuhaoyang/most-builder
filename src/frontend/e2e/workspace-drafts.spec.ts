@@ -105,8 +105,19 @@ class FakeDrafts {
     if (mism.length) out.push({ code: 'ai_semantic_mismatch', severity: 'hint', field: 'cycle', detail: { codes: mism } })
     if (snapIssues.includes('ai_possible_duplicate'))
       out.push({ code: 'ai_possible_duplicate', severity: 'hint', field: 'cycle', detail: {} })
+    // ADR-049 A3／A4：數量提示（hint）；人改過（PATCH）或略過後不再顯示，與後端同一個規則
+    const snap = d.parse_snapshot as { repeat_suggestion?: { n: number; slot: string; evidence: string }; object_count?: { n: number; evidence: string }; dismissed?: string[] } | null
+    if (snap && !this.edited.has(d.id)) {
+      if (snap.repeat_suggestion && !snap.dismissed?.includes('repeat_suggestion'))
+        out.push({ code: 'repeat_suggestion', severity: 'hint', field: 'cycle', detail: { ...snap.repeat_suggestion } })
+      if (snap.object_count && !snap.dismissed?.includes('object_count'))
+        out.push({ code: 'object_count', severity: 'hint', field: null, detail: { ...snap.object_count } })
+    }
     return out
   }
+
+  edited = new Set<string>()
+  dismissCalls: Array<{ id: string; code: string }> = []
 
   workRows() {
     const open = this.drafts.filter(d => d.status === 'pending' || d.status === 'confirmed')
@@ -185,6 +196,7 @@ function install(page: Page, fake: FakeDrafts) {
     if (patch && method === 'PATCH') {
       const d = fake.drafts.find(x => x.id === patch[1])!
       fake.patches.push(body())
+      fake.edited.add(d.id)
       d.content = body().content; d.status = 'pending'; d.confirmed_by = null; d.confirmed_at = null
       return json(route, d)
     }
@@ -252,6 +264,16 @@ function install(page: Page, fake: FakeDrafts) {
       if (!d) return err(route, 404, 'NOT_FOUND')
       fake.reviewedCalls.push(review[1])
       fake.reviewed.add(d.id)
+      return json(route, { row_id: d.id, recorded: true })
+    }
+    const dismiss = path.match(/^\/api\/v2\/worksheets\/[^/]+\/rows\/([^/]+)\/dismiss-hint$/)
+    if (dismiss && method === 'POST') {
+      const d = fake.drafts.find(x => x.id === dismiss[1])
+      if (!d) return err(route, 404, 'NOT_FOUND')
+      const code = body().code as string
+      fake.dismissCalls.push({ id: d.id, code })
+      const snap = (d.parse_snapshot ?? {}) as { dismissed?: string[] }
+      d.parse_snapshot = { ...snap, dismissed: [...(snap.dismissed ?? []), code] } as never
       return json(route, { row_id: d.id, recorded: true })
     }
     const events = path.match(/^\/api\/v2\/worksheets\/[^/]+\/rows\/([^/]+)\/events$/)
@@ -662,6 +684,52 @@ test('AI 拆解提示（ADR-049 D6）：語意不符與疑似重複顯示白話�
   await expect(page.getByTestId('work-filter-review')).toContainText('AI 拆解需要確認 (2)')
   await page.getByTestId('work-filter-review').click()
   await expect(rows).toHaveCount(2)
+})
+
+test('數量提示（ADR-049 A4）：用工具鎖 N 顆顯示三個鈕（採用／改成這一句做 N 次／略過），一次拿 N 個只提示可「知道了」；處理過就不再顯示', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const CM_FIX = { seq: 'CM', rule_set_code: 'MINIMOST_FACTORY_V2', x4: { x_code: 'x_screw_fix', x_seconds: 0 } }
+  const snap = (extra: Record<string, unknown>) => ({ complete: true, issues: ['ai_candidate_preview'], ...extra }) as never
+  const sug = { n: 8, slot: 'x4', evidence: '用起子鎖 8 顆', tool: '起子' }
+  fake.add({ cycle: CM_FIX, narrative: '鎖附螺絲', frequency: 12 }, { source: 'ai_service', parse_snapshot: snap({ repeat_suggestion: sug }) })
+  fake.add({ cycle: CM_FIX, narrative: '鎖附螺絲' }, { source: 'ai_service', parse_snapshot: snap({ repeat_suggestion: sug }) })
+  fake.add({ cycle: CM_FIX, narrative: '鎖附螺絲' }, { source: 'ai_service', parse_snapshot: snap({ repeat_suggestion: sug }) })
+  fake.add({ cycle: GM, narrative: '拿螺絲' }, { source: 'ai_service', parse_snapshot: snap({ object_count: { n: 4, evidence: '一次拿 4 個' } }) })
+  await install(page, fake)
+  await enterWorkspace(page)
+  const rows = page.getByTestId('draft-row')
+  const first = rows.nth(0)
+  await expect(first.getByTestId('draft-repeat-suggestion')).toContainText('句子寫「用起子鎖 8 顆」，可能是拿一次工具、鎖 8 顆。要把「鎖附」重複 8 次嗎？')
+  await expect(first.getByTestId('repeat-adopt')).toHaveText('採用：「鎖附」重複 8 次')
+  await expect(first.getByTestId('repeat-as-frequency')).toHaveText('不採用，將目前的 12 次改成 8 次')  // 已有不同值：顯示目前值
+  await expect(rows.nth(1).getByTestId('repeat-as-frequency')).toHaveText('不採用，改成這一句做 8 次')
+  await expect(first.getByTestId('repeat-skip')).toHaveText('略過')
+  await expect(first.getByTestId('work-issue-repeat_suggestion')).toBeVisible()
+  await expect(rows.nth(3).getByTestId('draft-object-count')).toContainText('這一句是一次拿 4 個（物件數量')
+  await expect(rows.nth(3).getByTestId('repeat-adopt')).toHaveCount(0)
+  // 只提示：不算待處理；進「AI 拆解需要確認」篩選
+  await expect(page.getByTestId('work-filter-todo')).toContainText('(0)')
+  await expect(page.getByTestId('work-filter-review')).toContainText('AI 拆解需要確認 (4)')
+  // 採用：只把 X 格的 repeat_count 設成 N，其他不動；提示消失
+  await first.getByTestId('repeat-adopt').click()
+  await expect.poll(() => fake.patches.length).toBe(1)
+  expect(fake.patches[0]).toMatchObject({ content: { cycle: { seq: 'CM', x4: { x_code: 'x_screw_fix', repeat_count: 8 } } } })
+  await expect(rows.nth(0).getByTestId('draft-repeat-suggestion')).toHaveCount(0)
+  // 不採用，改成這一句做 N 次：只改 frequency
+  await rows.nth(1).getByTestId('repeat-as-frequency').click()
+  await expect.poll(() => fake.patches.length).toBe(2)
+  expect(fake.patches[1]).toMatchObject({ content: { frequency: 8 } })
+  expect((fake.patches[1].content as { cycle: { x4: Record<string, unknown> } }).cycle.x4.repeat_count).toBeUndefined()
+  // 略過：只記下來（不改內容）
+  await rows.nth(2).getByTestId('repeat-skip').click()
+  await expect.poll(() => fake.dismissCalls).toEqual([{ id: 'd3', code: 'repeat_suggestion' }])
+  expect(fake.patches.length).toBe(2)
+  await expect(page.getByTestId('draft-repeat-suggestion')).toHaveCount(0)
+  // 知道了
+  await page.getByTestId('object-count-ack').click()
+  await expect.poll(() => fake.dismissCalls.at(-1)).toEqual({ id: 'd4', code: 'object_count' })
+  await expect(page.getByTestId('draft-object-count')).toHaveCount(0)
+  await expect(page.getByTestId('work-filter-review')).toContainText('AI 拆解需要確認 (0)')
 })
 
 test('拆解備註：已知代碼轉白話（帶位置尾巴也認得），不認得的歸「其他備註」，不顯示代碼', async ({ page }) => {
