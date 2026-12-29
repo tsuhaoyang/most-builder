@@ -505,7 +505,7 @@ test('整份上傳：上傳（綁工時表）→ 欄位對應 → 開始解析 �
 
 test('篩選與批量：待處理／人改過；勾選後標「此動作無距離」（ADR-041 §2.6）', async ({ page }) => {
   const fake = new FakeDrafts()
-  const a = fake.add({ cycle: GM, narrative: '甲' })
+  const a = fake.add({ cycle: GM, narrative: '甲', to_vocab_id: 'v-place' })
   const b = fake.add({ cycle: GM, narrative: '乙' })
   fake.add({ cycle: GM, narrative: '丙' })
   fake.extraIssues[a.id] = [{ code: 'distance_missing', severity: 'block', field: 'distance_status', detail: {} }]
@@ -524,6 +524,63 @@ test('篩選與批量：待處理／人改過；勾選後標「此動作無距�
   await page.getByTestId('work-batch-no-distance').click()
   await expect(page.getByTestId('draft-msg')).toContainText('已把 1 列標成「此動作無距離」')
   expect(fake.patches[0].content).toMatchObject({ narrative: '甲', distance_status: 'not_applicable' })
+
+  expect(fake.patches).toHaveLength(1)
+})
+
+test('批量「無距離」只標符合條件的列：缺「到哪裡」的 GM 保持勾選並說明；CM 原地動作可標（ADR-049 T4）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const cm = { seq: 'CM', rule_set_code: 'MINIMOST_FACTORY_V2', a0: { reach_cm: 5 }, g2: { g_code: 'g_simple' },
+    m3: { m_components: [{ verb_code: 'm_push', distance_cm: 12 }] } }
+  fake.add({ cycle: GM, narrative: '有目的地', to_vocab_id: 'v-place' })
+  fake.add({ cycle: GM, narrative: '缺目的地甲' })
+  fake.add({ cycle: GM, narrative: '缺目的地乙' })
+  fake.add({ cycle: cm, narrative: '原地推' })
+  await install(page, fake)
+  await enterWorkspace(page)
+  const btn = page.getByTestId('work-batch-no-distance')
+  const rows = page.getByTestId('draft-row')
+  await expect(btn).toHaveAttribute('title', /手不移動（原地操作），不需要算距離/)
+
+  // 只勾缺目的地的列：鈕停用，旁邊說明有幾列、怎麼辦
+  await rows.nth(1).getByTestId('work-pick').check()
+  await expect(btn).toBeDisabled()
+  await expect(page.getByTestId('no-distance-blocked')).toContainText('有 1 列還沒有「到哪裡」，沒辦法標無距離')
+  await expect(page.getByTestId('no-distance-blocked')).toContainText('把「到哪裡」選成和「從哪裡」一樣')
+
+  // 四列全勾：只標 2 列（有目的地的 GM、CM），2 列缺目的地的保持勾選
+  await rows.nth(0).getByTestId('work-pick').check()
+  await rows.nth(2).getByTestId('work-pick').check()
+  await rows.nth(3).getByTestId('work-pick').check()
+  await expect(btn).toBeEnabled()
+  await expect(page.getByTestId('no-distance-blocked')).toContainText('有 2 列還沒有「到哪裡」')
+  await btn.click()
+  await expect(page.getByTestId('draft-msg')).toContainText('已把 2 列標成「此動作無距離」')
+  await expect(page.getByTestId('draft-msg')).toContainText('有 2 列還沒有「到哪裡」')
+  expect(fake.patches.map(p => (p.content as { narrative: string }).narrative)).toEqual(['有目的地', '原地推'])
+  expect(fake.patches.every(p => (p.content as { distance_status: string }).distance_status === 'not_applicable')).toBe(true)
+  await expect(rows.nth(1).getByTestId('work-pick')).toBeChecked()
+  await expect(rows.nth(2).getByTestId('work-pick')).toBeChecked()
+  await expect(rows.nth(0).getByTestId('work-pick')).not.toBeChecked()
+  await expect(rows.nth(3).getByTestId('work-pick')).not.toBeChecked()
+  await expect(btn).toBeDisabled()
+})
+
+test('抽屜的「此動作無距離」：GM 缺「到哪裡」時選項停用並說明；CM 可選（ADR-049 T4）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '缺目的地' })
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('draft-edit').click()
+  const drawer = page.getByTestId('row-drawer')
+  await expect(drawer.getByTestId('drawer-distance-na')).toHaveJSProperty('disabled', true)
+  await expect(drawer.getByTestId('drawer-distance-na')).toHaveAttribute('title', /手不移動（原地操作），不需要算距離/)
+  await expect(drawer.getByTestId('drawer-no-distance-blocked')).toContainText('還沒有「到哪裡」，不能標無距離')
+  await expect(drawer.getByTestId('drawer-no-distance-blocked')).toContainText('選成和「從哪裡」一樣')
+  // 改成控制移動（CM，原地動作）後可標
+  await drawer.getByTestId('flow-seq').selectOption('CM')
+  await expect(drawer.getByTestId('drawer-distance-na')).toHaveJSProperty('disabled', false)
+  await expect(drawer.getByTestId('drawer-no-distance-blocked')).toHaveCount(0)
 })
 
 test('降級原因不認得或沒給時，顯示通用說明', async ({ page }) => {
@@ -613,7 +670,7 @@ test('「還沒算過」不掛藍標；只有算過又改了的才標「資料�
 
 test('確認全部被擋：依原因分組列出幾列與處理方式；去處理：跳步驟 3／只篩出該組；無距離鈕只在勾到缺距離的列時突顯', async ({ page }) => {
   const fake = new FakeDrafts()
-  const ids = ['甲', '乙', '丙', '丁', '戊'].map(n => fake.add({ cycle: GM, narrative: n }))
+  const ids = ['甲', '乙', '丙', '丁', '戊'].map(n => fake.add({ cycle: GM, narrative: n, to_vocab_id: 'v-place' }))
   fake.extraIssues[ids[0].id] = [{ code: 'object_not_zoned', severity: 'block', field: 'object_vocab_id', detail: { vocab_ids: ['v1'] } }]
   fake.extraIssues[ids[1].id] = [{ code: 'object_not_zoned', severity: 'block', field: 'object_vocab_id', detail: { vocab_ids: ['v1'] } },
     { code: 'distance_missing', severity: 'block', field: 'distance_status', detail: {} }]
@@ -621,7 +678,7 @@ test('確認全部被擋：依原因分組列出幾列與處理方式；去處�
   await install(page, fake)
   await enterWorkspace(page)
   const btn = page.getByTestId('work-batch-no-distance')
-  await expect(btn).toHaveAttribute('title', /不需要移動距離/)
+  await expect(btn).toHaveAttribute('title', /不需要算距離/)
   await expect(page.getByTestId('no-distance-help')).toContainText('標此動作無距離')
   await page.getByTestId('draft-confirm-all').click()
   await expect(page.getByTestId('blocked-summary')).toBeVisible()
@@ -854,7 +911,7 @@ test('每列的刪除鈕：草稿問一次後刪掉；已寫入的列只從表�
 test('已寫入的列在右側抽屜改：套用只改表上（未存檔），按儲存才送出（ADR-041 F4c）', async ({ page }) => {
   const fake = new FakeDrafts()
   fake.rows.push({ wi_row_id: 'r0', seq_no: 1, hand: 'RH', sub_activity: null, key_parts: null,
-    object_vocab_id: null, from_vocab_id: null, to_vocab_id: null, tool_vocab_id: null, frequency: 1,
+    object_vocab_id: null, from_vocab_id: null, to_vocab_id: 'v-place', tool_vocab_id: null, frequency: 1,
     simo_group_id: null, wi_group: '上料', distance_status: null, source_module_id: null, source_module_version: null,
     cycle: { seq_kind: 'GM', total_tmu: 10, total_seconds: 0.36, narrative: '既有列', narrative_en: null,
       slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] }, level: null, lb_tags: null })

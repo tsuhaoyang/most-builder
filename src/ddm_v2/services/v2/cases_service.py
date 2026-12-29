@@ -27,6 +27,7 @@ from ddm_v2.models.v2.org import Product, Site, Sku
 from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostCycle, MostWorksheet, ProcessVersion, WiRow
 from ddm_v2.services.v2.access_rules import visibility_clause
+from ddm_v2.services.v2.row_checks import distance_unmarked_clause
 
 
 def _build_ranked_subquery(
@@ -55,7 +56,7 @@ def _build_ranked_subquery(
     # ADR-039 U5（加法）：清單「待辦」欄——未標距離的列數、編輯區還沒寫入的草稿數（各一趟 group by，非 N+1）
     unmarked_sub = (
         select(WiRow.worksheet_id.label("ws_id"), func.count().label("n"))
-        .where(WiRow.distance_status.is_(None))
+        .where(distance_unmarked_clause())  # 含「GM 缺到哪裡卻標無距離」（ADR-049 T4）
         .group_by(WiRow.worksheet_id)
         .subquery("unmarked_agg")
     )

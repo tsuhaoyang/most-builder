@@ -80,7 +80,7 @@ async def test_manual_draft_lifecycle_keeps_one_id_and_records_every_stage(clien
     ws_id, rs_code = await _seed_ws(db_session)
     r = await client.post(f"/api/v2/worksheets/{ws_id}/drafts",
                           json={"items": [{"content": {"hand": "RH", "cycle": GM, "narrative": "n",
-                                                        "distance_status": "not_applicable"}}]})
+                                                        "distance_status": "manual"}}]})
     assert r.status_code == 201, r.text
     d = r.json()["items"][0]
     rid = uuid.UUID(d["id"])
@@ -107,7 +107,7 @@ async def test_manual_draft_lifecycle_keeps_one_id_and_records_every_stage(clien
     row = ws["rows"][0]
     new_id = str(uuid.uuid4())
     body = {"base_revision": ws["revision_no"], "rows": [
-        {"id": str(rid), "seq_no": 1, "hand": "LH", "frequency": 3, "narrative": "n", "distance_status": "not_applicable",
+        {"id": str(rid), "seq_no": 1, "hand": "LH", "frequency": 3, "narrative": "n", "distance_status": "manual",
          "cycle": {**row["cycle"]["slot_inputs"], "rule_set_code": rs_code},
          "level": {"ascription": "main", "level": "1", "segment": "dimm"}},
         {"id": new_id, "seq_no": 2, "hand": "RH", "frequency": 1, "narrative": "m",

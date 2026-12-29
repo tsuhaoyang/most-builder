@@ -37,6 +37,7 @@ from ddm_v2.services.v2.audit_service import log_audit
 from ddm_v2.services.v2.level_validation_service import assert_publishable, validate_and_persist
 from ddm_v2.services.v2.outbox_service import enqueue_worksheet_saved
 from ddm_v2.services.v2.policy_service import level_summary, modeling_summary
+from ddm_v2.services.v2.row_checks import distance_unmarked_clause
 from ddm_v2.services.v2.rule_set_service import get_active_rule_set_code
 from ddm_v2.services.v2.worksheet_revision import (
     bump_worksheet_revision,
@@ -671,10 +672,11 @@ async def assert_distance_complete(session: AsyncSession, ws: MostWorksheet) -> 
     """距離完成檢查（ADR-038 D6）：開啟檢查的工時表，每一列都要有距離狀態才能核准。
 
     以明確狀態判斷，不看距離數值（A0 是合法值）。未開啟的工時表（既有資料）不檢查。
+    GM 缺「到哪裡」又標「此動作無距離」不算標過（ADR-049 D5／T4；與編輯區的 `distance_missing` 同一判斷）。
     """
     if not ws.distance_check_required:
         return
-    cond = (WiRow.worksheet_id == ws.id, WiRow.distance_status.is_(None))
+    cond = (WiRow.worksheet_id == ws.id, distance_unmarked_clause())
     missing_count = (await session.execute(select(func.count()).select_from(WiRow).where(*cond))).scalar_one()
     if missing_count:
         # 只列前 MAX_MISSING_ROWS_REPORTED 列避免超大回應；總數看 missing_count

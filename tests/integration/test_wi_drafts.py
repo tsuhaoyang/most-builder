@@ -45,9 +45,9 @@ GM_CYCLE = {
 
 
 def _content(**extra) -> dict:
-    # distance_status：「確認全部」會擋下沒有距離狀態的列（distance_missing）；這些測試不談距離，一律標「此動作無距離」
+    # distance_status：「確認全部」會擋下沒有距離狀態的列（distance_missing）；這些測試不談距離，一律標「手動值」
     return {"hand": "RH", "frequency": 1, "narrative": "w1", "cycle": dict(GM_CYCLE),
-            "distance_status": "not_applicable", **extra}
+            "distance_status": "manual", **extra}
 
 
 async def _seed_ws(db_session, *, status: str = "draft", revision_no: int = 1):

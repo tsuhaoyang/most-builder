@@ -10,7 +10,7 @@ import { useRuleSetOptions, useVocab } from '../api'
 import { buildPayload, defaultCycle, payloadToState, type CycleState } from '../cycle'
 import { usePatchDraft, useDrafts, type WiDraft, type WiDraftContent } from '../drafts/api'
 import { useReviewRow, useWorkRows } from '../drafts/workRowsApi'
-import { contentOf, editorContent, editorWouldSimplify } from '../drafts/logic'
+import { canMarkNoDistance, contentOf, editorContent, editorWouldSimplify } from '../drafts/logic'
 import { CycleEditor } from '../editor/CycleEditor'
 import { RowDrawer } from './RowDrawer'
 import { SourceText } from './SourceText'
@@ -93,6 +93,7 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   const base = draft ? contentOf(draft) : null
   const next = useMemo(() => (opts && base ? contentFor(cur, wiGroup, distance, base, roundTrip, opts.code) : null),
     [opts, base, cur, wiGroup, roundTrip, distance])
+  const noDistanceOk = canMarkNoDistance({ seq: cur.seq, to: cur.nv.to })
   const dirty = !!next && baseline !== null && JSON.stringify(next) !== baseline
   useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
 
@@ -183,9 +184,14 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
             <option value="">{t('workbench.drawer.distanceNone')}</option>
             {distance === 'confirmed' && <option value="confirmed">{t('workbench.drawer.distanceConfirmed')}</option>}
             <option value="manual">{t('workbench.drawer.distanceManual')}</option>
-            <option value="not_applicable">{t('workbench.drawer.distanceNotApplicable')}</option>
+            <option value="not_applicable" disabled={!noDistanceOk} title={t('workbench.drawer.distanceNotApplicableTitle')}
+              data-testid="drawer-distance-na">{t('workbench.drawer.distanceNotApplicable')}</option>
           </select>
         </label>
+        {!noDistanceOk && distance === 'not_applicable'
+          && <p role="alert" className="basis-full text-xs text-red-600" data-testid="drawer-no-distance-invalid">{t('workbench.drawer.noDistanceInvalid')}</p>}
+        {!noDistanceOk && distance !== 'not_applicable'
+          && <p className="basis-full text-xs text-amber-800" data-testid="drawer-no-distance-blocked">{t('workbench.drawer.noDistanceBlocked')}</p>}
       </div>
       {msg && <p role="status" data-testid="drawer-msg"
         className={`text-xs ${msg.kind === 'ok' ? 'text-emerald-700' : 'text-red-600'}`}>{msg.text}</p>}

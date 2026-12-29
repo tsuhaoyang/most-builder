@@ -4,7 +4,7 @@
 import { test, expect } from '@playwright/test'
 
 import {
-  groupBlocked, isChangedAfterCompute, isNeverComputed, isTodoRow, KNOWN_NOTES, noteKeys, pruneBlockedGroups, visibleIssues,
+  canMarkNoDistance, draftNoDistanceInput, isDistanceUnmarked, groupBlocked, isChangedAfterCompute, isNeverComputed, isTodoRow, KNOWN_NOTES, noteKeys, pruneBlockedGroups, visibleIssues,
 } from '../src/features/wi-workbench/drafts/logic'
 import en from '../src/shared/i18n/resources/en'
 import zhTW from '../src/shared/i18n/resources/zh-TW'
@@ -78,4 +78,48 @@ test('KNOWN_NOTES 與兩語系的 workbench.drafts.note 鍵一一對得上（加
   const want = [...KNOWN_NOTES, 'other'].sort()
   expect(noteKeysOf(zhTW)).toEqual(want)
   expect(noteKeysOf(en)).toEqual(want)
+})
+
+test('canMarkNoDistance（ADR-049 T4）：CM 原地動作可標；GM 要有「到哪裡」；沒寫類型當 GM', () => {
+  expect(canMarkNoDistance({ seq: 'CM', to: null })).toBe(true)
+  expect(canMarkNoDistance({ seq: 'CM', to: '' })).toBe(true)
+  expect(canMarkNoDistance({ seq: 'GM', to: 'v-place' })).toBe(true)
+  expect(canMarkNoDistance({ seq: 'GM', to: null })).toBe(false)
+  expect(canMarkNoDistance({ seq: 'GM', to: '' })).toBe(false)
+  expect(canMarkNoDistance({ seq: null, to: null })).toBe(false)
+  expect(canMarkNoDistance({ to: 'v-place' })).toBe(true)
+  // ADR-049 追記：to 是 hand 類詞彙（「到手」）仍算有目的地，系統不驗證詞彙類別（IE 明確聲明）
+  expect(canMarkNoDistance({ seq: 'GM', to: 'v-hand' })).toBe(true)
+})
+
+test('isDistanceUnmarked：與後端 gate 同規則（沒狀態、或 GM＋無距離＋沒有 to 才算未標）', () => {
+  const r = (distanceStatus: string | null, seq: string | null, to: string | null) => isDistanceUnmarked({ distanceStatus, seq, nv: { to } })
+  expect(r(null, 'CM', null)).toBe(true)
+  expect(r('manual', 'GM', null)).toBe(false)
+  expect(r('confirmed', 'GM', null)).toBe(false)
+  expect(r('not_applicable', 'GM', null)).toBe(true)
+  expect(r('not_applicable', null, null)).toBe(true)
+  expect(r('not_applicable', 'GM', 'v-place')).toBe(false)
+  expect(r('not_applicable', 'GM', 'v-hand')).toBe(false)
+  expect(r('not_applicable', 'CM', null)).toBe(false)
+})
+
+test('draftNoDistanceInput：從草稿內容取動作類型與「到哪裡」', () => {
+  const d = (content: Record<string, unknown>) => ({ content }) as unknown as Parameters<typeof draftNoDistanceInput>[0]
+  expect(draftNoDistanceInput(d({ cycle: { seq: 'CM' }, to_vocab_id: null }))).toEqual({ seq: 'CM', to: null })
+  expect(draftNoDistanceInput(d({ cycle: { seq: 'GM' }, to_vocab_id: 'v1' }))).toEqual({ seq: 'GM', to: 'v1' })
+  expect(canMarkNoDistance(draftNoDistanceInput(d({ cycle: { seq: 'GM' } })))).toBe(false)
+})
+
+test('「無距離」文案 zh-TW／en 都有、title 用白話定義', () => {
+  const keys = (o: Record<string, unknown>, ks: string[]) => ks.reduce<unknown>((a, k) => (a as Record<string, unknown>)?.[k], o)
+  for (const res of [zhTW, en] as unknown as Array<Record<string, unknown>>) {
+    for (const path of [
+      ['workbench', 'workRows', 'batchNoDistanceBlocked'], ['workbench', 'drawer', 'distanceNotApplicableTitle'],
+      ['workbench', 'drawer', 'noDistanceBlocked'], ['workbench', 'distance', 'mark', 'notApplicableTitle'],
+      ['workbench', 'distance', 'mark', 'needTo'],
+    ]) expect(typeof keys(res, path), path.join('.')).toBe('string')
+  }
+  expect(keys(zhTW as unknown as Record<string, unknown>, ['workbench', 'drawer', 'distanceNotApplicableTitle']))
+    .toBe('這個動作手不移動（原地操作），不需要算距離')
 })

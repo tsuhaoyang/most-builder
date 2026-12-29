@@ -178,3 +178,21 @@
 - **A1 已實作**：三種量的白話名稱統一（zh-TW／en 對稱，key 名不動）。整句乘數 `frequency` 一律叫「這一句做幾次」（en：Times this sentence is done），包含欄位標題、輸入框、aria、成功／失敗訊息、Excel 預填說明、LB 檢查與匯出錯誤文案；slot 重複 `repeat_count` 叫「同一次拿住，動作重複幾次」（en：Repeats within one grasp），提示為「例如拿一次起子，鎖 8 顆；只乘這個動作，不乘拿取與放回」。Excel 匯入欄位對應裡的「次數」是 Excel 欄名，不改。
 - **A2 已實作**：`QUANTITY_PREFILL_TYPES` 移除，規則 2 對所有動作類型預填 `frequency`。見 ADR-037 D6 追記。
 - **A5 部分完成**：`tests/unit/test_excel_quantity.py` 與前端 e2e 已更新（controlled_move 預填、不確定仍留空）；「一次拿 N 個」「用 X 鎖 N 顆」屬 A3，未做。
+
+## 追記（2026-12-29，B1、B3、B4、B5、B6 已實作，依審查建議，Howard 授權）
+
+- **B1 後端**：`row_checks.DistanceMissing` 對「`distance_status=not_applicable`、GM（沒寫類型當 GM）、沒有 `to_vocab_id`」的列回 `distance_missing`（`field=to_vocab_id`、`reason=to_missing`，與「待補：到哪裡」同形）。CM 與已有目的地的 GM 照舊可標。草稿存檔不擋；確認寫入（`work-rows/confirm`）回 409 `ROWS_BLOCKED`。已寫入的列只在 `distance_check_required` 時檢查。
+- **核准 gate**：原本 `assert_distance_complete` 只看 `distance_status IS NULL`，已補上同規則。判斷集中在 `row_checks.no_distance_invalid`（Python）與 `distance_unmarked_clause`（SQL，核准 gate 與案件清單的 `unmarked_count` 共用），整合測試逐種組合比對兩者一致。
+- **B3＋B4 前端**：判斷集中在 `drafts/logic.ts` 的 `canMarkNoDistance`。批量鈕只標符合的列，其餘保持勾選並顯示「有 N 列還沒有『到哪裡』，沒辦法標無距離…」；兩個抽屜的選項與步驟 4 距離表的鈕不符合時停用並說明。批量鈕強調色（缺距離）只看能標的列。
+- **B5 文案**：zh-TW／en 對稱；「無距離」的 title 為「這個動作手不移動（原地操作），不需要算距離」。
+- **B6 測試**：`tests/unit/test_row_checks.py`、`tests/integration/test_distance_status.py`（缺目的地 GM 確認 409、補目的地通過、CM 通過、已寫入列、核准 gate、SQL 與 Python 一致）；e2e `work-table-logic`（`canMarkNoDistance`）、`workspace-drafts`（批量只標符合的列、抽屜入口停用）、`workspace-distance`（距離表鈕停用）。
+- **既有資料不回溯**：已標 `not_applicable` 且缺目的地的 GM 列，在開了距離檢查的工時表會被核准擋下（視為未標），需補目的地；沒開檢查的舊工時表不受影響。這回答了前述「要不要重檢」：核准時重檢，存檔不動它。
+- 尚未做：AI 緩解、A3＋A4；A6 與 B2 不排。
+
+## 追記（2026-12-29，審查修正，Howard 授權）
+
+- **前端計數與後端 gate 一致**：`drafts/logic.ts` 新增 `isDistanceUnmarked(row)`＝沒有距離狀態，或標了 `not_applicable` 但 `canMarkNoDistance` 為否。步驟 4 計數（`Step4Panel`、`WorksheetPage`）、核准 blockers（`ids` 含這些列，點原因會跳到該列）、距離表（`DistancePanel`）、工作台（`WiWorkbench`）都用它。距離表對這種列顯示「待補目的地」並照舊可勾選建議。抽屜已選「此動作無距離」後 `to` 被清掉時，顯示「這一列缺『到哪裡』，無距離無效」。
+- **SQL 版**：`distance_unmarked_clause` 對沒有 cycle 的列用 `coalesce(seq_kind, 'GM') = 'GM'`，與 Python「沒寫類型當 GM」一致；整合測試補上沒有 cycle 的列。
+- **「到手」維持現狀**：`to` 是 hand 類詞彙（動作結束在手上）仍算有目的地，可標無距離。「到手」與 `same_fixture_endpoints` 都是 IE 明確聲明，系統只看 `to_vocab_id` 有沒有值，不驗證詞彙類別。單元測試（`test_no_distance_to_hand_vocab_counts_as_destination`）與 e2e（`work-table-logic`）鎖定此行為。
+
+- **既有資料盤點（2026-12-29）**：驗收庫（ddm_accept）中「GM、已標無距離、沒有到哪裡」的列為 0，不受影響。

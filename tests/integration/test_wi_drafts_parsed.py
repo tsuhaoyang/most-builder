@@ -158,9 +158,9 @@ async def _confirm_all(client, ws_id, base_revision=1):
 
 
 async def _no_distance(db_session, ws_id):
-    """這些測試不談距離：把工時表所有未寫入草稿標成「此動作無距離」，免得被 distance_missing 擋下。"""
+    """這些測試不談距離：把工時表所有未寫入草稿標成「手動值」，免得被 distance_missing 擋下。"""
     await db_session.execute(text(
-        "UPDATE wi_draft_rows SET content = content || '{\"distance_status\": \"not_applicable\"}'::jsonb "
+        "UPDATE wi_draft_rows SET content = content || '{\"distance_status\": \"manual\"}'::jsonb "
         "WHERE worksheet_id=:w AND status <> 'committed'"), {"w": ws_id})
     await db_session.commit()
 
@@ -273,13 +273,13 @@ async def test_incomplete_parse_cannot_be_confirmed_until_filled(client, db_sess
     assert {d["status"] for d in await _drafts(client, ws.id)} == {"pending"}, "整筆不確認"
 
     # 只改敘述不算補齊
-    content = dict(incomplete.content, narrative="改了敘述", distance_status="not_applicable")
+    content = dict(incomplete.content, narrative="改了敘述", distance_status="manual")
     assert (await client.patch(f"/api/v2/worksheet-drafts/{incomplete.id}", json={"content": content})).status_code == 200
     r = await _confirm_all(client, ws.id)
     assert r.status_code == 409 and _error(r)["detail"]["rows"][0]["codes"] == ["parse_incomplete"]
 
     # 補齊 cycle → 可確認並寫入；外部 AI 草稿寫入後標 ai_external
-    content = dict(incomplete.content, cycle=dict(GM_CYCLE), distance_status="not_applicable")
+    content = dict(incomplete.content, cycle=dict(GM_CYCLE), distance_status="manual")
     assert (await client.patch(f"/api/v2/worksheet-drafts/{incomplete.id}", json={"content": content})).status_code == 200
     r = await _confirm_all(client, ws.id)
     assert r.status_code == 200, r.text
@@ -847,7 +847,7 @@ async def test_blank_drafts_from_import_rows(client, db_session):
     assert r.status_code == 404, "別的工時表的匯入列不能拿來建"
 
     # 補齊後確認、寫入：來源是 imported、帶匯入出處
-    content = dict(d["content"], cycle=dict(GM_CYCLE), distance_status="not_applicable")
+    content = dict(d["content"], cycle=dict(GM_CYCLE), distance_status="manual")
     assert (await client.patch(f"/api/v2/worksheet-drafts/{d['id']}", json={"content": content})).status_code == 200
     assert (await _confirm_all(client, ws.id)).status_code == 200
     wr = (await db_session.execute(select(WiRow).where(WiRow.worksheet_id == ws.id))).scalar_one()
