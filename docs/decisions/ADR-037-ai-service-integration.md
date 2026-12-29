@@ -197,9 +197,10 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
 - **數量**：Excel 數量欄為權威，以 `quantity_source=excel` 的出處進入（D3），不觸發 `quantity_unevidenced_review`。
   MOST 依序判斷歸屬並**預填**（仍逐項審核，不存在自動落盤），結果經 QuantityPolicyV2（持工具→`repeat_count`，否則→`frequency`）：
   1. 句中有數量詞且數字與 Excel 一致 → 套到 `object` 對得上被修飾物件的 motion，其餘 motion 為 1。
-  2. 句中無數量詞 → 視為整句重複：預填到 `process`、`move_place` 類 motion；其他類型（如抓取）不預填，標審核由 IE 指定，
-     審核畫面顯示「其餘 motion 未套用」。
-     （`resolve_frequency` 只對這兩類套用整數 N；Howard 2026-11-14 裁決。）
+  2. 句中無數量詞 → 視為整句重複：~~預填到 `process`、`move_place` 類 motion；其他類型（如抓取）不預填，標審核由 IE 指定，
+     審核畫面顯示「其餘 motion 未套用」。~~
+     ~~（`resolve_frequency` 只對這兩類套用整數 N；Howard 2026-11-14 裁決。）~~
+     （已由下方 2026-12-29 追記取代：所有動作類型都預填。）
   3. AI 已把數量展開成同物件的多個 motion（個數＝Excel 數量）→ 不自動放行，標審核並註明「AI 已展開成 N 個 motion」，
      由 IE 選擇保留展開或合併成一個 motion 加數量。（兩者 TMU 相同，但 LB task 數不同；Howard 2026-11-14 裁決。）
   4. 其他（對不到、多個候選、句中數字與 Excel 不一致）→ 不猜，標審核，由 IE 指定。
@@ -212,6 +213,7 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
   > - **BL-ENG-29 追記（2026-12-11，Howard 核可）**：句中數量改由 `nlp/quantities.extract_item_counts` 判斷（只給 Excel 數量歸屬用；`extract_counts` 不改，它進編譯器的證據判讀）。辨識範圍：量詞 顆件個次條支片根組套台只枚粒張塊盒包對雙；中文數字 1–99（含「百」的不猜，走規則 4）；英文「16 DIMMs」「12 pcs」「3 times」「x4」（中文緊貼數字也認得）。排除序數（第一台、第十六台、第16台）、「組裝／組合／組件」、距離與重量等單位（cm、kgs、grams…）。「三支」「12 pcs」現在走規則 1。清單外量詞仍由 `_LOOSE_COUNT` 保守偵測，命中交 IE（規則 4）。規則 1–4 本身不變；次／times／xN 仍是重複次數、不綁物件。單句與手填是否也套數量規則，待 Howard 決定（BACKLOG BL-ENG-29）。
   > - **決定：持工具時暫不走 `repeat_count`（QuantityPolicyV2），一律預填 `frequency`**。TMU 中性；LB 投影的形狀差異（`repeat_count` 與 `frequency`）留待後續。上方「持工具→`repeat_count`」的路徑在草稿層暫未啟用。
   > - 與 `import_service.submit` 對無效數量的處理不同：submit 把 ≤0 設 1、接受 2.5；草稿層一律標規則 4 交 IE。W5 讓整份上傳改走編輯區後，兩者自然統一。
+  > - **2026-12-29，規則 2 涵蓋所有動作類型，依審查建議，Howard 授權（ADR-049 A2）**：規則 2 改為句中無數量詞時，對所有動作類型（含 `controlled_move`、抓取等）預填「這一句做幾次」（`frequency`），仍不寫 `repeat_count`。原先只套 `process`、`move_place`，是因為 `resolve_frequency` 只對這兩類套用整數 N（Howard 2026-11-14 裁決），並不是 `frequency` 對其他類型有不同的意義：`frequency` 是整句乘數，與動作類型無關。規則 1、3、4 的條件不變；對不準的情況仍留空走規則 4。沒有對應拆解動作的列仍不預填（原因碼 `other_motion_not_applied`）；`no_process_or_move_place` 不再產生，只為舊紀錄保留顯示文字。程式：`wi_draft_service.apply_excel_quantity`，移除 `QUANTITY_PREFILL_TYPES`。
 
   > **2026-12-12，依審查建議，Howard 授權**：D6 的「只送語句」只適用解析路徑；翻譯路徑的外送範圍例外見 D7「外送範圍」追記。
 
@@ -378,6 +380,6 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
 | 員工編號是否外送 | 不送，改用服務身分 → D7 |
 | 首輪範圍 | 縮小：單句、逐項審核、最小編輯、逐句批量、降級 → D4、實作計畫 |
 | 舊 LLM 清理提前 | 同意 → D9 |
-| Excel 數量、wi_group、觀測工時 | 數量依 D6 四條規則（規則 2 只自動套用 process／move_place；規則 3 標審核由 IE 選）；wi_group Excel 優先；時間由引擎算 → D5、D6 |
+| Excel 數量、wi_group、觀測工時 | 數量依 D6 四條規則（~~規則 2 只自動套用 process／move_place~~（2026-12-29 起規則 2 涵蓋所有動作類型）；規則 3 標審核由 IE 選）；wi_group Excel 優先；時間由引擎算 → D5、D6 |
 | 先量測真服務延遲 | 同意 → D9 |
 | 新開關名稱 | `DDM_AI_SERVICE_ENABLED`，不沿用舊名 → D2 |
