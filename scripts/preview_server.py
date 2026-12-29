@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 
 from ddm_v2.api.error_handlers import register_exception_handlers
 from ddm_v2.api.route_registry import mount_v2_routers
+from ddm_v2.api.spa_fallback import install_spa_fallback
 from ddm_v2.auth.startup_checks import warn_if_identity_config_insecure
 
 DIST = Path(__file__).resolve().parent.parent / "src" / "frontend" / "dist"
@@ -70,6 +71,8 @@ def index():
         status_code=503,
     )
 
+# 前端網址路由：深連結（/cases/<id>/step/3）回 index.html；/api 不存在的路徑仍是 404 JSON
+install_spa_fallback(app, DIST)
 
 PREVIEW_HOST_ENV = "DDM_PREVIEW_HOST"
 PREVIEW_PORT_ENV = "DDM_PREVIEW_PORT"

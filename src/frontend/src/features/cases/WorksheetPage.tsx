@@ -139,6 +139,17 @@ export function WorksheetPage() {
   // 離開工時表頁（使用者已確認放棄修改）→ 下次打開一定從伺服器重讀，不讓放棄的修改復活。
   // 切步驟不會卸載本頁，所以不影響「切步驟不遺失未存檔修改」。
   useEffect(() => () => { useWiStore.setState({ loadedWsId: null }); usePrecedenceStore.getState().reset() }, [])
+  // 重新整理／關閉分頁前提醒（網址路由後重新整理會停留原處，更該擋掉不小心丟修改）
+  // listener 一直掛著，handler 內才讀 store（避免依賴 render 時的快照）
+  useEffect(() => {
+    const h = (e: BeforeUnloadEvent) => {
+      if (!useWiStore.getState().hasUnsaved()) return
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', h)
+    return () => window.removeEventListener('beforeunload', h)
+  }, [])
   const p = useProgress(ws)
   const guide = nextAction(step, p, unsaved)
   // ADR-047 5b：工時表不存在與無權都是 404（後端刻意不讓人分辨）；同一句話，不顯示步驟
@@ -161,7 +172,7 @@ export function WorksheetPage() {
   const canSaveAs = canEdit(me) && !!layoutQ.data?.sku_id
 
   const goList = () => {
-    if (unsaved && !window.confirm(t('cases.page.unsavedConfirm'))) return
+    if (useWiStore.getState().hasUnsaved() && !window.confirm(t('cases.page.unsavedConfirm'))) return
     window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'case' }))
   }
   const label = (s: WorksheetStep) => t(`cases.page.step${s}`)

@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useMe, canEdit } from './shared/auth/useMe'
+import { useMe, canEdit, isAdmin } from './shared/auth/useMe'
 import { useLocaleSync } from './shared/i18n/useLocaleSync'
 import { DictionaryPage } from './features/dictionary/DictionaryPage'
 import { UsersPanel } from './features/users/UsersPanel'
@@ -12,12 +12,31 @@ import { WorksheetPage } from './features/cases/WorksheetPage'
 import { ErrorBoundary } from './shared/ui/ErrorBoundary'
 import { WorksheetRequiredNotice } from './shared/ui/WorksheetRequiredNotice'
 import { useWorkspace } from './shared/workspace'
+import { initialRoute, useUrlRoute } from './features/layout/useUrlRoute'
+import { useHydrateActiveCase } from './features/cases/useHydrateActiveCase'
 
 export default function App() {
   const { t } = useTranslation()
-  const [tab, setTab] = useState<string>('dashboard')
+  // 網址路由：首次載入依 path 決定畫面（深連結／重新整理停留原處）；之後 tab／工時表／步驟與網址雙向同步
+  const [tab, setTab] = useState<string>(() => initialRoute().tab)
+    useHydrateActiveCase(tab)
   const { data: me } = useMe()
   const activeWs = useWorkspace(s => s.activeWs)
+  // 側邊頁角色守門（只管「網址進入」：深連結、重新整理、上一頁／下一頁；與 Sidebar 的 minRole 同規則）：
+  // users／ruleset＝admin，dictionaries＝analyst。後端才是真正的權限邊界；程式內的 tab 切換
+  // （ddm:switch-tab）不在這裡擋，頁內仍各自做唯讀處理（見 i18n-review 的第二層防線）。
+  // /me 未到之前不渲染受限頁；到了才判斷，無權就用 replaceState 回首頁（不留歷史）。
+  const tabAllowed = (id: string): boolean => (id === 'users' || id === 'ruleset' ? isAdmin(me) : id === 'dictionaries' ? canEdit(me) : true)
+  const entryGuard = useRef(true)
+  useEffect(() => {
+    if (!me || !entryGuard.current) return
+    entryGuard.current = false
+    if (!tabAllowed(tab)) { window.history.replaceState(null, '', '/'); setTab('dashboard') }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me])
+  const allowedRef = useRef(tabAllowed)
+  allowedRef.current = tabAllowed
+  useUrlRoute(tab, setTab, (id) => allowedRef.current(id))
   useLocaleSync(me) // ADR-032 D3.2：/me 到達後伺服器 locale 成為權威值
 
   // Allow CasesPage (and future features) to request a tab switch via custom event
@@ -33,6 +52,7 @@ export default function App() {
   }, [])
 
   const renderContent = () => {
+    if (entryGuard.current && !tabAllowed(tab)) return null // 網址進入的受限頁：/me 未到前不渲染；無權由上面的 effect 導回首頁
     switch (tab) {
       case 'dashboard':    return <DashboardPage />
       // MOST 工作台（workbench-v3）與 WI 專案（wi-project）依 ADR-038 D4 移除畫面（W6）；後端與資料保留

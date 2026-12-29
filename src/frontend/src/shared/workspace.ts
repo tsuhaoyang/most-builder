@@ -27,12 +27,17 @@ interface WorkspaceState {
   setFocusRowIds: (ids: string[]) => void
 }
 
+// worksheet id 一律是 UUID；網址與 store 入口都用同一條規則驗證（縱深防禦，避免任意字串進 API 路徑）
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const isWorksheetId = (id: string): boolean => UUID_RE.test(id)
+
 export type WorksheetStep = 1 | 2 | 3 | 4 | 5 | 6
 
 export const useWorkspace = create<WorkspaceState>((set) => ({
   activeWs: ACTIVE_WS,
   activeCaseMeta: null,
-  setActiveWs: (id) => set({ activeWs: id }),
+  // 空字串＝清除；非 UUID 忽略
+  setActiveWs: (id) => { if (id === '' || isWorksheetId(id)) set({ activeWs: id }) },
   // 打開另一份工時表時從步驟 1 開始
   setActiveCase: (id, meta) => set((s) => (s.activeWs === id ? { activeWs: id, activeCaseMeta: meta }
     : { activeWs: id, activeCaseMeta: meta, worksheetStep: 1, focusRowIds: [] })),
