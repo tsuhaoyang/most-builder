@@ -4847,7 +4847,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale";
+            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_semantic_mismatch" | "ai_possible_duplicate";
             /**
              * Severity
              * @enum {string}

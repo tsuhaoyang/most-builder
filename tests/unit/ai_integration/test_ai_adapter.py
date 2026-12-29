@@ -59,6 +59,22 @@ async def test_ok_result_carries_motions_and_redacted_provenance():
     assert body["json_schema"] == wi_motion_parse_schema(), "送出的必須是 MOST 端的 schema 複本"
 
 
+async def test_ok_result_keeps_the_validated_motions_and_bundle_code_as_raw_response():
+    """ADR-049 D6：只存通過 schema 的 motions 與 bundle_code，不含語句與其他欄位。"""
+    fake = FakeAiService(script=["ok:fewshot-zh-0"])
+    (res,) = await _parser(fake).parse([_req()], allow_lists=ALLOW, lane="interactive")
+    raw = res.raw_response
+    assert raw is not None and set(raw) == {"bundle_code", "motions", "truncated", "bytes"}
+    assert raw["bundle_code"] == res.provenance["bundle_code"] and len(raw["motions"]) == len(res.motions) == 2
+    assert raw["truncated"] is False
+    assert "從料架上拿取假DIMM，去除其包裝袋" not in str(raw), "語句已在 ai_parse_runs.raw_text，不重複存"
+
+
+async def test_failed_result_has_no_raw_response():
+    (res,) = await DisabledWiParser().parse([_req()], allow_lists=ALLOW, lane="interactive")
+    assert res.status == "failed" and res.raw_response is None
+
+
 async def test_only_the_statement_language_and_empty_context_are_sent():
     """ADR-037 D7：外送只含 WI 語句；首輪 context 白名單為空。"""
     fake = FakeAiService(script=["ok:fewshot-zh-0"])

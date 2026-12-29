@@ -116,6 +116,18 @@
   3. 保存 ai_service 的 raw response（現在 `llm_raw_response` 為 null，無法事後重現）。
 - 範圍以外：不改 ai_service 模型、prompt 或 bundle；不改 MOST 的白名單機制。
 
+> **2026-12-29，AI 緩解，依審查建議，Howard 授權（上方三項已實作；原文保留）**：
+> 1. **語意守門**：`ai_integration/semantic_guard.py` 是純函式與常數規則表（code → 原句需要的中英關鍵字），初始只有 `m_teartape`（tear／peel／remove／strip／pull off／take off／撕／剝／去除／移除等）。選了表內 code、原句沒有任何關鍵字 → mapper 記 `semantic_mismatch:<code>`。只做這個方向，不做「句中有鎖、screw 卻沒選對應 code」（會過度標記）。只標記：不丟棄、不改值。
+> 2. **相鄰重複**：同一句相鄰兩個 motion，物件、手、位置、各 slot code（含 A 位置的估計值）完全相同，後一個標 `ai_possible_duplicate`；`sub_activity` 措辭、`index`、`issues` 不比。全空的 motion 不算重複。不刪，也不動 `apply_excel_quantity`（ADR-037 D6 規則 3 的 `ai_expanded`）的數量歸屬。兩者可同時出現：「鎖 3 顆」展開成 3 個相同 motion 時，數量規則不動，這裡只多一個提示。
+> 3. **raw response**：外部 ai_service 的 run 把通過 schema 的 `motions` 原文與 `bundle_code` 存進 `ai_parse_runs.llm_raw_response`（上限 64KB，超過存標記不存內容）。依據與界線見 ADR-037 的 2026-12-29 追記。
+> - **審核提示**：旗標進 `parse_snapshot.issues`，`row_checks` 新增兩條 `severity=hint` 的檢查（`ai_semantic_mismatch`、`ai_possible_duplicate`），人改過內容就不再顯示。hint 不擋確認、不算「待處理」；畫面有獨立的「AI 拆解需要確認」篩選。
+> - **`human_edited` 的行為**：它是整列一個旗標，人改了任何欄位，`ai_semantic_mismatch` 與 `ai_possible_duplicate` 兩個提示會**一併消失**（不分改的是哪一欄）。
+> - **已知限制（2026-12-29 審查補記）**：
+>   1. 連續的合法重複動作（例：確實要連續鎖兩顆、兩個 motion 內容完全相同）也會被標「疑似重複」；只是提示，IE 確認後略過即可，沒有「已確認不是重複」的記號。
+>   2. raw response 的保留期限仍待 ADR-037 後續決定（`llm_raw_response` 目前沒有清除排程）。存放上限 64KB 是估算值，不是資料庫硬上限；單一字串欄位上限 500 字（超過截斷並記 `truncated_fields`）、motions 超過 200 個、巢狀深度超過 8、或 dict key 清理後碰撞，一律不存內容，只存 `truncated: true` 與 `motion_count`。
+>   3. 語意守門只擋「句中完全沒有該 code 需要的任何關鍵字」。句中有關鍵字但 AI 選錯（例：句中有 remove，AI 卻選撕除去拆螺絲）、或規則表以外的 code，都不會被標。
+> - **仍待 ai_service 端處理**：根因在 system prompt 沒有 M／X 語意說明（回報草稿見上方）。本緩解不根治，語意錯但句中剛好有關鍵字的情況（例：句中有 remove 而 AI 選了撕除去拆螺絲）不會被標。
+
 ## 要改的位置與工作量（待實作；每步可獨立 PR）
 
 ### A. 次數與數量

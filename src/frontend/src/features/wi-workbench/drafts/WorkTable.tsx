@@ -17,13 +17,13 @@ import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, usePatchDraft, type WiDraft } from './api'
 import {
-  canMarkNoDistance, contentOf, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
-  noteKeys, parseIssues, parsedIncomplete, quantityNote, visibleIssues, wiGroupTruncated, type BlockedGroup,
+  canMarkNoDistance, contentOf, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
+  noteKeys, parseIssues, parsedIncomplete, quantityNote, semanticMismatchCodes, visibleIssues, wiGroupTruncated, type BlockedGroup,
 } from './logic'
 import { useConfirmAll, useWorkRows, workRowsKey, type WorkRow } from './workRowsApi'
 
-type Filter = 'all' | 'todo' | 'unconfirmed' | 'edited' | 'stale' | 'blocked'
-const FILTERS: Filter[] = ['all', 'todo', 'unconfirmed', 'edited', 'stale']
+type Filter = 'all' | 'todo' | 'review' | 'unconfirmed' | 'edited' | 'stale' | 'blocked'
+const FILTERS: Filter[] = ['all', 'todo', 'review', 'unconfirmed', 'edited', 'stale']
 const DOT_STAGES = ['parse', 'link', 'compute', 'human_edit', 'confirm'] as const
 const SEVERITY_CLS: Record<string, string> = {
   block: 'bg-red-50 text-red-700 border-red-200',
@@ -53,6 +53,8 @@ function matches(f: Filter, r: WorkRow, blocked: Set<string>): boolean {
   switch (f) {
     // 待處理＝有擋下確認的問題（與頂端「待處理 N」、確認全部被擋的列同一個定義；系統會自動處理的「要重算」不算）
     case 'todo': return isTodoRow(r)
+    // AI 拆解需要確認（ADR-049 D6）：只提示、不擋確認，所以不算進「待處理」
+    case 'review': return isAiReviewRow(r)
     case 'unconfirmed': return r.kind === 'draft'
     case 'edited': return 'human_edit' in r.stages
     case 'stale': return r.issues.some(isChangedAfterCompute)
@@ -318,7 +320,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
               onClick={() => void deleteOne(r, narr)}>{t('workbench.workRows.rowDelete')}</button>
           )}
         </div>
-        {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || notes.length > 0 || r.issues.some(i => i.code === 'ai_unknown_code') || qty || mism.length > 0) && (
+        {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || notes.length > 0 || r.issues.some(i => i.code === 'ai_unknown_code') || isAiReviewRow(r) || qty || mism.length > 0) && (
           <div className="mt-1 space-y-0.5 text-xs pl-12">
             {mism.map(m => (
               <div key={m.role} className="text-amber-700" data-testid="draft-kind-mismatch">
@@ -330,6 +332,16 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
             {parsedIncomplete(d) && <div className="text-red-600" data-testid="draft-incomplete">{t('workbench.drafts.incomplete')}</div>}
             {r.issues.some(i => i.code === 'ai_unknown_code') && (  // 後端讀取時算的檢查：人核對或改過就不再顯示
               <div className="text-amber-700" data-testid="draft-unknown-code">{t('workbench.drafts.unknownCode')}</div>
+            )}
+            {semanticMismatchCodes(r.issues).map(code => (  // ADR-049 D6：只提示，不擋確認；人改過後端就不再回傳
+              <div key={code} className="text-violet-700" data-testid="draft-semantic-mismatch" data-code={code}>
+                {i18n.exists(`workbench.drafts.semanticCode.${code}.word`)
+                  ? t('workbench.drafts.semanticMismatch', { word: t(`workbench.drafts.semanticCode.${code}.word`), name: t(`workbench.drafts.semanticCode.${code}.name`) })
+                  : t('workbench.drafts.semanticMismatchOther', { code })}
+              </div>
+            ))}
+            {r.issues.some(i => i.code === 'ai_possible_duplicate') && (
+              <div className="text-violet-700" data-testid="draft-possible-duplicate">{t('workbench.drafts.possibleDuplicate')}</div>
             )}
             {wiGroupTruncated(d) && <div className="text-slate-500">{t('workbench.drafts.wiGroupTruncated')}</div>}
             {qty && (

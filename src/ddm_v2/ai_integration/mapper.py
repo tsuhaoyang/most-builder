@@ -29,11 +29,15 @@ from ddm_v2.ai_integration.ports import (
     MotionSuggestion,
     PSlotSuggestion,
 )
+from ddm_v2.ai_integration.semantic_guard import semantic_mismatches
 
 # `MotionSuggestion.issues` 的前綴：`plan_adapter` 依這兩個判斷要標哪個 routing reason，
 # 所以由這裡匯出常數，不在兩邊各寫一份字串。
 ISSUE_UNKNOWN_CODE = "unknown_code"
 ISSUE_A_RETURN_NEEDS_REVIEW = "a_return_needs_review"
+# 選了 allow-list 內的 code、但原句沒有該 code 需要的關鍵字（`semantic_guard`；ADR-049 D6）。格式 `semantic_mismatch:<code>`，
+# code 已驗過在 allow-list 內，是 MOST 自己的代碼。只標記，不改值。
+ISSUE_SEMANTIC_MISMATCH = "semantic_mismatch"
 
 MAX_MOTIONS = 20
 MAX_TEXT_LEN = 200
@@ -178,6 +182,12 @@ def _motion(index: int, raw: Any, allow_lists: AllowLists, source_text: str) -> 
         fields["x4"] = _code(slots.get("s4"), allow_lists.get("X", set()), issues, "s4")
         fields["i5"] = _code(slots.get("s5"), allow_lists.get("I", set()), issues, "s5")
     # seq_kind 無效時中段無法解讀：三格一律留空（issue 已記 seq_kind_invalid）
+    p5 = fields.get("p5")
+    chosen = [fields.get(k) for k in ("b1", "g2", "b4", "m3", "x4", "i5")]
+    if p5 is not None:
+        chosen += [p5.base, *p5.addon]
+    for code in semantic_mismatches(source_text, chosen):
+        issues.append(f"{ISSUE_SEMANTIC_MISMATCH}:{code}")  # 只標記，不丟棄 AI 的值（ADR-049 D6）
     from_text = _optional_text(m, "from", issues)
     to_text = _optional_text(m, "to", issues)
     # poc006 的 `*_inferred` 是模型自報、不可靠：不讀（ADR-043 D4），一律拿原句判斷

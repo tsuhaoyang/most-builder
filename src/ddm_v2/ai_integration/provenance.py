@@ -53,7 +53,11 @@ _LABEL_KEYS = frozenset({
     "action_id", "sub_activity", "object_text", "hand_hint",
     # poc006 起（ADR-040 V6）：位置與元件文字、推定旗標
     "from_text", "to_text", "component_text", "from_inferred", "to_inferred",
+    # ADR-049 D6：需要審核的旗標（MOST 自己算的代碼，不含外部字串）
+    "review_flags",
 })
+_FLAG_RE = re.compile(r"^ai_[a-z_]{1,40}(:[A-Za-z0-9_.]{1,60})?$")
+MAX_REVIEW_FLAGS = 8
 
 
 def _clean_value(value: Any) -> bool:
@@ -112,6 +116,11 @@ def _label_ok(x: Any) -> bool:
         if v is not None and not (isinstance(v, str) and len(v) <= MAX_TEXT_LEN):
             return False
     if any(not isinstance(x.get(k, False), bool) for k in ("from_inferred", "to_inferred")):
+        return False
+    flags = x.get("review_flags", [])
+    if not isinstance(flags, list) or len(flags) > MAX_REVIEW_FLAGS or any(
+        not (isinstance(f, str) and _FLAG_RE.fullmatch(f)) for f in flags
+    ):
         return False
     hand = x.get("hand_hint")
     return hand is None or hand in _HANDS

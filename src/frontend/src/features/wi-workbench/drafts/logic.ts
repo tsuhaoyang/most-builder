@@ -238,7 +238,7 @@ export function groupWorkRows(items: WorkRow[], visible: Set<string>): WorkGroup
 // ── 拆解備註（parse_snapshot.issues）：內部代碼不直接給人看 ──
 
 /** 不顯示的備註：只是系統內部標記，對審核的人沒有資訊（例：ai_candidate_preview 每一列 AI 草稿都有；ai_unknown_code 另有專用提示）。 */
-const HIDDEN_NOTES = new Set(['ai_candidate_preview', 'ai_unknown_code'])
+const HIDDEN_NOTES = new Set(['ai_candidate_preview', 'ai_unknown_code', 'ai_semantic_mismatch', 'ai_possible_duplicate'])
 /** 有白話說明的備註（i18n：workbench.drafts.note.<代碼>）。代碼可能帶「:位置」尾巴（例 `text_invalid:object`），比對只看前面。 */
 export const KNOWN_NOTES = [
   'no_motion_parsed', 'blank_from_import', 'cycle_invalid', 'ai_hand_hint_mismatch', 'ai_addon_truncated',
@@ -273,6 +273,20 @@ export function isNeverComputed(i: IssueLike): boolean {
 /** 資料算過、之後又改了（要重算）。從沒算過的不算。 */
 export function isChangedAfterCompute(i: IssueLike): boolean {
   return i.code === 'compute_stale' && !isNeverComputed(i)
+}
+
+/** AI 拆解「需要確認」的提示（ADR-049 D6）：只提示、不擋確認（severity=hint）；人改過內容後端就不再回傳。 */
+export const AI_REVIEW_CODES = ['ai_semantic_mismatch', 'ai_possible_duplicate'] as const
+
+export function isAiReviewRow(r: { issues: readonly IssueLike[] }): boolean {
+  return r.issues.some(i => (AI_REVIEW_CODES as readonly string[]).includes(i.code))
+}
+
+/** AI 選了原句沒有依據的代碼（例 m_teartape）；後端 `detail.codes` 只放 MOST 自己的代碼。 */
+export function semanticMismatchCodes(issues: readonly IssueLike[]): string[] {
+  const i = issues.find(x => x.code === 'ai_semantic_mismatch')
+  const codes = ((i?.detail ?? {}) as { codes?: unknown }).codes
+  return Array.isArray(codes) ? codes.filter((c): c is string => typeof c === 'string') : []
 }
 
 /** 畫面上要顯示成標籤的問題：從沒算過的不掛標籤（確認時系統會算，別讓每一列都掛藍標）。 */

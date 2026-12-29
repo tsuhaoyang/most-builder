@@ -863,3 +863,103 @@ async def test_job_items_need_analyst_and_the_right_import(client, db_session):
     assert (await client.get(url, headers=viewer)).status_code == 404  # ADR-047 5b：別人的匯入，守門先於角色門檻
     other = await _bound_import(db_session, ws.id, [{"_row": 1, "description": "x"}])
     assert (await client.get(f"/api/v2/imports/{other.id}/parse-jobs/{body['job']['id']}/items")).status_code == 404
+
+
+# ═════════ ADR-049 D6：AI 拆解的 MOST 端緩解（語意守門、相鄰重複、raw response）═════════
+
+TEAR_CM = {
+    "hand": "RH", "seq_kind": "CM", "sub_activity": "Tighten screw", "object": "screw",
+    "slots": {"s0_A": None, "s1_B": None, "s2_G": "g_grasp", "s3": "m_teartape", "s4": None, "s5": None, "s6_A": None},
+}
+
+
+class _ContentPort(_Port):
+    """回指定 content 的假 port；raw_response 與正式 adapter 同一個函式組出。"""
+
+    def __init__(self, content):
+        super().__init__()
+        self.content = content
+
+    async def parse(self, requests, *, allow_lists, lane):
+        from ddm_v2.ai_integration.raw_response import build_raw_response
+
+        (req,) = requests
+        self.requests.append(req)
+        motions, issues = map_content(copy.deepcopy(self.content), allow_lists, source_text=req.wi_statement)
+        return [WiParseResult(item_id=req.item_id, status="ok", motions=tuple(motions), issues=tuple(issues),
+                              raw_response=build_raw_response(self.content, BUNDLE),
+                              provenance={"request_id": "req-ok", "run_id": f"run-{uuid.uuid4().hex[:8]}",
+                                          "bundle_code": BUNDLE, "model_served": "model-x", "prompt_version": "pv-3"})]
+
+
+async def _sentence_with(client, db_session, sentence, motions):
+    port = _ContentPort({"motions": motions})
+    _install(port)
+    ws, _ = await _seed_ws(db_session)
+    r = await client.post(f"/api/v2/worksheets/{ws.id}/drafts/from-sentence",
+                          json={"text": f"{sentence} {uuid.uuid4().hex[:4]}", "hand": "RH"})
+    assert r.status_code == 201, r.text
+    return ws, r.json()
+
+
+def _issue_names(item):
+    return (item["parse_snapshot"] or {}).get("issues") or []
+
+
+async def test_tighten_screws_split_into_teartape_is_marked_for_review_and_the_repeat_is_flagged(client, db_session):
+    ws, body = await _sentence_with(client, db_session, "Tighten screws", [TEAR_CM, TEAR_CM, {**TEAR_CM, "slots": {
+        **TEAR_CM["slots"], "s3": "m_rotate"}}])
+    items = body["items"]
+    assert len(items) == 3
+    assert "ai_semantic_mismatch:m_teartape" in _issue_names(items[0])
+    assert "ai_possible_duplicate" not in _issue_names(items[0])
+    names = _issue_names(items[1])
+    assert "ai_semantic_mismatch:m_teartape" in names and "ai_possible_duplicate" in names
+    assert "ai_semantic_mismatch:m_teartape" not in _issue_names(items[2]), "m_rotate 沒有規則，不標"
+    assert "ai_possible_duplicate" not in _issue_names(items[2]), "內容不同不算重複"
+    # 只標記：草稿照舊建立、cycle 不被改（不丟棄 AI 結果）
+    assert all(it["content"]["cycle"]["seq"] == "CM" for it in items)
+
+
+async def test_marks_show_as_hint_issues_on_work_rows_and_do_not_block_confirmation(client, db_session):
+    ws, body = await _sentence_with(client, db_session, "Tighten screws", [TEAR_CM, TEAR_CM])
+    r = await client.get(f"/api/v2/worksheets/{ws.id}/work-rows")
+    assert r.status_code == 200, r.text
+    rows = r.json()["items"]
+    hints = [(i["code"], i["severity"]) for row in rows for i in row["issues"] if i["severity"] == "hint"]
+    assert ("ai_semantic_mismatch", "hint") in hints and ("ai_possible_duplicate", "hint") in hints
+    sem = next(i for row in rows for i in row["issues"] if i["code"] == "ai_semantic_mismatch")
+    assert sem["detail"] == {"codes": ["m_teartape"]}
+    assert not any(i["code"] in ("ai_semantic_mismatch", "ai_possible_duplicate") and i["severity"] == "block"
+                   for row in rows for i in row["issues"])
+
+
+async def test_remove_the_protective_film_with_teartape_is_not_marked(client, db_session):
+    ws, body = await _sentence_with(client, db_session, "Remove the protective film", [TEAR_CM])
+    assert not [i for it in body["items"] for i in _issue_names(it) if i.startswith("ai_semantic")]
+    rows = (await client.get(f"/api/v2/worksheets/{ws.id}/work-rows")).json()["items"]
+    assert not [i for row in rows for i in row["issues"] if i["severity"] == "hint"]
+
+
+async def test_raw_response_is_stored_with_the_run_and_not_returned_to_the_client(client, db_session):
+    from ddm_v2.models.v2.ai_ops import AiParseRun
+
+    ws, body = await _sentence_with(client, db_session, "Tighten screws", [TEAR_CM])
+    run = await db_session.get(AiParseRun, uuid.UUID(body["ai"]["run_id"]))
+    assert run.llm_raw_response["bundle_code"] == BUNDLE
+    assert run.llm_raw_response["motions"] == [TEAR_CM] and run.llm_raw_response["truncated"] is False
+    assert "wi_statement" not in run.llm_raw_response and "Tighten screws" not in str(run.llm_raw_response)
+    assert "llm_raw_response" not in str(body) and "m_teartape\"" not in str(body["ai"])
+
+
+async def test_oversized_raw_response_is_replaced_by_a_marker(client, db_session):
+    from ddm_v2.ai_integration.raw_response import MAX_RAW_BYTES, MAX_STR_CHARS
+    from ddm_v2.models.v2.ai_ops import AiParseRun
+
+    # 每個 motion 的未知欄位不進 plan，卻會進原文；單欄上限 500 字，所以用多個欄位：20 個 motion × 約 4.2KB 超過 64KB
+    fat = {**TEAR_CM, **{f"padding{i}": "x" * MAX_STR_CHARS for i in range(8)}}
+    n = 20
+    _ws, body = await _sentence_with(client, db_session, "Tighten screws", [fat] * n)
+    run = await db_session.get(AiParseRun, uuid.UUID(body["ai"]["run_id"]))
+    assert run.llm_raw_response["truncated"] is True and run.llm_raw_response["motions"] is None
+    assert run.llm_raw_response["bytes"] > MAX_RAW_BYTES and run.llm_raw_response["motion_count"] == n

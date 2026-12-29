@@ -12,7 +12,7 @@ port 的形狀刻意與 ai_service 的批量 flow 草案對齊（`items[]` 逐�
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -108,6 +108,9 @@ class WiParseResult(BaseModel):
     error_kind: AiServiceErrorKind | None = None
     # ai_service 的去敏 provenance（run_id、bundle、model、prompt_version）＋ MOST request id
     provenance: dict[str, str | int | float | None] | None = None
+    # 通過 schema 的 motions 原文與 bundle_code（`raw_response.build_raw_response`），只供存進 `ai_parse_runs.llm_raw_response`；
+    # 不進 plan、不回 API、不顯示（ADR-049 D6）
+    raw_response: dict[str, Any] | None = None
 
 
 class WiParserPort(Protocol):

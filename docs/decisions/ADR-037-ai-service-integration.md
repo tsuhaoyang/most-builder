@@ -354,6 +354,14 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
 - 人工修改資料回傳 ai_service（回饋通道）：等 ai_service 提供接收接口與契約再議；首輪只在 MOST 內落地紀錄。
 - `ai_parse_runs` 原文保留期限、`ai_feedback_candidates`／`ai_deployment_bundles` 的去留：另案。
 
+> **2026-12-29，ai_service 回應原文保存，依審查建議，Howard 授權（ADR-049 D6 緩解 3；本 ADR 原文不改）**：
+> - **做了什麼**：外部 ai_service 路徑成功時，`ai_parse_runs.llm_raw_response` 存 `{bundle_code, motions, truncated, bytes}`（`ai_integration/raw_response.py`）。`motions` 是通過 schema 驗證（mapper 已能解讀）的原文，`bundle_code` 取自 ai_service 的 provenance。降級（rule_based）的 run 仍是 null。
+> - **不違反本 ADR 的理由**：D7 的鍵 allow-list 管的是 `ai_parse_runs.provenance` 與回應的 `provenance`，那兩處不變。`llm_raw_response` 是另一欄，本 ADR 沒有禁止，只在第 5 節留了「`ai_parse_runs` 原文保留期限」另案。外送範圍（D6、D7）不變：不送也不存員工編號、金鑰、request 內容。
+> - **不存什麼**：語句（已在 `raw_text`）、actor／scope、金鑰、ai_service 的 `error.message`、provenance 以外的 header、被 schema 擋下的回應。字串去掉 NUL 與孤立 surrogate（JSONB 寫不進）。超過 64KB 不截斷（截斷的 JSON 不能用），存 `motions=null, truncated=true, bytes=N`。
+> - **敏感度**：`motions` 的自由文字（`object`、`sub_activity`）出自 WI 語句，沒有比 `raw_text` 更敏感；但它是模型輸出、未經 mapper 清理，所以**前端不顯示、不回任何 API、`_result_from_run` 重播不讀**（外部 run 的出處只讀 `provenance`）。取用只限維運直接查資料庫，用途是向 ai_service 回報時附原文。
+> - **保留期限仍未決**：沿用第 5 節的另案。舊 LLM run 的欄位形狀（`content`／`model`／`usage`）不動；外部 run 的新形狀以 `bundle_code`＋`motions` 區分。
+> - **同日的審核旗標**：mapper／plan_adapter 的 `semantic_mismatch`、`ai_possible_duplicate` 旗標隨 `provenance.motion_labels[].review_flags` 存放；`validate_provenance` 只收 `ai_` 開頭、字元限於識別字元、最多 8 個的 MOST 自己的代碼，不收外部字串（D7 的「不夾帶外部字串」維持）。
+
 ## 6. 對既有文件的影響（本 ADR 核可後由 most-doc-sync 回寫）
 
 | 文件 | 影響 |
