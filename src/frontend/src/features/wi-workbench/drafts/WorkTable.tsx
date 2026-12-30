@@ -17,10 +17,10 @@ import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, usePatchDraft, type WiDraft } from './api'
 import {
-  canMarkNoDistance, contentOf, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
+  adoptRepeatContent, canMarkNoDistance, contentOf, frequencyContent, objectCountHint, repeatSuggestionHint, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
   noteKeys, parseIssues, parsedIncomplete, quantityNote, semanticMismatchCodes, visibleIssues, wiGroupTruncated, type BlockedGroup,
 } from './logic'
-import { useConfirmAll, useWorkRows, workRowsKey, type WorkRow } from './workRowsApi'
+import { useConfirmAll, useDismissHint, useWorkRows, workRowsKey, type WorkRow } from './workRowsApi'
 
 type Filter = 'all' | 'todo' | 'review' | 'unconfirmed' | 'edited' | 'stale' | 'blocked'
 const FILTERS: Filter[] = ['all', 'todo', 'review', 'unconfirmed', 'edited', 'stale']
@@ -82,6 +82,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   const wiRows = useWiStore(s => s.rows)
   const del = useDeleteDraft(worksheetId)
   const patch = usePatchDraft(worksheetId)
+  const dismiss = useDismissHint(worksheetId)
   const confirmAll = useConfirmAll(worksheetId)
   const [filter, setFilter] = useState<Filter>('all')
   const [picked, setPicked] = useState<Set<string>>(new Set())
@@ -140,7 +141,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   // 草稿有位置但從沒算過：確認時系統會自動算，不是「資料改過」，不在每一列掛標籤，只在這裡說一次
   const neverComputed = items.filter(r => r.issues.some(isNeverComputed)).length
   const count = (f: Filter) => items.filter(r => matches(f, r, blocked)).length
-  const busy = del.isPending || patch.isPending || confirmAll.isPending
+  const busy = del.isPending || patch.isPending || confirmAll.isPending || dismiss.isPending
   // 批量只作用在畫面上看得到的列（切了篩選，看不到的勾選不算）
   const visibleIds = new Set(visible.map(r => r.id))
   const pickedDrafts = [...picked].filter(id => draftById.has(id) && visibleIds.has(id))
@@ -189,6 +190,19 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     if (editingId === r.id) onCloseEdit()
     setRemoved(p => new Set(p).add(r.id))
     setMsg({ text: t('workbench.workRows.rowRemoved'), kind: 'warn' })
+  }
+
+  /** 數量提示的處理（ADR-049 A4）：採用／改成這一句做 N 次＝改草稿內容（算人改過，系統重算工時）；略過／知道了＝只記下來。 */
+  async function resolveHint(d: WiDraft, action: 'adopt' | 'frequency' | 'dismiss', hint: { n: number; slot?: 'x4' }, code: 'repeat_suggestion' | 'object_count') {
+    setMsg(null)
+    try {
+      if (action === 'dismiss') await dismiss.mutateAsync({ rowId: d.id, code })
+      else {
+        const c = contentOf(d)
+        await patch.mutateAsync({ id: d.id, content: action === 'adopt'
+          ? adoptRepeatContent(c, { n: hint.n, slot: 'x4', evidence: '' }) : frequencyContent(c, hint.n) })
+      }
+    } catch (e) { setMsg({ text: t('workbench.drafts.hintFailed', { message: resolveErrorMessage(e, i18n) }), kind: 'err' }) }
   }
 
   /** 只標符合條件的列（CM 原地動作、或已有「到哪裡」的 GM）；其餘保持勾選並說明（ADR-049 T4）。 */
@@ -270,6 +284,8 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     const notes = noteKeys(issues)
     const qty = d ? quantityNote(d) : null
     const mism = d ? kindMismatches(d) : []
+    const repeatHint = d ? repeatSuggestionHint(r.issues) : null
+    const countHint = d ? objectCountHint(r.issues) : null
     return (
       <li key={r.id} data-testid={r.kind === 'draft' ? 'draft-row' : 'work-row'} data-kind={r.kind}
         data-status={r.kind === 'draft' ? r.status : 'written'} data-source={d?.source}
@@ -342,6 +358,39 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
             ))}
             {r.issues.some(i => i.code === 'ai_possible_duplicate') && (
               <div className="text-violet-700" data-testid="draft-possible-duplicate">{t('workbench.drafts.possibleDuplicate')}</div>
+            )}
+            {repeatHint && (  // ADR-049 A4：只建議，不自動套用；採用／改成這一句做 N 次＝改內容，略過＝記下來
+              <div className="text-violet-700" data-testid="draft-repeat-suggestion" data-n={repeatHint.n}>
+                <div>{t('workbench.drafts.repeatSuggestion', { n: repeatHint.n, evidence: repeatHint.evidence })}</div>
+                {editable && (
+                  <div className="mt-0.5 flex flex-wrap gap-1">
+                    <button type="button" className="px-2 py-0.5 border border-violet-300 rounded bg-violet-50 disabled:opacity-40" disabled={busy}
+                      data-testid="repeat-adopt" onClick={() => void resolveHint(d, 'adopt', repeatHint, 'repeat_suggestion')}>
+                      {t('workbench.drafts.repeatAdopt', { n: repeatHint.n })}</button>
+                    <button type="button" className="px-2 py-0.5 border rounded disabled:opacity-40" disabled={busy}
+                      data-testid="repeat-as-frequency" onClick={() => void resolveHint(d, 'frequency', repeatHint, 'repeat_suggestion')}>
+                      {(() => {
+                        const cur = contentOf(d).frequency  // 已有不同於 1（預設）也不同於建議的值：把目前值寫在按鈕上
+                        return typeof cur === 'number' && cur !== 1 && cur !== repeatHint.n
+                          ? t('workbench.drafts.repeatAsFrequencyFrom', { m: cur, n: repeatHint.n })
+                          : t('workbench.drafts.repeatAsFrequency', { n: repeatHint.n })
+                      })()}</button>
+                    <button type="button" className="px-2 py-0.5 border rounded disabled:opacity-40" disabled={busy}
+                      data-testid="repeat-skip" onClick={() => void resolveHint(d, 'dismiss', repeatHint, 'repeat_suggestion')}>
+                      {t('workbench.drafts.repeatSkip')}</button>
+                  </div>
+                )}
+              </div>
+            )}
+            {countHint && (
+              <div className="text-violet-700" data-testid="draft-object-count" data-n={countHint.n}>
+                <span>{t('workbench.drafts.objectCount', { n: countHint.n, evidence: countHint.evidence })}</span>
+                {editable && (
+                  <button type="button" className="ml-2 px-2 py-0.5 border rounded disabled:opacity-40" disabled={busy}
+                    data-testid="object-count-ack" onClick={() => void resolveHint(d, 'dismiss', countHint, 'object_count')}>
+                    {t('workbench.drafts.objectCountAck')}</button>
+                )}
+              </div>
             )}
             {wiGroupTruncated(d) && <div className="text-slate-500">{t('workbench.drafts.wiGroupTruncated')}</div>}
             {qty && (

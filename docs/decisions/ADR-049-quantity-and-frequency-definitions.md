@@ -208,3 +208,24 @@
 - **「到手」維持現狀**：`to` 是 hand 類詞彙（動作結束在手上）仍算有目的地，可標無距離。「到手」與 `same_fixture_endpoints` 都是 IE 明確聲明，系統只看 `to_vocab_id` 有沒有值，不驗證詞彙類別。單元測試（`test_no_distance_to_hand_vocab_counts_as_destination`）與 e2e（`work-table-logic`）鎖定此行為。
 
 - **既有資料盤點（2026-12-29）**：驗收庫（ddm_accept）中「GM、已標無距離、沒有到哪裡」的列為 0，不受影響。
+
+## 追記（2026-12-29，A3、A4 已實作，依審查建議，Howard 授權）
+
+- **A3 規則（只記建議，不自動套用）**：`nlp/quantities.detect_object_count`、`detect_repeat_screws` 辨識句型；`wi_draft_service.apply_quantity_suggestions` 把結果記進 `parse_snapshot`（單句、手填之外的解析都會記，不必有 Excel）。
+  - `object_count = {n, evidence}`：「一次拿 N 個」＝物件數量。句型只認句子明確寫「一次」的標記：`N … at once／at a time／in one go`、`N … simultaneously`（同句要有拿取動詞）、「一次／同時＋拿／取／抓／夾＋N＋量詞」、「N 量詞一次／同時拿」。單純的「Pick up 6 labels」不算。N 後面是 `cm`、`seconds`、`steps`、`times` 等單位或次數的不算（所有句型都套用，例：「2 cm at once」）。N 為 2–99。記在第一個「拿取」動作那一列；拆解結果沒有明確的拿取動作時不記（見已知限制 7）。
+  - `repeat_suggestion = {n, slot, evidence, tool}`：句中有鎖附動詞（`tighten／fasten／secure／screw／lock／drive／torque`、「鎖／鎖附／鎖緊／旋緊」）＋ N 顆螺絲（或 `screws x N`），**且**有工具詞（`screwdriver`、`electric／power driver`、`drill`、起子、電批、螺絲刀、鉆子、鑽子）或拆解結果有動作帶工具角色。N 為 2–99。
+  - **選哪一格（slot＝`x4`，鎖附 `x_screw_fix`）**：實讀規則集（`rule_set_seed_v2`）：「鎖附」只存在於 X 格（`x_screw_fix`「並鎖附固定」，固定 0.216 秒＝6 TMU，repeat 整格乘）；M 格的 `m_screw` 是「滑出螺絲」不是鎖附，`m_rotate` 是旋轉動詞，AI 與規則解析都用 X 表示鎖附（`nlp/linking.py`、`rule_based.py` 的 D3-021：「鎖附→x_screw_fix」）。X 允許 repeat（A、B 禁用），所以建議寫 `cycle.x4.repeat_count`。拆解結果**剛好有一個**動作選了 `x_screw_fix` 才給建議；0 個（例如 AI 把鎖附選成 `m_rotate`）或多個（例如 AI 已展開成 N 個）都算不確定，不給建議。
+  - **Excel 數量**：`object_count.n` 或 `repeat_suggestion.n` 等於 Excel 數量時，不預填 `frequency`，走新的規則 5（原因碼 `object_count_not_frequency`、`repeat_suggested`）留空交 IE。兩者與 Excel 不一致時都不走規則 5，維持 A2 預填或規則 4（`sentence_quantity_differs`）。沒有這兩種句型的列照 A2 預填。Excel 沒填時只記建議。
+- **A4 審核畫面**：`row_checks` 新增兩條 hint：`repeat_suggestion`（`detail={n, slot, evidence}`）、`object_count`（`detail={n, evidence}`），不擋確認、不算待處理，納入「AI 拆解需要確認」篩選。草稿列顯示白話說明；`repeat_suggestion` 有三個鈕：「採用：『鎖附』重複 N 次」（PATCH 草稿，`x4.repeat_count=N`，其他不動）、「不採用，改成這一句做 N 次」（PATCH，`frequency=N`；這一句已有不同於 1 和 N 的值 M 時，按鈕文字改為「不採用，將目前的 M 次改成 N 次」，不加確認視窗）、「略過」；`object_count` 一個鈕「知道了」。採用與改成這一句做 N 次是改內容（算人改過），工時由引擎重算：整合測試驗證 `x_screw_fix` 重複 8 次比不重複多 7 × 6 TMU，寫入工時表後 TMU 相同。
+- **「略過」怎麼記**：新端點 `POST /worksheets/{id}/rows/{row_id}/dismiss-hint`（analyst；body `{code: repeat_suggestion|object_count}`），把代碼記進 `parse_snapshot.dismissed`，在處理紀錄加一筆只有 `detail.dismissed_hint`、沒有 `changes` 的事件，並設 `updated_by`（重新解析同一列不再整列取代）。該列沒有這個建議時回 409 `NoSuchHint`（`ConflictError` 家族，訊息為「這一列沒有可略過的提示」）。沒有沿用「已核對」端點：已核對寫 `changes`，`substantive_edits` 會把它算成人改過內容，用在這裡會順便放行 `ai_unknown_code`。略過不算改內容。
+- **抽屜的「同一次拿住，動作重複幾次」**：實讀發現抽屜本來沒有任何 repeat 輸入（i18n 鍵還在、輸入框已不在），而且 `cycle.ts` 的 `buildPayload` 不帶 X 的 `repeat_count`，採用後再用抽屜存檔會把它悄悄清掉。已補：`CycleState.xRepeat`、X 格旁的輸入（只在選了 X 代碼時顯示，1–99；值為 1 時不送 `repeat_count`，維持原 cycle 內容）。G、P 的 repeat 狀態原本就保留，仍沒有輸入框，不在本次範圍。
+- **已知限制**：
+  1. 句型只認明確寫法。句中沒有 N（例：「Tighten K2X screws」Excel 12，真實資料的常見情況）、沒有工具詞（工具詞與鎖附片段要在同一子句，以 `. ; ,` 切分），或工具在另一列（例：另一列「Pick up electric screwdriver」）都不會有建議，照 A2 預填 `frequency`。鎖附句型的動詞到數字、數字到 screws 之間各最多 2 個詞。
+  2. 物件數量只認明確的「一次」標記（at once／at a time／in one go、一次、同時；simultaneously 要同句有拿取動詞）。「Pick up 6 labels」不命中，Excel 填 6 時照 A2 預填。寧可漏不可誤；IE 回報漏判再補句型。
+  3. `human_edited` 仍是整列一個旗標：人改了任何欄位，這一列的 `repeat_suggestion`、`object_count`、`ai_semantic_mismatch`、`ai_possible_duplicate` 一併消失；「略過」只影響被略過的那一個。
+  4. 建議只給 X 格的鎖附；M 格選了旋轉類動詞的拆解、`composite_unknown`、AI 展開成多個鎖附動作的情況不給建議。
+  5. 物件數量只記在 `parse_snapshot`（T1 選項 A），不進 `content`，也不影響 G／P 的選擇；「採用」之後不會把它帶進任何欄位。
+  6. 真實資料驗證（`ddm_accept` 的 237 列匯入列、68 個不重複句子，唯讀）：沒有任何一句命中這兩種句型（句子都沒有「一次拿 N」，鎖附句沒有工具詞或沒有 N）；「Tighten K2X screws」(Excel 12)、「Tighten Plastic cover screws x 6」(無 Excel)、「Loosen 10 thumbscrews」(Excel 10)、「Pick up electric screwdriver」、「Install K2X*6」(Excel 6) 都不誤命中，數量照 A2 預填。
+  7. `object_count` 只記在第一個明確的「拿取」列；拆解結果沒有 `acquire` 動作時不記（不猜掛在哪一列），該句照 A2／規則 4 處理。
+- A5 測試補齊：`tests/unit/test_quantity_suggestions.py`、`tests/unit/test_row_checks.py`、`tests/integration/test_wi_drafts_parsed.py`（A3／A4 區段）、e2e `workspace-drafts`、`work-table-logic`。
+- 尚未做：A6（物件數量欄位）、B2 不排；LB ADR-058 落地後再檢討 repeat 與 `decompose` 的銜接。

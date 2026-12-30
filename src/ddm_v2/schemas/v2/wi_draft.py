@@ -294,7 +294,7 @@ class DraftComputeOut(BaseModel):
 
 IssueSeverity = Literal["block", "auto", "hint"]
 IssueCode = Literal["object_not_zoned", "parse_incomplete", "ai_unknown_code", "distance_missing", "compute_stale",
-                    "ai_semantic_mismatch", "ai_possible_duplicate"]
+                    "ai_semantic_mismatch", "ai_possible_duplicate", "repeat_suggestion", "object_count"]
 WorkRowKind = Literal["draft", "row"]
 WorkRowStatus = Literal["pending", "confirmed", "written"]
 
@@ -376,6 +376,17 @@ class RowReviewOut(BaseModel):
 
     row_id: uuid.UUID
     recorded: bool
+
+
+DismissableHint = Literal["repeat_suggestion", "object_count"]  # 可略過的數量提示（單一來源；服務層由此取清單）
+
+
+class RowDismissIn(BaseModel):
+    """「略過」數量提示（ADR-049 A4）。`code`：要略過的提示。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: DismissableHint
 
 
 class RowEventsOut(BaseModel):

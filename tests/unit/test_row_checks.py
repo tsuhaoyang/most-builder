@@ -201,3 +201,33 @@ def test_ai_hints_go_away_once_a_human_edited_the_row_and_never_apply_to_written
 
 def test_ai_hints_ignore_look_alike_codes():
     assert codes(_ai_draft(["ai_possible_duplicate_x", "x_ai_semantic_mismatch:m_teartape"]), _ctx()) == []
+
+
+# ── ADR-049 A3／A4：數量提示（hint，不擋確認）──
+
+def _qty_draft(snapshot, **kw):
+    return _draft(content={"distance_status": "manual"}, parse_snapshot=snapshot, **kw)
+
+
+def test_repeat_suggestion_and_object_count_are_hints():
+    snap = {"repeat_suggestion": {"n": 8, "slot": "x4", "evidence": "鎖 8 顆"}, "object_count": {"n": 4, "evidence": "一次拿 4 個"}}
+    issues = rc.checks(_qty_draft(snap), _ctx())
+    assert [(i.code, i.severity) for i in issues] == [("repeat_suggestion", "hint"), ("object_count", "hint")]
+    assert issues[0].detail == {"n": 8, "slot": "x4", "evidence": "鎖 8 顆"}
+    assert issues[1].detail == {"n": 4, "evidence": "一次拿 4 個"}
+    assert rc.blocking(issues) == []
+
+
+def test_quantity_hints_disappear_when_edited_or_dismissed_and_skip_written_rows():
+    snap = {"repeat_suggestion": {"n": 8, "slot": "x4", "evidence": "e"}, "object_count": {"n": 4, "evidence": "e"}}
+    assert codes(_qty_draft(snap, human_edited=True), _ctx()) == []
+    only_repeat = codes(_qty_draft({**snap, "dismissed": ["object_count"]}), _ctx())
+    assert only_repeat == [("repeat_suggestion", "hint")]
+    assert codes(_qty_draft({**snap, "dismissed": ["object_count", "repeat_suggestion"]}), _ctx()) == []
+    written = rc.RowView(id=uuid.uuid4(), kind="row", status="written", content={"distance_status": "manual"}, parse_snapshot=snap)
+    assert codes(written, _ctx(required=False)) == []
+
+
+@pytest.mark.parametrize("bad", [{"n": 1}, {"n": "8"}, {"n": True}, {"n": None}, "x", None])
+def test_quantity_hints_ignore_malformed_snapshot(bad):
+    assert codes(_qty_draft({"repeat_suggestion": bad, "object_count": bad}), _ctx()) == []

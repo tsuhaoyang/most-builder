@@ -214,6 +214,7 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
   > - **決定：持工具時暫不走 `repeat_count`（QuantityPolicyV2），一律預填 `frequency`**。TMU 中性；LB 投影的形狀差異（`repeat_count` 與 `frequency`）留待後續。上方「持工具→`repeat_count`」的路徑在草稿層暫未啟用。
   > - 與 `import_service.submit` 對無效數量的處理不同：submit 把 ≤0 設 1、接受 2.5；草稿層一律標規則 4 交 IE。W5 讓整份上傳改走編輯區後，兩者自然統一。
   > - **2026-12-29，規則 2 涵蓋所有動作類型，依審查建議，Howard 授權（ADR-049 A2）**：規則 2 改為句中無數量詞時，對所有動作類型（含 `controlled_move`、抓取等）預填「這一句做幾次」（`frequency`），仍不寫 `repeat_count`。原先只套 `process`、`move_place`，是因為 `resolve_frequency` 只對這兩類套用整數 N（Howard 2026-11-14 裁決），並不是 `frequency` 對其他類型有不同的意義：`frequency` 是整句乘數，與動作類型無關。規則 1、3、4 的條件不變；對不準的情況仍留空走規則 4。沒有對應拆解動作的列仍不預填（原因碼 `other_motion_not_applied`）；`no_process_or_move_place` 不再產生，只為舊紀錄保留顯示文字。程式：`wi_draft_service.apply_excel_quantity`，移除 `QUANTITY_PREFILL_TYPES`。
+  > - **2026-12-29，規則 5：數量建議不預填，依審查建議，Howard 授權（ADR-049 A3／A4）**：句子明確寫「一次拿 N 個」（物件數量，不乘工時）且 Excel 數量等於 N 時，Excel 數量不預填成 `frequency`；句子寫「用工具鎖 N 顆」且拆解結果有一個動作選了「鎖附」（X 格 `x_screw_fix`），Excel 數量等於 N 時也不預填（建議把鎖附重複 N 次，要 IE 在審核畫面按「採用」才寫 `repeat_count`）。兩者都記 `parse_snapshot.quantity = {rule: "5", applied: false, reason: object_count_not_frequency｜repeat_suggested}`，留空交 IE。判斷順序：規則 5 排在規則 1–3 之前（有這兩種句型才進來）；沒有這兩種句型的列，規則 1–4 與 A2 不變。建議的資料與畫面見 ADR-049 的 A3、A4 追記。程式：`wi_draft_service.apply_quantity_suggestions`、`apply_excel_quantity`。
 
   > **2026-12-12，依審查建議，Howard 授權**：D6 的「只送語句」只適用解析路徑；翻譯路徑的外送範圍例外見 D7「外送範圍」追記。
 

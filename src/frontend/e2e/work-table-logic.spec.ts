@@ -4,7 +4,7 @@
 import { test, expect } from '@playwright/test'
 
 import {
-  canMarkNoDistance, draftNoDistanceInput, isDistanceUnmarked, groupBlocked, isChangedAfterCompute, isNeverComputed, isTodoRow, KNOWN_NOTES, noteKeys, pruneBlockedGroups, visibleIssues,
+  adoptRepeatContent, canMarkNoDistance, draftNoDistanceInput, frequencyContent, objectCountHint, repeatSuggestionHint, isDistanceUnmarked, groupBlocked, isChangedAfterCompute, isNeverComputed, isTodoRow, KNOWN_NOTES, noteKeys, pruneBlockedGroups, visibleIssues,
 } from '../src/features/wi-workbench/drafts/logic'
 import en from '../src/shared/i18n/resources/en'
 import zhTW from '../src/shared/i18n/resources/zh-TW'
@@ -132,4 +132,45 @@ test('「無距離」文案 zh-TW／en 都有、title 用白話定義', () => {
   }
   expect(keys(zhTW as unknown as Record<string, unknown>, ['workbench', 'drawer', 'distanceNotApplicableTitle']))
     .toBe('這個動作手不移動（原地操作），不需要算距離')
+})
+
+test('數量提示（ADR-049 A4）：採用只改 X 格 repeat_count、改成這一句做 N 次只改 frequency；提示格式不對當沒有；兩個提示不算待處理但進 AI 拆解篩選', () => {
+  const content = { frequency: 1, narrative: 'n', cycle: { seq: 'CM', x4: { x_code: 'x_screw_fix', x_seconds: 0 }, g2: { g_code: 'g' } } }
+  const adopted = adoptRepeatContent(content, { n: 8, slot: 'x4', evidence: '' })
+  expect(adopted).toEqual({ ...content, cycle: { ...content.cycle, x4: { x_code: 'x_screw_fix', x_seconds: 0, repeat_count: 8 } } })
+  expect(content.cycle.x4).toEqual({ x_code: 'x_screw_fix', x_seconds: 0 })  // 不改原物件
+  expect(frequencyContent(content, 8)).toEqual({ ...content, frequency: 8 })
+  const noCode = [{ frequency: 1 }, { frequency: 1, cycle: {} }, { frequency: 1, cycle: { x4: { x_seconds: 0 } } }, { frequency: 1, cycle: { seq: 'GM', x4: null } }]
+  for (const c of noCode) expect(adoptRepeatContent(c, { n: 3, slot: 'x4', evidence: '' })).toBe(c)  // 沒有 x_code：原樣回傳
+  const rep = { code: 'repeat_suggestion', severity: 'hint', detail: { n: 8, slot: 'x4', evidence: '鎖 8 顆' } }
+  const obj = { code: 'object_count', severity: 'hint', detail: { n: 4, evidence: '一次拿 4 個' } }
+  expect(repeatSuggestionHint([rep])).toEqual({ n: 8, slot: 'x4', evidence: '鎖 8 顆' })
+  expect(objectCountHint([obj])).toEqual({ n: 4, evidence: '一次拿 4 個' })
+  expect(repeatSuggestionHint([{ ...rep, detail: { n: 8, slot: 'a0' } }])).toBeNull()  // A 格禁用 repeat
+  expect(repeatSuggestionHint([{ ...rep, detail: { n: 1, slot: 'x4' } }])).toBeNull()
+  expect(objectCountHint([{ ...obj, detail: { n: '4' } }])).toBeNull()
+  expect(repeatSuggestionHint([])).toBeNull()
+  for (const i of [rep, obj]) expect(isTodoRow({ issues: [i] })).toBe(false)
+})
+
+test('數量說明（quantity.reason）：兩語系鍵一致，含 object_count_not_frequency、repeat_suggested', () => {
+  const reasonsOf = (res: unknown) => (res as { workbench: { drafts: { quantity: { reason: Record<string, string> } } } })
+    .workbench.drafts.quantity.reason
+  expect(Object.keys(reasonsOf(en)).sort()).toEqual(Object.keys(reasonsOf(zhTW)).sort())
+  for (const res of [zhTW, en]) {
+    for (const k of ['object_count_not_frequency', 'repeat_suggested']) expect(reasonsOf(res)[k], k).toBeTruthy()
+  }
+})
+
+test('數量提示文案 zh-TW／en 對稱', () => {
+  const keys = (o: Record<string, unknown>, ks: string[]) => ks.reduce<unknown>((a, k) => (a as Record<string, unknown>)?.[k], o)
+  for (const res of [zhTW, en] as unknown as Array<Record<string, unknown>>) {
+    for (const path of [
+      ['workbench', 'drafts', 'repeatSuggestion'], ['workbench', 'drafts', 'repeatAdopt'], ['workbench', 'drafts', 'repeatAsFrequency'],
+      ['workbench', 'drafts', 'repeatSkip'], ['workbench', 'drafts', 'repeatAsFrequencyFrom'], ['workbench', 'drafts', 'objectCount'], ['workbench', 'drafts', 'objectCountAck'],
+      ['workbench', 'drafts', 'quantity', 'reason', 'object_count_not_frequency'], ['workbench', 'drafts', 'quantity', 'reason', 'repeat_suggested'],
+      ['workbench', 'workRows', 'issueTip', 'repeat_suggestion'], ['workbench', 'workRows', 'issueTip', 'object_count'],
+      ['workbench', 'workRows', 'issue', 'repeat_suggestion'], ['workbench', 'workRows', 'issue', 'object_count'], ['workbench', 'slot', 'xRepeatAria'],
+    ]) expect(typeof keys(res, path), path.join('.')).toBe('string')
+  }
 })

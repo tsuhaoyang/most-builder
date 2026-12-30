@@ -76,7 +76,7 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
       case 'b4': set({ b4: null }); break
       case 'p': set({ p_base: '', p_addons: [], precision: false, pRepeat: 1 }); break
       case 'm': set({ m: { verb: '', distance: 30, angle: 90, rev: 1, dia: 10 } }); break
-      case 'x': set({ x: 'x_none', x_sec: 0 }); break
+      case 'x': set({ x: 'x_none', x_sec: 0, xRepeat: 1 }); break
       case 'i': set({ i: 'i_none' }); break
       case 'a6': set({ a6: { reach: 0, twist: 0, foot: 0 } }); break
     }
@@ -205,11 +205,19 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
     return (
       <span className="inline-flex flex-wrap items-center gap-1 align-middle">
         <Hint tip={t('workbench.slot.x.hint')} />
-        <Sel value={cur.x} onChange={v => set({ x: v })} opts={opts.x.map(o => ({ v: o.code, l: o.label }))} />
+        <Sel value={cur.x} onChange={v => set({ x: v, xRepeat: 1 })} opts={opts.x.map(o => ({ v: o.code, l: o.label }))} />
         {xo?.mode === 'seconds' && (
           <input type="number" min={0} step={0.1}
             className="border-2 border-dashed border-slate-300 rounded w-20 px-1 text-sm bg-amber-50"
             value={cur.x_sec} onChange={e => set({ x_sec: parseFloat(e.target.value) || 0 })} placeholder={t('workbench.slot.x.secondsPlaceholder')} />
+        )}
+        {cur.x !== 'x_none' && (  // ADR-049：同一次拿住，動作重複幾次（A、B 格不可用；這裡只開放 X）
+          <label className="inline-flex items-center gap-1 text-xs text-slate-600" title={t('workbench.slot.repeatHint')}>
+            {t('workbench.slot.repeatCount')}
+            <input type="number" min={1} max={99} step={1} data-testid="x-repeat" aria-label={t('workbench.slot.xRepeatAria')}
+              className="border-2 border-dashed border-slate-300 rounded w-14 px-1 text-sm bg-amber-50"
+              value={cur.xRepeat} onChange={e => set({ xRepeat: Math.min(99, Math.max(1, Math.trunc(Number(e.target.value)) || 1)) })} />
+          </label>
         )}
       </span>
     )

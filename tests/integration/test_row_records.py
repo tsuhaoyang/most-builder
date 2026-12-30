@@ -148,7 +148,7 @@ async def test_parsed_draft_records_parse_and_link_and_delete(client, db_session
 
     ws_id, _ = await _seed_ws(db_session)
     res = ParseRunResult.model_construct(
-        run_id="", plan=SimpleNamespace(actions=[]), slot_candidates=[],
+        run_id="", plan=SimpleNamespace(actions=[], normalized_text="", source_text=""), slot_candidates=[],
         drafts=[CycleDraft(action_id="a1", cycle=dict(GM), complete=True, engine_result={"t": 1}, narrative="n")],
         routing_status="review", routing_reasons=[],
         provenance={"motion_labels": [{"action_id": "a1", "object_text": f"件{uuid.uuid4().hex[:4]}"}]},
@@ -249,7 +249,7 @@ async def test_reparse_and_applied_suggestions_are_recorded(client, db_session):
 
     def res():
         return ParseRunResult.model_construct(
-            run_id="", plan=SimpleNamespace(actions=[]), slot_candidates=[],
+            run_id="", plan=SimpleNamespace(actions=[], normalized_text="", source_text=""), slot_candidates=[],
             drafts=[CycleDraft(action_id="a1", cycle=dict(GM), complete=True, engine_result={"t": 1}, narrative="n")],
             routing_status="review", routing_reasons=[], provenance={}, source_revision=None)
 

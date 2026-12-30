@@ -17,7 +17,7 @@ export interface CycleState {
   a0: ASlot; b1: string | null; g: string; gMod: Record<string, boolean>; gRepeat: number
   a3: ASlot; b4: string | null; p_base: string; p_addons: string[]; precision: boolean; pRepeat: number
   m: { verb: string; distance: number; angle: number; rev: number; dia: number }
-  x: string; x_sec: number; i: string
+  x: string; x_sec: number; xRepeat: number; i: string
   a6: ASlot
 }
 
@@ -26,7 +26,7 @@ export const defaultCycle = (): CycleState => ({
   nv: { obj: '', from: '', to: '', component: '', where: '' },
   a0: { reach: 0, twist: 0, foot: 0 }, b1: null, g: '', gMod: {}, gRepeat: 1,
   a3: { reach: 0, twist: 0, foot: 0 }, b4: null, p_base: '', p_addons: [], precision: false, pRepeat: 1,
-  m: { verb: '', distance: 30, angle: 90, rev: 1, dia: 10 }, x: 'x_none', x_sec: 0, i: 'i_none',
+  m: { verb: '', distance: 30, angle: 90, rev: 1, dia: 10 }, x: 'x_none', x_sec: 0, xRepeat: 1, i: 'i_none',
   a6: { reach: 0, twist: 0, foot: 0 },
 })
 
@@ -49,6 +49,7 @@ export function migrateSeqState(current: CycleState, nextSeq: CycleSeq): CycleSt
       m: { ...defaultCycle().m },
       x: 'x_none',
       x_sec: 0,
+      xRepeat: 1,
       i: 'i_none',
     }
   }
@@ -106,7 +107,7 @@ export function buildPayload(c: CycleState, ruleSetCode: string): Record<string,
     p.p5 = { p_base_code: c.p_base || null, p_addon_codes: c.p_addons || [], precision: !!c.precision, repeat_count: c.pRepeat }
   } else {
     p.m3 = { m_components: c.m.verb ? [{ verb_code: c.m.verb, distance_cm: c.m.distance, angle_deg: c.m.angle, revolutions: c.m.rev, diameter_cm: c.m.dia }] : [] }
-    p.x4 = { x_code: c.x || 'x_none', x_seconds: c.x_sec || 0 }
+    p.x4 = { x_code: c.x || 'x_none', x_seconds: c.x_sec || 0, ...(c.xRepeat > 1 ? { repeat_count: c.xRepeat } : {}) }
     p.i5 = { i_code: c.i || 'i_none' }
   }
   return p
@@ -128,7 +129,7 @@ export function payloadToState(p: Record<string, any>): CycleState { // eslint-d
   } else {
     const m = (p.m3?.m_components || [])[0] || {}
     s.m = { verb: m.verb_code || '', distance: m.distance_cm ?? 30, angle: m.angle_deg ?? 90, rev: m.revolutions ?? 1, dia: m.diameter_cm ?? 10 }
-    s.x = p.x4?.x_code || 'x_none'; s.x_sec = p.x4?.x_seconds || 0; s.i = p.i5?.i_code || 'i_none'
+    s.x = p.x4?.x_code || 'x_none'; s.x_sec = p.x4?.x_seconds || 0; s.xRepeat = p.x4?.repeat_count ?? 1; s.i = p.i5?.i_code || 'i_none'
   }
   if (typeof p.frequency === 'number' && p.frequency > 0) {
     s.freq = p.frequency

@@ -83,7 +83,7 @@ def _result(labels: list[dict]) -> ParseRunResult:
     drafts = [CycleDraft(action_id=lb["action_id"], cycle=dict(GM_CYCLE), complete=True,
                          engine_result={"total_tmu": 1}, narrative="n") for lb in labels]
     return ParseRunResult.model_construct(
-        run_id="", plan=SimpleNamespace(actions=[]), slot_candidates=[], drafts=drafts,
+        run_id="", plan=SimpleNamespace(actions=[], normalized_text="", source_text=""), slot_candidates=[], drafts=drafts,
         routing_status="review", routing_reasons=[], provenance={"motion_labels": labels}, source_revision=None,
     )
 
