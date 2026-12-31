@@ -5891,6 +5891,8 @@ export interface components {
             pending: number;
             /** Blocked Rows */
             blocked_rows: number;
+            /** Review Rows */
+            review_rows: number;
             /** By Code */
             by_code: {
                 [key: string]: number;

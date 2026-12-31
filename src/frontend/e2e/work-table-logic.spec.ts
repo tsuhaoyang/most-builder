@@ -4,7 +4,7 @@
 import { test, expect } from '@playwright/test'
 
 import {
-  adoptRepeatContent, canMarkNoDistance, draftNoDistanceInput, frequencyContent, objectCountHint, repeatSuggestionHint, isDistanceUnmarked, groupBlocked, isChangedAfterCompute, isNeverComputed, isTodoRow, KNOWN_NOTES, noteKeys, pruneBlockedGroups, visibleIssues,
+  adoptRepeatContent, canMarkNoDistance, draftNoDistanceInput, frequencyContent, objectCountHint, repeatSuggestionHint, isDistanceUnmarked, groupBlocked, isChangedAfterCompute, isNeverComputed, isBlockedRow, isTodoRow, KNOWN_NOTES, noteKeys, pruneBlockedGroups, visibleIssues,
 } from '../src/features/wi-workbench/drafts/logic'
 import en from '../src/shared/i18n/resources/en'
 import zhTW from '../src/shared/i18n/resources/zh-TW'
@@ -25,12 +25,22 @@ test('compute_stale：reason=never_computed 是還沒算，沒有 reason（舊�
   expect(visibleIssues([never, changed, { code: 'distance_missing', severity: 'block' }]).map(i => i.code)).toEqual(['compute_stale', 'distance_missing'])
 })
 
-test('isTodoRow：只有擋下確認的（block）才算待處理；自動與提示不算', () => {
+test('isTodoRow：擋下確認的（block）或 AI 拆解需要確認的（四種提示）才算待處理；自動與其他提示不算', () => {
   expect(isTodoRow({ issues: [{ code: 'compute_stale', severity: 'auto' }, { code: 'x', severity: 'hint' }] })).toBe(false)
   expect(isTodoRow({ issues: [{ code: 'distance_missing', severity: 'block' }] })).toBe(true)
   // 草稿因規則／匯入列變動被退回（stale_reason）：沒有 block 問題也算待處理
   expect(isTodoRow({ issues: [], stale_reason: 'rule_set_changed' })).toBe(true)
   expect(isTodoRow({ issues: [], stale_reason: null })).toBe(false)
+  // 四種 AI 審核提示（hint）都算待處理，但不是「被擋下」
+  for (const code of ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count']) {
+    const r = { issues: [{ code, severity: 'hint' }] }
+    expect(isTodoRow(r)).toBe(true)
+    expect(isBlockedRow(r)).toBe(false)
+  }
+  // 同時有 block 與提示：仍是一列，被擋下
+  const both = { issues: [{ code: 'distance_missing', severity: 'block' }, { code: 'object_count', severity: 'hint' }] }
+  expect([isTodoRow(both), isBlockedRow(both)]).toEqual([true, true])
+  expect(isBlockedRow({ issues: [], stale_reason: 'rule_set_changed' })).toBe(true)
 })
 
 test('groupBlocked：依問題碼分組、一列多個原因會出現在多組、順序固定、不認得的歸 other', () => {
@@ -134,7 +144,7 @@ test('「無距離」文案 zh-TW／en 都有、title 用白話定義', () => {
     .toBe('這個動作手不移動（原地操作），不需要算距離')
 })
 
-test('數量提示（ADR-049 A4）：採用只改 X 格 repeat_count、改成這一句做 N 次只改 frequency；提示格式不對當沒有；兩個提示不算待處理但進 AI 拆解篩選', () => {
+test('數量提示（ADR-049 A4）：採用只改 X 格 repeat_count、改成這一句做 N 次只改 frequency；提示格式不對當沒有；兩個提示算待處理但不算被擋下', () => {
   const content = { frequency: 1, narrative: 'n', cycle: { seq: 'CM', x4: { x_code: 'x_screw_fix', x_seconds: 0 }, g2: { g_code: 'g' } } }
   const adopted = adoptRepeatContent(content, { n: 8, slot: 'x4', evidence: '' })
   expect(adopted).toEqual({ ...content, cycle: { ...content.cycle, x4: { x_code: 'x_screw_fix', x_seconds: 0, repeat_count: 8 } } })
@@ -150,7 +160,7 @@ test('數量提示（ADR-049 A4）：採用只改 X 格 repeat_count、改成這
   expect(repeatSuggestionHint([{ ...rep, detail: { n: 1, slot: 'x4' } }])).toBeNull()
   expect(objectCountHint([{ ...obj, detail: { n: '4' } }])).toBeNull()
   expect(repeatSuggestionHint([])).toBeNull()
-  for (const i of [rep, obj]) expect(isTodoRow({ issues: [i] })).toBe(false)
+  for (const i of [rep, obj]) expect([isTodoRow({ issues: [i] }), isBlockedRow({ issues: [i] })]).toEqual([true, false])
 })
 
 test('數量說明（quantity.reason）：兩語系鍵一致，含 object_count_not_frequency、repeat_suggested', () => {

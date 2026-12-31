@@ -99,13 +99,17 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID, *, incl
     items: list[dict[str, Any]] = []
     by_code: dict[str, int] = {}
     blocked = 0  # 只數草稿：確認時只檢查未寫入的列
+    review = 0  # 只有 AI 審核提示（不擋確認）、沒有擋下問題的草稿（ADR-041 追記 2026-12-30）
 
     def tally(issues: list[rc.Issue], *, draft: bool) -> list[dict[str, Any]]:
-        nonlocal blocked
+        nonlocal blocked, review
         for i in issues:
             by_code[i.code] = by_code.get(i.code, 0) + 1
-        if draft and rc.blocking(issues):
-            blocked += 1
+        if draft:
+            if rc.blocking(issues):
+                blocked += 1
+            elif rc.needs_ai_review(issues):
+                review += 1
         return [i.as_json() for i in issues]
 
     for r in read["rows"]:
@@ -143,7 +147,7 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID, *, incl
         "layout_version_id": ctx.layout_version_id, "items": items,
         "summary": {"total": len(items), "written": len(read["rows"]), "unconfirmed": len(drafts),
                     "pending": sum(1 for d in drafts if d.status == "pending"),
-                    "blocked_rows": blocked, "by_code": by_code},
+                    "blocked_rows": blocked, "review_rows": review, "by_code": by_code},
     }
 
 

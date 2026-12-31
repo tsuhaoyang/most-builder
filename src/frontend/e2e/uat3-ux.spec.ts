@@ -79,7 +79,7 @@ function mockApi(page: Page, o: Opts = {}) {
     if (path === `/api/v2/worksheets/${WS}/drafts`) return json(route, { worksheet_id: WS, items: drafts })
     if (path === `/api/v2/worksheets/${WS}/work-rows`) {
       return json(route, { worksheet_id: WS, revision_no: 1, layout_version_id: null, items: [],
-        summary: { total: 0, written: 0, unconfirmed: 0, pending: 0, blocked_rows: 0, by_code: {} } })
+        summary: { total: 0, written: 0, unconfirmed: 0, pending: 0, blocked_rows: 0, review_rows: 0, by_code: {} } })
     }
     if (path === `/api/v2/worksheets/${WS}`) {
       return json(route, { worksheet_id: WS, status, total_tmu: 10, rows, default_rule_set: null, revision_no: 1, content_hash: null, distance_check_required: false })
