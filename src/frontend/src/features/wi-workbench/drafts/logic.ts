@@ -323,9 +323,22 @@ export function visibleIssues<T extends IssueLike>(issues: readonly T[]): T[] {
   return issues.filter(i => !isNeverComputed(i))
 }
 
-/** 這一列算不算「待處理」＝有擋下確認的問題，或草稿因規則／匯入列變動被退回（stale_reason）（與後端 summary.blocked_rows、確認全部的 ROWS_BLOCKED 同一個定義）。 */
-export function isTodoRow(r: { issues: readonly IssueLike[]; stale_reason?: string | null }): boolean {
+/**
+ * 這一列有沒有擋下的問題（severity=block），或草稿因規則／匯入列變動被退回（stale_reason）。「被擋下」篩選與被擋摘要用這個。
+ * 比後端寬：summary.blocked_rows 與確認全部（confirm_all 的 ROWS_BLOCKED）只看草稿的 block 問題，不看 stale_reason，也不看已寫入的列。
+ */
+export function isBlockedRow(r: { issues: readonly IssueLike[]; stale_reason?: string | null }): boolean {
   return r.issues.some(i => i.severity === 'block') || !!r.stale_reason
+}
+
+/**
+ * 這一列算不算「待處理」＝擋下確認的列（isBlockedRow），或 AI 拆解需要你確認的列（isAiReviewRow，只提示不擋）
+ * （ADR-041 追記 2026-12-30）。「待處理」篩選與組標題徽章用這個。
+ * 頁首數字用的是後端 summary.blocked_rows + review_rows，只數草稿的檢查結果；這裡還包含只有 stale_reason 的草稿，
+ * 以及有 block 問題的已寫入列，所以篩選的列數可能比頁首多。
+ */
+export function isTodoRow(r: { issues: readonly IssueLike[]; stale_reason?: string | null }): boolean {
+  return isBlockedRow(r) || isAiReviewRow(r)
 }
 
 // ── 確認全部被擋（409 ROWS_BLOCKED）的原因摘要 ──

@@ -341,6 +341,28 @@ async def test_unconfirmed_drafts_stay_private_after_approval(client, w):
     assert (await client.get(f"{ws}/drafts", headers=w.a)).json()["items"][0]["id"] == w.draft
 
 
+async def test_ai_review_count_is_private_after_approval(client, db_session, w):
+    """草稿帶一個 AI 提示、沒有擋下問題：有權者的 `review_rows` 是 1，B（analyst）是 0，`by_code` 也看不到提示代碼。"""
+    from ddm_v2.models.v2.wi_draft import WiDraftRow
+
+    d = await db_session.get(WiDraftRow, uuid.UUID(w.draft))
+    d.content = {**d.content, "distance_status": "manual"}  # 原本缺「到哪裡」會擋下，改成手填距離，只留提示
+    d.parse_snapshot = {"complete": True, "issues": ["ai_possible_duplicate"]}
+    await db_session.commit()
+    assert (await _publish(client, w, w.ap)).status_code == 200
+
+    async def summary(h) -> dict:
+        r = await client.get(f"/api/v2/worksheets/{w.ws}/work-rows", headers=h)
+        assert r.status_code == 200, r.text
+        return r.json()["summary"]
+
+    for h in (w.a, w.ap, {}):
+        s = await summary(h)
+        assert (s["blocked_rows"], s["review_rows"], s["by_code"].get("ai_possible_duplicate")) == (0, 1, 1)
+    s = await summary(w.b)
+    assert s["review_rows"] == 0 and "ai_possible_duplicate" not in s["by_code"]
+
+
 async def test_open_draft_count_in_case_list_is_private(client, w):
     assert (await _publish(client, w, w.ap)).status_code == 200
 

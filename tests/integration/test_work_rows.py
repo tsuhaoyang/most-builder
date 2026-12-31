@@ -492,3 +492,30 @@ async def test_a_human_value_on_an_uncomputable_slot_lets_the_row_be_confirmed(c
     row = await db_session.get(WiRow, uuid.UUID(d["id"]))
     await db_session.refresh(row)
     assert row.distance_status == "manual"
+
+
+async def test_summary_review_rows_counts_ai_hint_drafts_without_block(client, db_session):
+    """ADR-041 追記 2026-12-30：review_rows＝只有 AI 審核提示（不擋）的草稿數；有 block 的歸 blocked_rows、不重複算。"""
+    w = await World().build(db_session)
+    bare = w.gm()
+    bare["cycle"] = {**bare["cycle"], "a0": {"reach_cm": 0}, "a3": {"reach_cm": 0}, "a6": {"reach_cm": 0}}
+    plain, hint_only, hint_and_block = await _add(client, w.ws_id, [
+        {**w.gm(), "distance_status": "manual"}, {**w.gm(), "distance_status": "manual"}, bare])
+    for d, issues in ((hint_only, ["ai_possible_duplicate"]), (hint_and_block, ["ai_semantic_mismatch:m_teartape"])):
+        row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]))
+        row.parse_snapshot = {"complete": True, "issues": issues}
+    await db_session.commit()
+    body = await _rows(client, w.ws_id)
+    by_id = {i["id"]: i for i in body["items"]}
+    assert "ai_possible_duplicate" in _codes(by_id[hint_only["id"]])
+    assert "distance_missing" in _codes(by_id[hint_and_block["id"]]) and "ai_semantic_mismatch" in _codes(by_id[hint_and_block["id"]])
+    assert _codes(by_id[plain["id"]]) == []
+    # blocked_rows 定義不變（只數有擋下問題的）；review_rows 只數沒有擋下問題、卻有提示的
+    assert body["summary"]["blocked_rows"] == 1 and body["summary"]["review_rows"] == 1
+    # 提示不擋確認：只剩 hint_only＋plain 時確認成功
+    assert (await client.delete(f"/api/v2/worksheet-drafts/{hint_and_block['id']}")).status_code == 204
+    body = await _rows(client, w.ws_id)
+    assert body["summary"]["blocked_rows"] == 0 and body["summary"]["review_rows"] == 1
+    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": body["revision_no"]})
+    assert r.status_code == 200, r.text
+    assert (await _rows(client, w.ws_id))["summary"]["review_rows"] == 0  # 草稿已寫入，不再計

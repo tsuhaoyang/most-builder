@@ -344,6 +344,7 @@ class WorkRowsSummaryOut(BaseModel):
     unconfirmed: int  # 還沒寫入的草稿（待確認＋已確認）
     pending: int  # 其中待確認的
     blocked_rows: int  # 有「擋下」問題的草稿數（已寫入的列不算：確認只檢查草稿）
+    review_rows: int  # 沒有擋下問題、但有未處理的 AI 審核提示的草稿數；前端「待處理」＝blocked_rows＋review_rows
     by_code: dict[str, int]
 
 

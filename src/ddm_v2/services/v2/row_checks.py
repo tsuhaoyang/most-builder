@@ -331,6 +331,14 @@ def blocking(issues: Iterable[Issue]) -> list[Issue]:
     return [i for i in issues if i.severity == "block"]
 
 
+# AI 拆解「需要你確認」的四種提示（只提示、不擋確認）。前端 `logic.ts` 的 AI_REVIEW_CODES 要與這裡同步。
+AI_REVIEW_CODES = frozenset({"ai_semantic_mismatch", "ai_possible_duplicate", "repeat_suggestion", "object_count"})
+
+
+def needs_ai_review(issues: Iterable[Issue]) -> bool:
+    return any(i.code in AI_REVIEW_CODES for i in issues)
+
+
 # ── 情境 ──
 
 async def build_context(session: AsyncSession, ws: MostWorksheet, pv: ProcessVersion) -> CheckContext:

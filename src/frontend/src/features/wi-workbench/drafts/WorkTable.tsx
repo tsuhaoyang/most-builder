@@ -17,7 +17,7 @@ import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, usePatchDraft, type WiDraft } from './api'
 import {
-  adoptRepeatContent, canMarkNoDistance, contentOf, frequencyContent, objectCountHint, repeatSuggestionHint, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
+  adoptRepeatContent, canMarkNoDistance, contentOf, frequencyContent, objectCountHint, repeatSuggestionHint, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isBlockedRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
   noteKeys, parseIssues, parsedIncomplete, quantityNote, semanticMismatchCodes, visibleIssues, wiGroupTruncated, type BlockedGroup,
 } from './logic'
 import { useConfirmAll, useDismissHint, useWorkRows, workRowsKey, type WorkRow } from './workRowsApi'
@@ -51,9 +51,10 @@ function flaggedRows(e: unknown): { ids: string[]; total: number; code: string |
 
 function matches(f: Filter, r: WorkRow, blocked: Set<string>): boolean {
   switch (f) {
-    // 待處理＝有擋下確認的問題（與頂端「待處理 N」、確認全部被擋的列同一個定義；系統會自動處理的「要重算」不算）
+    // 待處理＝有擋下的問題、草稿被退回（stale_reason），或 AI 拆解需要確認的列；系統會自動處理的「要重算」不算。
+    // 頂端「待處理 N」只數草稿的檢查結果（不含只有 stale_reason 的草稿與已寫入的列），所以這裡可能比較多；確認全部也不看 stale_reason
     case 'todo': return isTodoRow(r)
-    // AI 拆解需要確認（ADR-049 D6）：只提示、不擋確認，所以不算進「待處理」
+    // AI 拆解需要確認（ADR-049 D6）：只提示、不擋確認（但算進「待處理」，ADR-041 追記 2026-12-30）
     case 'review': return isAiReviewRow(r)
     case 'unconfirmed': return r.kind === 'draft'
     case 'edited': return 'human_edit' in r.stages
@@ -97,7 +98,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   const blockedAll = useMemo(() => {
     if (!rowsNow) return blockedAllRaw
     const byId = new Map(rowsNow.map(r => [r.id, r]))
-    return new Set([...blockedAllRaw].filter(id => { const r = byId.get(id); return !!r && isTodoRow(r) }))
+    return new Set([...blockedAllRaw].filter(id => { const r = byId.get(id); return !!r && isBlockedRow(r) }))
   }, [blockedAllRaw, rowsNow])
   useEffect(() => {
     if (blockedAllRaw.size && !blockedAll.size) { setBlockedAll(new Set()); setBlockedGroups([]); setFocus(null); if (filter === 'blocked') setFilter('all') }
@@ -427,9 +428,9 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     <section className="border rounded-lg p-3 space-y-2 bg-slate-50" data-testid="draft-area">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="font-semibold">{t('workbench.workRows.title')}</h3>
-        <span className="text-xs text-slate-500" data-testid="draft-counts">
+        <span className="text-xs text-slate-500" data-testid="draft-counts" title={t('workbench.workRows.todoTip')}>
           {t('workbench.workRows.counts', { written: summary?.written ?? 0, unconfirmed: summary?.unconfirmed ?? 0,
-            blocked: summary?.blocked_rows ?? 0 })}
+            blocked: (summary?.blocked_rows ?? 0) + (summary?.review_rows ?? 0) })}
         </span>
         <button type="button" data-testid="draft-confirm-all" disabled={busy || !(summary?.unconfirmed)}
           onClick={() => void doConfirmAll()}
@@ -537,6 +538,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
           const multi = g.rows.length > 1
           const ckey = `${g.key}:${g.rows[0].id}`  // 收合鍵含首列 id：同一分組鍵在不連續處分成兩組時不會一起收
           const pending = g.rows.filter(isTodoRow).length
+          const hasBlocked = g.rows.some(isBlockedRow)  // 徽章顏色：有被擋下的列＝紅，只有 AI 提示＝琥珀
           const forceOpen = g.rows.some(r => blockedAll.has(r.id))  // 有被擋下的列：強制展開，不讓人收起來看不到
           const isCollapsed = multi && !forceOpen && collapsed.has(ckey)
           const known = g.rows.every(r => (r.kind === 'row' ? wiById.get(r.id)?.tmu : r.total_tmu) != null)
@@ -568,7 +570,8 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                     <span className="text-xs text-slate-500" data-testid="work-group-rowno">{t('workbench.workRows.group.rowNo', { n: g.sourceRowNo })}</span>
                   )}
                   {pending > 0 && (
-                    <span className="text-[11px] px-1.5 rounded border bg-red-50 text-red-700 border-red-200" data-testid="work-group-pending">
+                    <span className={`text-[11px] px-1.5 rounded border ${hasBlocked ? SEVERITY_CLS.block : 'bg-amber-50 text-amber-800 border-amber-300'}`}
+                      data-testid="work-group-pending">
                       {t('workbench.workRows.group.pending', { count: pending })}</span>
                   )}
                   <span className="text-xs text-slate-500" data-testid="work-group-count">{t('workbench.workRows.group.actions', { count: g.rows.length })}</span>

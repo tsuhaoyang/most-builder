@@ -135,9 +135,12 @@ class FakeDrafts {
         source_row_no: d.source_row_no ?? null })),
     ]
     const blocked = open.filter(d => this.issuesOf(d).some(i => i.severity === 'block')).length
+    // 只有 AI 審核提示（hint）、沒有擋下問題的草稿（與後端 summary.review_rows 同一個定義）
+    const review = open.filter(d => { const is = this.issuesOf(d); return !is.some(i => i.severity === 'block')
+      && is.some(i => ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count'].includes(i.code)) }).length
     return { worksheet_id: WS, revision_no: this.revision, layout_version_id: null, items,
       summary: { total: items.length, written: this.rows.length, unconfirmed: open.length,
-        pending: open.filter(d => d.status === 'pending').length, blocked_rows: blocked, by_code: {} } }
+        pending: open.filter(d => d.status === 'pending').length, blocked_rows: blocked, review_rows: review, by_code: {} } }
   }
 
   reviewed = new Set<string>()
@@ -658,7 +661,7 @@ test('AI 回了不認得的代碼：草稿列顯示要逐格核對的提示', as
   await expect(rows.nth(0)).not.toContainText('ai_candidate_preview')
 })
 
-test('AI 拆解提示（ADR-049 D6）：語意不符與疑似重複顯示白話提示與徽章，不算待處理，可用「AI 拆解需要確認」篩出', async ({ page }) => {
+test('AI 拆解提示（ADR-049 D6）：語意不符與疑似重複顯示白話提示與徽章，算待處理但不擋確認，可用「AI 拆解需要確認」篩出', async ({ page }) => {
   const fake = new FakeDrafts()
   const snap = (...issues: string[]) => ({ complete: true, issues: ['ai_candidate_preview', ...issues] }) as never
   // 盲測案例：Tighten screws 被拆成 m_teartape（撕除）
@@ -679,8 +682,11 @@ test('AI 拆解提示（ADR-049 D6）：語意不符與疑似重複顯示白話�
   // 內部代碼不外露、不進「其他備註」
   await expect(rows.nth(0).getByTestId('draft-issues')).toHaveCount(0)
   await expect(rows.nth(0)).not.toContainText('m_teartape')
-  // 只提示：不算待處理，不擋確認；篩選「AI 拆解需要確認」只剩兩列
-  await expect(page.getByTestId('work-filter-todo')).toContainText('(0)')
+  // 只提示、不擋確認，但算待處理（ADR-041 追記 2026-12-30）：頁首與篩選都是 2；「被擋下」篩選只看擋下的（沒有）
+  await expect(page.getByTestId('draft-counts')).toContainText('待處理 2')
+  await expect(page.getByTestId('draft-counts')).toHaveAttribute('title', '待處理＝有問題、不處理就無法確認的列，或 AI 拆解需要你看一下的列（後者不會擋住確認）')
+  await expect(page.getByTestId('work-filter-todo')).toContainText('(2)')
+  await expect(page.getByTestId('work-filter-blocked')).toHaveCount(0)
   await expect(page.getByTestId('work-filter-review')).toContainText('AI 拆解需要確認 (2)')
   await page.getByTestId('work-filter-review').click()
   await expect(rows).toHaveCount(2)
@@ -707,8 +713,9 @@ test('數量提示（ADR-049 A4）：用工具鎖 N 顆顯示三個鈕（採用�
   await expect(first.getByTestId('work-issue-repeat_suggestion')).toBeVisible()
   await expect(rows.nth(3).getByTestId('draft-object-count')).toContainText('這一句是一次拿 4 個（物件數量')
   await expect(rows.nth(3).getByTestId('repeat-adopt')).toHaveCount(0)
-  // 只提示：不算待處理；進「AI 拆解需要確認」篩選
-  await expect(page.getByTestId('work-filter-todo')).toContainText('(0)')
+  // 只提示、不擋確認，但算待處理；也進「AI 拆解需要確認」篩選
+  await expect(page.getByTestId('draft-counts')).toContainText('待處理 4')
+  await expect(page.getByTestId('work-filter-todo')).toContainText('(4)')
   await expect(page.getByTestId('work-filter-review')).toContainText('AI 拆解需要確認 (4)')
   // 採用：只把 X 格的 repeat_count 設成 N，其他不動；提示消失
   await first.getByTestId('repeat-adopt').click()
@@ -730,6 +737,8 @@ test('數量提示（ADR-049 A4）：用工具鎖 N 顆顯示三個鈕（採用�
   await expect.poll(() => fake.dismissCalls.at(-1)).toEqual({ id: 'd4', code: 'object_count' })
   await expect(page.getByTestId('draft-object-count')).toHaveCount(0)
   await expect(page.getByTestId('work-filter-review')).toContainText('AI 拆解需要確認 (0)')
+  await expect(page.getByTestId('draft-counts')).toContainText('待處理 0')  // 處理完提示，待處理跟著歸零
+  await expect(page.getByTestId('work-filter-todo')).toContainText('(0)')
 })
 
 test('拆解備註：已知代碼轉白話（帶位置尾巴也認得），不認得的歸「其他備註」，不顯示代碼', async ({ page }) => {
@@ -764,10 +773,10 @@ test('「還沒算過」不掛藍標；只有算過又改了的才標「資料�
   await expect(rows.nth(2).getByTestId('work-issue-compute_stale')).toBeVisible()
   await expect(page.getByTestId('work-never-computed')).toContainText('有 1 列還沒計算工時')
   await expect(page.getByTestId('work-filter-stale')).toContainText('(2)')
-  // 「待處理」只算會擋住確認的問題，與頂端「待處理 N」同一個數字（自動重算的不算）
+  // 自動重算的（compute_stale）不算「待處理」：這裡沒有 AI 提示、被退回的草稿或有問題的已寫入列，所以頁首與篩選都是 1
   await expect(page.getByTestId('draft-counts')).toContainText('待處理 1')
   await expect(page.getByTestId('work-filter-todo')).toContainText('(1)')
-  await expect(page.getByTestId('work-filter-todo')).toHaveAttribute('title', /與上方「待處理」相同/)
+  await expect(page.getByTestId('work-filter-todo')).toHaveAttribute('title', '有問題要處理的列，或 AI 拆解需要你看一下的列（只需要看一下的列不會擋住確認）')
 })
 
 test('確認全部被擋：依原因分組列出幾列與處理方式；去處理：跳步驟 3／只篩出該組；無距離鈕只在勾到缺距離的列時突顯', async ({ page }) => {
@@ -1269,6 +1278,32 @@ test('組收起後按「確認全部」被擋下：有被擋下列的組強制�
   await page.getByTestId('work-filter-all').click()
   await expect(grp.getByTestId('draft-row')).toHaveCount(2)  // 被擋下的列所在的組強制展開
   await expect(grp.getByTestId('work-group-pending')).toHaveText('1 列待處理')
+})
+
+test('組標題「N 列待處理」徽章顏色：只有 AI 提示＝琥珀，有被擋下的列＝紅；數字都算', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const hint = { complete: true, issues: ['ai_candidate_preview', 'ai_possible_duplicate'] }
+  const add = (group: string, narrative: string, extra: Partial<Draft> = {}) =>
+    fake.add({ cycle: GM, narrative }, { group_key: group, source: 'ai_service', source_text: `原句 ${group}`, ...extra })
+  add('g-hint', '甲一', { parse_snapshot: hint })
+  add('g-hint', '甲二')
+  add('g-block', '乙一', { parse_snapshot: hint })
+  const blocked = add('g-block', '乙二')
+  add('g-stale', '丙一', { stale_reason: 'rule_set_changed' })
+  add('g-stale', '丙二')
+  fake.extraIssues[blocked.id] = [{ code: 'distance_missing', severity: 'block', field: 'a0', detail: {} }]
+  await install(page, fake)
+  await enterWorkspace(page)
+  const badge = (g: string) => page.locator(`[data-testid="work-group"][data-group-key="${g}"]`).getByTestId('work-group-pending')
+  await expect(badge('g-hint')).toHaveText('1 列待處理')
+  await expect(badge('g-hint')).toHaveClass(/bg-amber-50/)
+  await expect(badge('g-hint')).not.toHaveClass(/bg-red-50/)
+  await expect(badge('g-block')).toHaveText('2 列待處理')
+  await expect(badge('g-stale')).toHaveText('1 列待處理')  // 被退回的草稿也算被擋下
+  for (const g of ['g-block', 'g-stale']) {
+    await expect(badge(g)).toHaveClass(/bg-red-50/)
+    await expect(badge(g)).not.toHaveClass(/bg-amber-50/)
+  }
 })
 
 test('篩掉組內部分列時，組標題仍顯示並只算看得到的列', async ({ page }) => {

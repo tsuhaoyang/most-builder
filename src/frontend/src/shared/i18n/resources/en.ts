@@ -376,6 +376,7 @@ const en: Widen<typeof zhTW> = {
       title: 'Drafts and worksheet',
       hint: 'Drafts and rows already in the worksheet are listed here. Check each row, press "Edit" to change it, then press "Confirm all unconfirmed rows" to write them. Rows with problems are picked out first and nothing is written.',
       counts: 'Written {{written}} · Unconfirmed {{unconfirmed}} · To fix {{blocked}}',
+      todoTip: 'To fix = rows with a problem that must be handled before you can confirm, or rows whose AI breakdown needs a look (the latter do not stop confirming)',
       confirmAll: 'Confirm all unconfirmed rows ({{count}})',
       blocked: '{{count}} rows still have problems, so nothing was written. They are filtered below; press "Edit" to fix them, then confirm again.',
       blocked_one: '{{count}} row still has problems, so nothing was written. It is filtered below; press "Edit" to fix it, then confirm again.',
@@ -430,7 +431,7 @@ const en: Widen<typeof zhTW> = {
       },
       filterTip: {
         all: 'Show every row',
-        todo: 'Rows with a problem that stops confirming (same number as "To fix" at the top)',
+        todo: 'Rows with a problem to handle, or whose AI breakdown needs a look (rows that only need a look do not stop confirming)',
         review: 'Rows where the AI motions look odd: they do not block confirming, but are worth a look first',
         unconfirmed: 'Rows that are still drafts, not yet in the worksheet',
         edited: 'Rows whose content a person changed',

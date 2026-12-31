@@ -48,7 +48,7 @@ async function mockApi(page: Page, o: { level?: number; rows?: unknown[] } = {})
     }
     if (path === `/api/v2/worksheets/${WS}/work-rows`) {
       return json(route, { worksheet_id: WS, revision_no: 1, layout_version_id: null, items: [],
-        summary: { total: 0, written: 0, unconfirmed: 0, pending: 0, blocked_rows: 0, by_code: {} } })
+        summary: { total: 0, written: 0, unconfirmed: 0, pending: 0, blocked_rows: 0, review_rows: 0, by_code: {} } })
     }
     if (path === `/api/v2/worksheets/${WS}/drafts`) return json(route, { worksheet_id: WS, items: [] })
     if (path === '/api/v2/rule-sets/active') return json(route, { id: 'rs-1', code: 'MINIMOST_FACTORY_V2', name_zh: 'v2' })

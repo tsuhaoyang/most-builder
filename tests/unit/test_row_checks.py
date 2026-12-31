@@ -1,7 +1,9 @@
 """row_checks：每條 Specification 的判斷（ADR-041 §3.4）。純函式，不連 DB。"""
 from __future__ import annotations
 
+import re
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -231,3 +233,41 @@ def test_quantity_hints_disappear_when_edited_or_dismissed_and_skip_written_rows
 @pytest.mark.parametrize("bad", [{"n": 1}, {"n": "8"}, {"n": True}, {"n": None}, "x", None])
 def test_quantity_hints_ignore_malformed_snapshot(bad):
     assert codes(_qty_draft({"repeat_suggestion": bad, "object_count": bad}), _ctx()) == []
+
+
+# ── ADR-041 追記 2026-12-30：AI 審核提示算入「待處理」──
+
+_HINT_SNAPSHOTS = {
+    "ai_semantic_mismatch": {"issues": ["ai_semantic_mismatch:m_teartape"]},
+    "ai_possible_duplicate": {"issues": ["ai_possible_duplicate"]},
+    "repeat_suggestion": {"repeat_suggestion": {"n": 8, "slot": "x4", "evidence": "e"}},
+    "object_count": {"object_count": {"n": 4, "evidence": "e"}},
+}
+
+
+@pytest.mark.parametrize("code", sorted(_HINT_SNAPSHOTS))
+def test_each_ai_hint_alone_needs_review(code):
+    issues = rc.checks(_qty_draft(_HINT_SNAPSHOTS[code]), _ctx())
+    assert [i.code for i in issues] == [code]
+    assert rc.needs_ai_review(issues) is True
+
+
+def test_no_issue_block_and_auto_do_not_need_review():
+    assert rc.needs_ai_review([]) is False
+    others = [rc.Issue(s.code, s.severity) for s in rc.SPECIFICATIONS if s.severity != "hint"]
+    assert others and rc.needs_ai_review(others) is False
+
+
+def test_ai_review_codes_are_exactly_the_hint_specifications():
+    """新增 hint 檢查時必須決定它算不算「待處理」：漏加會在這裡失敗。"""
+    assert rc.AI_REVIEW_CODES == {s.code for s in rc.SPECIFICATIONS if s.severity == "hint"}
+
+
+def test_ai_review_codes_match_the_frontend_list():
+    """前端 `logic.ts` 的 AI_REVIEW_CODES 要與後端一致：不一致時頁首數字與「待處理」篩選會對不上。"""
+    path = Path(__file__).resolve().parents[2] / "src/frontend/src/features/wi-workbench/drafts/logic.ts"
+    m = re.search(r"export const AI_REVIEW_CODES = \[([^\]]*)\]", path.read_text(encoding="utf-8"))
+    assert m, f"{path} 找不到 AI_REVIEW_CODES"
+    frontend = re.findall(r"""['"]([^'"]+)['"]""", m.group(1))
+    assert len(frontend) == len(set(frontend)), "前端清單有重複"
+    assert set(frontend) == rc.AI_REVIEW_CODES
