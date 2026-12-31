@@ -444,7 +444,7 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 **做了什麼**：六條檢查（§3.4 追記）以 Specification 類別實作於 `services/v2/row_checks.py`，讀取時算、不存；工作列的合併與一次確認在 `services/v2/work_rows_service.py`。匯出、LB、Level、核准仍只讀 `wi_rows`。
 
 **端點**（都 analyst，viewer 含 GET 得 403）
-- `GET /worksheets/{id}/work-rows`：已寫入列依 `seq`，草稿接在表尾。每列帶 `stages`、`issues`、`stale_reason`。`summary`：`total`、`written`、`unconfirmed`（未寫入草稿）、`pending`、`blocked_rows`（只數草稿）、`by_code`。
+- `GET /worksheets/{id}/work-rows`：已寫入列依 `seq`，草稿接在表尾。每列帶 `stages`、`issues`、`stale_reason`。`summary`：`total`、`written`、`unconfirmed`（未寫入草稿）、`pending`、`blocked_rows`（只數草稿）、`review_rows`（只數草稿；2026-12-30 新增，定義見文末追記）、`by_code`。
 - `POST /worksheets/{id}/work-rows/confirm`：一次確認並寫入。
 - `GET /worksheets/{id}/rows/{row_id}/events`：一列的處理紀錄，新的在前、最多 200 筆；列不屬於這份工時表回 404。
 - 新錯誤碼 `ROWS_BLOCKED`（409，中英訊息）。
@@ -659,4 +659,12 @@ F1 拆成兩部分。第一部分（每列處理紀錄）已落地；~~第二部
 
 **不變**：核准的閘門仍是後端（level gate、距離檢查）；提示條與分區都不影響它。
 
-> **追記（2026-12-27，步驟 4 的「待處理」口徑與確認被擋摘要，依審查建議，Howard 授權）**：「待處理」只有一個定義＝有擋下確認的檢查，或草稿因規則／匯入列變動被退回（有 `stale_reason`）；頂端數字、篩選共用同一個函式。確認全部被擋後的原因摘要依重新載入的列重算，已不再擋下的列從摘要移除。從沒算過的 `compute_stale`（`detail.reason=never_computed`）不在列上掛標籤。原文保留。
+> **追記（2026-12-27，步驟 4 的「待處理」口徑與確認被擋摘要，依審查建議，Howard 授權）**（「待處理」的定義已由下方 2026-12-30 追記取代）：「待處理」只有一個定義＝有擋下確認的檢查，或草稿因規則／匯入列變動被退回（有 `stale_reason`）；頂端數字、篩選共用同一個函式。確認全部被擋後的原因摘要依重新載入的列重算，已不再擋下的列從摘要移除。從沒算過的 `compute_stale`（`detail.reason=never_computed`）不在列上掛標籤。原文保留。
+
+> **追記（2026-12-30，AI 審核提示併入「待處理」，Howard 核可）**：取代 2026-12-27 追記中「待處理只有擋下與退回」的定義；該追記的其餘內容（被擋摘要重算、`never_computed` 不掛標籤）不變，原文保留。
+> - **「待處理」**＝被擋下的列，加上有 AI 審核提示的列。審核提示有四種：`ai_semantic_mismatch`、`ai_possible_duplicate`、`repeat_suggestion`、`object_count`（ADR-049 D6、A3／A4）。同一列兩者都有時只算一列。原因：這些列需要人看過，只放在獨立篩選裡容易漏看。
+> - **「被擋下」不變**＝有 `severity=block` 的檢查，或草稿被退回（有 `stale_reason`）。四種提示仍是 `severity=hint`：不擋確認寫入，也不進「被擋下」篩選與被擋摘要。
+> - **`work-rows` 的 `summary` 新增 `review_rows`**＝沒有擋下問題、但有上述提示的草稿數。`blocked_rows` 定義不變，兩者互斥；頁首「待處理」＝`blocked_rows + review_rows`。提示被略過，或人改過內容後提示消失，該列就不再計入。
+> - **頁首與篩選的範圍差異**：`summary` 的兩個數字只數草稿的檢查結果；「待處理」篩選另外包含只有 `stale_reason` 的草稿，以及有擋下問題的已寫入列。有這兩種列時，篩選的列數會比頁首多。
+> - **組標題徽章**：「N 列待處理」的數字與篩選同一個口徑；組內有被擋下的列時是紅色，只有 AI 審核提示時是琥珀色。
+> - 步驟列的數字（F4c）與核准閘門不變。

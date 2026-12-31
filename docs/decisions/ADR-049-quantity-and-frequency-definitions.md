@@ -32,7 +32,7 @@
 
 ### D1 三種量的定義
 
-> **依據與限制**：公開資料沒有寫 MOST 的 frequency 完整定義（完整定義在授權資料卡）。本 D1 以**專案規格**（`minimost-sequence-model-core-logic-spec.md` §6、E4）與現行引擎行為為依據。**待 IE 對照授權資料卡確認**；對照結果與本 ADR 不同時，以資料卡為準並修訂本 ADR。
+> **依據與限制**：~~公開資料沒有寫 MOST 的 frequency 完整定義（完整定義在授權資料卡）。~~ 本 D1 以**專案規格**（`minimost-sequence-model-core-logic-spec.md` §6、E4）與現行引擎行為為依據。~~**待 IE 對照授權資料卡確認**；對照結果與本 ADR 不同時，以資料卡為準並修訂本 ADR。~~（T0 已回答，對照教科書的結果與專案差異見 2026-12-31 追記）
 
 | | (a) 這一句做幾次 | (b) 同一次拿住，動作重複幾次 | (c) 一次處理幾個物件 |
 |---|---|---|---|
@@ -50,14 +50,14 @@
 | 每顆都重新拿起、對位、鎖，一共 8 顆；Excel 寫 8 | (a)＝8 | 整句做 8 次。現場 IE 人工判斷即如此 |
 | 拿一次電動起子，連續鎖 8 顆，起子沒放下 | 拿取 (a)＝1；鎖附那一格 (b)＝8 | 起子只拿一次；鎖附在同一次拿住下重複 8 次 |
 | 句子寫「用起子鎖 8 顆」，Excel 寫 8，有拿工具 | 建議 (b)，**標需確認** | 句子沒說手有沒有放，系統不替 IE 決定 |
-| 一次從料盒抓 8 顆螺絲放進手裡 | (c)＝8 | 抓一次，不乘工時；8 顆同時抓影響 G 的選擇（例如 G3 含同時拿多個） |
-| 8 顆分 2 批、每批一次抓 4 顆 | (a)＝2 且 (c)＝4 | 整句做 2 次；每次一次處理 4 個 |
+| ~~一次從料盒抓 8 顆螺絲放進手裡~~ | ~~(c)＝8~~ | ~~抓一次，不乘工時；8 顆同時抓影響 G 的選擇（例如 G3 含同時拿多個）~~（已作廢：所有零件一次只能拿一個，見 2026-12-31 追記） |
+| ~~8 顆分 2 批、每批一次抓 4 顆~~ | ~~(a)＝2 且 (c)＝4~~ | ~~整句做 2 次；每次一次處理 4 個~~（已作廢：所有零件一次只能拿一個，見 2026-12-31 追記） |
 
 **欄位的白話名稱（待實作；zh-TW，英文對應另定並維持 ADR-032 對稱）**：
 
 - (a)：「這一句做幾次」
 - (b)：「同一次拿住，動作重複幾次」
-- (c)：「一次處理幾個物件」——是否新增欄位，見〈待決項〉T1。
+- (c)：「一次處理幾個物件」——是否新增欄位，見〈待決項〉T1。（標準 WI 中已不是合法情況，見 2026-12-31 追記第 7 點）
 
 「頻率」「次數」「動作次數」「重複次數」不再單獨使用，避免同一詞指不同量（LB 檢查文案中的「重複次數」指 (a)，改字時一併處理）。
 
@@ -88,7 +88,7 @@
 修訂 ADR-037 D6 規則 2 的範圍，規則 1、3、4 的判斷順序與語意不變：
 
 1. **預設**：Excel 數量＝(a)「這一句做幾次」（現場 IE 人工判斷即如此）。
-2. **句子明確寫「一次拿 N 個」** → (c) 物件數量，**不乘工時**，不寫 `frequency`。
+2. **句子明確寫「一次拿 N 個」** → (c) 物件數量，**不乘工時**，不寫 `frequency`。（整條與 2026-12-31 追記第 7 點衝突，已裁決、程式待改，另開 PR）
 3. **句子寫「用 X 鎖 N 顆」且有拿工具** → 建議 (b)「動作重複」，**標「需確認」，不直接套用**；IE 確認後才寫 `repeat_count`（只能寫在 G／P／X／I／M，A、B 不可）。
 4. **所有動作類型都納入預填**（含 `controlled_move`、抓取），取代目前只套 `process`、`move_place`。
 5. **不確定就留空交 IE**（規則 4 不變：不猜）。
@@ -120,7 +120,7 @@
 > 1. **語意守門**：`ai_integration/semantic_guard.py` 是純函式與常數規則表（code → 原句需要的中英關鍵字），初始只有 `m_teartape`（tear／peel／remove／strip／pull off／take off／撕／剝／去除／移除等）。選了表內 code、原句沒有任何關鍵字 → mapper 記 `semantic_mismatch:<code>`。只做這個方向，不做「句中有鎖、screw 卻沒選對應 code」（會過度標記）。只標記：不丟棄、不改值。
 > 2. **相鄰重複**：同一句相鄰兩個 motion，物件、手、位置、各 slot code（含 A 位置的估計值）完全相同，後一個標 `ai_possible_duplicate`；`sub_activity` 措辭、`index`、`issues` 不比。全空的 motion 不算重複。不刪，也不動 `apply_excel_quantity`（ADR-037 D6 規則 3 的 `ai_expanded`）的數量歸屬。兩者可同時出現：「鎖 3 顆」展開成 3 個相同 motion 時，數量規則不動，這裡只多一個提示。
 > 3. **raw response**：外部 ai_service 的 run 把通過 schema 的 `motions` 原文與 `bundle_code` 存進 `ai_parse_runs.llm_raw_response`（上限 64KB，超過存標記不存內容）。依據與界線見 ADR-037 的 2026-12-29 追記。
-> - **審核提示**：旗標進 `parse_snapshot.issues`，`row_checks` 新增兩條 `severity=hint` 的檢查（`ai_semantic_mismatch`、`ai_possible_duplicate`），人改過內容就不再顯示。hint 不擋確認、不算「待處理」；畫面有獨立的「AI 拆解需要確認」篩選。
+> - **審核提示**：旗標進 `parse_snapshot.issues`，`row_checks` 新增兩條 `severity=hint` 的檢查（`ai_semantic_mismatch`、`ai_possible_duplicate`），人改過內容就不再顯示。hint 不擋確認、~~不算「待處理」~~（2026-12-30 起算入，見文末追記）；畫面有獨立的「AI 拆解需要確認」篩選。
 > - **`human_edited` 的行為**：它是整列一個旗標，人改了任何欄位，`ai_semantic_mismatch` 與 `ai_possible_duplicate` 兩個提示會**一併消失**（不分改的是哪一欄）。
 > - **已知限制（2026-12-29 審查補記）**：
 >   1. 連續的合法重複動作（例：確實要連續鎖兩顆、兩個 motion 內容完全相同）也會被標「疑似重複」；只是提示，IE 確認後略過即可，沒有「已確認不是重複」的記號。
@@ -158,13 +158,13 @@
 
 | # | 問題 | 選項／建議 | 決定者 |
 |---|---|---|---|
-| T0 | 三分法與 MOST frequency 定義對照授權資料卡 | 資料卡與本 ADR 不同時修訂本 ADR | IE |
+| T0 | 三分法與 MOST frequency 定義對照授權資料卡 | ~~資料卡與本 ADR 不同時修訂本 ADR~~ 已結（2026-12-31，見該日追記） | ~~IE~~ Howard |
 | T1 | 是否新增「一次處理幾個物件」(c) 欄位 | A 不新增：只記在 `parse_snapshot`（句子寫了 N 個，審核看得到），不進 `content`；B 新增 `object_count`（要 migration、引擎是否讀它選 G／P 都要另定）。建議先 A，等 IE 實際遇到再升級 | Howard／IE |
 | T2 | 「放在原位」怎麼表示 | 選項：用現有 `to_vocab_id` 指向「原位」詞彙；或新旗標。建議先查 ADR-043 的 GM 目的地詞彙能否直接表達 | Howard |
 | T3 | A0 門檻：公開資料「約兩吋以下」vs 專案 `A_REACH_BANDS`＝≤2.5 cm（約 1 吋） | 屬 rule-set 資料，不在本 ADR 改；請 IE 對照授權資料卡，不一致時走 rule-set 版本流程 | IE |
 | T4 | GM 缺目的地又標無距離時，後端是擋存檔（422）還是只在核准／發布時擋（沿用 ADR-038 D6「草稿可以存檔」） | 建議後者：存檔放行、`distance_missing` 照舊擋核准與發布；不讓草稿因此存不了 | Howard |
 | T5 | ADR-045 Q2、Q3 | 本 ADR 只重述，不決定 | Howard（與 LB） |
-| T6 | 給 ai_service 的回報何時轉交 | 草稿已備，待 Howard 核可 | Howard |
+| T6 | 給 ai_service 的回報何時轉交 | ~~草稿已備，待 Howard 核可~~ 已轉交，ai_service 已回覆（見 2026-12-30 追記） | Howard |
 
 ## 後果
 
@@ -182,7 +182,7 @@
 - **T2**：不另做「放在原位」旗標。原地放置時，使用者把「到哪裡」選成與「從哪裡」相同的位置。
 - **T3**：不是不一致。公開資料描述的是 BasicMOST（A0＝兩吋以下），專案採 MiniMOST 自己的距離帶（A0≤2.5 cm）。維持現狀。
 - **T4**：缺目的地的一般移動（GM）標「無距離」時，**儲存不擋**；該列在「確認寫入」與核准時視為缺距離而被擋下。批量「標此動作無距離」只標符合條件的列（原地動作，或已有目的地者），其餘列保持勾選並說明原因。
-- **T0（IE 對照授權資料卡）、T5（ADR-045 Q2／Q3，與 LB 決定）、T6（ai_service 回報何時轉交）仍待 Howard。**
+- **~~T0（IE 對照授權資料卡）、~~（T0 已於 2026-12-31 回答，見該日追記）T5（ADR-045 Q2／Q3，與 LB 決定）、T6（ai_service 回報何時轉交）仍待 Howard。**
 - 實作順序：A1 文案統一 → A2 預填涵蓋所有動作類型（A5 測試）→ B1＋B3＋B4＋B5 無距離限制 → AI 緩解 → A3＋A4（規則與審核畫面）。A6 與 B2 不排。
 
 ## 追記（2026-12-29，A1、A2 已實作，依審查建議，Howard 授權）
@@ -212,11 +212,11 @@
 ## 追記（2026-12-29，A3、A4 已實作，依審查建議，Howard 授權）
 
 - **A3 規則（只記建議，不自動套用）**：`nlp/quantities.detect_object_count`、`detect_repeat_screws` 辨識句型；`wi_draft_service.apply_quantity_suggestions` 把結果記進 `parse_snapshot`（單句、手填之外的解析都會記，不必有 Excel）。
-  - `object_count = {n, evidence}`：「一次拿 N 個」＝物件數量。句型只認句子明確寫「一次」的標記：`N … at once／at a time／in one go`、`N … simultaneously`（同句要有拿取動詞）、「一次／同時＋拿／取／抓／夾＋N＋量詞」、「N 量詞一次／同時拿」。單純的「Pick up 6 labels」不算。N 後面是 `cm`、`seconds`、`steps`、`times` 等單位或次數的不算（所有句型都套用，例：「2 cm at once」）。N 為 2–99。記在第一個「拿取」動作那一列；拆解結果沒有明確的拿取動作時不記（見已知限制 7）。
+  - `object_count = {n, evidence}`：「一次拿 N 個」＝物件數量。句型只認句子明確寫「一次」的標記：`N … at once／at a time／in one go`、`N … simultaneously`（同句要有拿取動詞）、「一次／同時＋拿／取／抓／夾＋N＋量詞」、「N 量詞一次／同時拿」。單純的「Pick up 6 labels」不算。N 後面是 `cm`、`seconds`、`steps`、`times` 等單位或次數的不算（所有句型都套用，例：「2 cm at once」）。N 為 2–99。記在第一個「拿取」動作那一列；拆解結果沒有明確的拿取動作時不記（見已知限制 7）。（整條與 2026-12-31 追記第 7 點衝突，已裁決、程式待改，另開 PR）
   - `repeat_suggestion = {n, slot, evidence, tool}`：句中有鎖附動詞（`tighten／fasten／secure／screw／lock／drive／torque`、「鎖／鎖附／鎖緊／旋緊」）＋ N 顆螺絲（或 `screws x N`），**且**有工具詞（`screwdriver`、`electric／power driver`、`drill`、起子、電批、螺絲刀、鉆子、鑽子）或拆解結果有動作帶工具角色。N 為 2–99。
   - **選哪一格（slot＝`x4`，鎖附 `x_screw_fix`）**：實讀規則集（`rule_set_seed_v2`）：「鎖附」只存在於 X 格（`x_screw_fix`「並鎖附固定」，固定 0.216 秒＝6 TMU，repeat 整格乘）；M 格的 `m_screw` 是「滑出螺絲」不是鎖附，`m_rotate` 是旋轉動詞，AI 與規則解析都用 X 表示鎖附（`nlp/linking.py`、`rule_based.py` 的 D3-021：「鎖附→x_screw_fix」）。X 允許 repeat（A、B 禁用），所以建議寫 `cycle.x4.repeat_count`。拆解結果**剛好有一個**動作選了 `x_screw_fix` 才給建議；0 個（例如 AI 把鎖附選成 `m_rotate`）或多個（例如 AI 已展開成 N 個）都算不確定，不給建議。
   - **Excel 數量**：`object_count.n` 或 `repeat_suggestion.n` 等於 Excel 數量時，不預填 `frequency`，走新的規則 5（原因碼 `object_count_not_frequency`、`repeat_suggested`）留空交 IE。兩者與 Excel 不一致時都不走規則 5，維持 A2 預填或規則 4（`sentence_quantity_differs`）。沒有這兩種句型的列照 A2 預填。Excel 沒填時只記建議。
-- **A4 審核畫面**：`row_checks` 新增兩條 hint：`repeat_suggestion`（`detail={n, slot, evidence}`）、`object_count`（`detail={n, evidence}`），不擋確認、不算待處理，納入「AI 拆解需要確認」篩選。草稿列顯示白話說明；`repeat_suggestion` 有三個鈕：「採用：『鎖附』重複 N 次」（PATCH 草稿，`x4.repeat_count=N`，其他不動）、「不採用，改成這一句做 N 次」（PATCH，`frequency=N`；這一句已有不同於 1 和 N 的值 M 時，按鈕文字改為「不採用，將目前的 M 次改成 N 次」，不加確認視窗）、「略過」；`object_count` 一個鈕「知道了」。採用與改成這一句做 N 次是改內容（算人改過），工時由引擎重算：整合測試驗證 `x_screw_fix` 重複 8 次比不重複多 7 × 6 TMU，寫入工時表後 TMU 相同。
+- **A4 審核畫面**：`row_checks` 新增兩條 hint：`repeat_suggestion`（`detail={n, slot, evidence}`）、`object_count`（`detail={n, evidence}`），不擋確認、~~不算待處理~~（2026-12-30 起算入，見文末追記），納入「AI 拆解需要確認」篩選。草稿列顯示白話說明；`repeat_suggestion` 有三個鈕：「採用：『鎖附』重複 N 次」（PATCH 草稿，`x4.repeat_count=N`，其他不動）、「不採用，改成這一句做 N 次」（PATCH，`frequency=N`；這一句已有不同於 1 和 N 的值 M 時，按鈕文字改為「不採用，將目前的 M 次改成 N 次」，不加確認視窗）、「略過」；`object_count` 一個鈕「知道了」。採用與改成這一句做 N 次是改內容（算人改過），工時由引擎重算：整合測試驗證 `x_screw_fix` 重複 8 次比不重複多 7 × 6 TMU，寫入工時表後 TMU 相同。
 - **「略過」怎麼記**：新端點 `POST /worksheets/{id}/rows/{row_id}/dismiss-hint`（analyst；body `{code: repeat_suggestion|object_count}`），把代碼記進 `parse_snapshot.dismissed`，在處理紀錄加一筆只有 `detail.dismissed_hint`、沒有 `changes` 的事件，並設 `updated_by`（重新解析同一列不再整列取代）。該列沒有這個建議時回 409 `NoSuchHint`（`ConflictError` 家族，訊息為「這一列沒有可略過的提示」）。沒有沿用「已核對」端點：已核對寫 `changes`，`substantive_edits` 會把它算成人改過內容，用在這裡會順便放行 `ai_unknown_code`。略過不算改內容。
 - **抽屜的「同一次拿住，動作重複幾次」**：實讀發現抽屜本來沒有任何 repeat 輸入（i18n 鍵還在、輸入框已不在），而且 `cycle.ts` 的 `buildPayload` 不帶 X 的 `repeat_count`，採用後再用抽屜存檔會把它悄悄清掉。已補：`CycleState.xRepeat`、X 格旁的輸入（只在選了 X 代碼時顯示，1–99；值為 1 時不送 `repeat_count`，維持原 cycle 內容）。G、P 的 repeat 狀態原本就保留，仍沒有輸入框，不在本次範圍。
 - **已知限制**：
@@ -229,3 +229,43 @@
   7. `object_count` 只記在第一個明確的「拿取」列；拆解結果沒有 `acquire` 動作時不記（不猜掛在哪一列），該句照 A2／規則 4 處理。
 - A5 測試補齊：`tests/unit/test_quantity_suggestions.py`、`tests/unit/test_row_checks.py`、`tests/integration/test_wi_drafts_parsed.py`（A3／A4 區段）、e2e `workspace-drafts`、`work-table-logic`。
 - 尚未做：A6（物件數量欄位）、B2 不排；LB ADR-058 落地後再檢討 repeat 與 `decompose` 的銜接。
+
+## 追記（2026-12-30，審核提示算入「待處理」與 T6，Howard 核可）
+
+- **D6 與 A4 的「不算待處理」已被取代**：`ai_semantic_mismatch`、`ai_possible_duplicate`、`repeat_suggestion`、`object_count` 四種提示改為算入步驟 4 的「待處理」計數與篩選。它們仍是 `severity=hint`，不擋確認寫入，也不進「被擋下」；「AI 拆解需要確認」篩選保留。定義與 `summary.review_rows` 見 [ADR-041](ADR-041-six-step-flow-and-row-lifecycle.md) 的 2026-12-30 追記。
+- **T6 已結**：給 ai_service 的回報已轉交，ai_service 已回覆；回覆內容另存，不在本 ADR 重抄。D6 所列的根因仍待 ai_service 端處理，MOST 端緩解照舊。
+- ~~**T0 仍待 Howard 回答**：D1 的定義尚未對照授權資料卡確認。~~（已回答，見 2026-12-31 追記）T5 狀態不變。
+
+## 追記（2026-12-31，T0 已結，Howard 裁決）
+
+T0 狀態：**已結**（剩餘兩點 Howard 同日已回答，見第 6、7 點）。對照依據為教科書 *MOST Work Measurement Systems* 第 4 版（`docs/` 下的 PDF，以下為書頁碼）。本節只記裁決，未改程式。
+
+1. **整句重複＝Frequency（定案）**。Howard：「可以，因為他是長路徑，從哪裡拿，放到哪裡」。(a)「這一句做幾次」即教科書的 Frequency：整個 sequence 重複，總 TMU 乘次數（第 159 頁）。
+2. **工具連續鎖 N 顆：只有鎖附時間乘 N（定案，專案決定）**。Howard：「短路徑且有左右手同步的情況，USER基本上只動左手再取螺絲，右手維持不變，所以以鎖的時間去相乘」。
+   - 右手只有鎖附那一格乘 N，不另乘右手的移動與對準。現行「採用」寫 `x4.repeat_count=N`，維持不變。
+   - **與教科書不同**：第 83–84 頁（BasicMOST）把螺絲之間的移動、工具對準與鎖附一起乘 N。本專案依現場作法不採用，這是刻意的差異。
+3. **部分重複設在那一步驟（定案）**。Howard：「若前一個步驟的移動其實沒有去挪動位置，後一個步驟僅有手部運動，針對那一步驟去設重複即可」。沒有挪動位置、只有手部動作時，在那一步驟設 (b)。教科書的 Partial Frequency（第 160–162 頁）也可以重複移動的參數；本專案的 A、B 維持不可設 repeat。
+4. **螺絲一次只能拿一個（定案）**。Howard：「不對，不允許一次抓多個螺絲的情況，這樣會導致掉件，所以標準的WI，只能一次一個」。
+   - 教科書有一次抓多個的做法（G24 Collect，第 153 頁）；本專案的標準 WI 不允許用在螺絲上，理由是會掉件。
+   - D1 例子表中「一次從料盒抓 8 顆螺絲」「8 顆分 2 批、每批一次抓 4 顆」兩例作廢。
+   - **程式待改**：D4 第 2 點與 A3 的 `object_count` 規則（一次拿 N 個不乘工時、不預填次數）與本裁決衝突；範圍與程式狀態見第 7 點。
+   - 本裁決沒有談到規則集代碼 `g_pick_collect`，該代碼維持不變。
+5. **整句次數可用小數（定案）**。Howard：「可以」。(a) 可以是小數，例如每 10 次才做一次的動作（第 161 頁）；(b) 維持整數（教科書允許部分重複用小數，本專案不採用）。
+
+**待確認兩點，Howard 同日已回答**。原話：「左手另寫一列，所有零件都一次一個(所以若像是8顆螺絲那就是拿螺絲*8次, 鎖附*8次, 但是拿螺絲起子*1次 整句*n次是用frequency, G/P的repeat並非frequency)」。
+
+6. **左手取螺絲另寫一列（定案）**。以拿一次起子、連續鎖 8 顆為例：
+
+   | 動作 | 次數 | 記在哪裡 |
+   |---|---|---|
+   | 拿螺絲起子 | 1 次 | (a) `frequency`＝1 |
+   | 拿螺絲（左手，另一列） | 8 次 | 整句重複，(a) `frequency`＝8 |
+   | 鎖附 | 8 次 | 只有鎖附那一格重複，(b) slot repeat＝8（第 2 點） |
+
+   - 整句做 n 次用 `frequency`；slot repeat（G／P 等）不是 `frequency`，兩者不可混用。
+   - 左右手的 SIMO 標記：**未指定，依 [ADR-020](ADR-020-simo-contribution-semantics.md) 由 IE 標**。被標記的列貢獻 0，所以標或不標會影響總工時。
+7. **所有零件一次都只拿一個（定案）**。第 4 點的範圍由螺絲擴大到所有零件。
+   - D1 的 (c)「一次處理幾個物件」在標準 WI 中不再是合法情況。
+   - **已裁決、程式待改（另開 PR）**：D4 第 2 點與 A3 的 `object_count`（一次拿 N 個＝物件數量、不乘工時、不預填次數）整條與本裁決衝突。改完之前，程式仍照原規則執行。
+
+**提議（Howard 未明確回覆，尚未核可）**：句子寫「一次拿 N 個」時，提示「標準 WI 一次只能拿一個」，建議做 N 次，不擋確認。改程式前要先取得他的確認。
