@@ -1,12 +1,12 @@
 """句子寫了數量（「一次拿 N 個」「鎖 N 顆」）時，同一句的各列要做幾次（ADR-049 2026-12-31、2027-01-01 追記）。純函式，不碰資料庫。
 
 標準 WI 一次只能拿一個。拿、放同一個零件的列用「這一句做幾次」（frequency）；鎖附（X 格 `x_screw_fix`）一律是電動，
-只乘鎖附那一格（x4.repeat_count），不看句子有沒有寫工具（D3-024、ADR-049）；拿工具的列不動。
+只乘鎖附那一格（x4.repeat_count），不看句子有沒有寫工具（D3-024、ADR-049）；拿工具的列不動。句子寫鎖附、AI 卻沒選「鎖附」的那一列（`unchosen_fix`）也當鎖附列：不乘整句，提醒 IE 先選「鎖附」。
 
 - **採用**（`Reading.plan`）是白名單：`_Sentence.adoption` 的條件全部成立才給，任何一條不確定就只提醒。句子要「整句看得懂」：
   除了那一個「一次拿 N 個」，只剩這一句的名稱與 `_KNOWN` 的動詞、連接詞；多出任何字（共 8 顆、重複、每個、4 個孔…）都不給。
 - **提醒**（`Reading.notes`）由目前內容推算，不存：拿放、其他動作、鎖附三類各自一次只提醒第一個可能少算的列；
-  次數對了、人改過次數，或按過「略過」就換下一列，全部處理完才消失。AI 把同一個動作拆成好幾列時一律請人確認：
+  次數對了、人改過次數，或按過「略過」就換下一列，全部處理完才消失。同一個動作有好幾列時一律請人確認：
   從句子分不出是「N 個各一列」還是「再做一次」。
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Literal
@@ -22,6 +23,7 @@ from typing import Any, Literal
 from ddm_v2.nlp.normalization import normalize
 from ddm_v2.nlp.quantities import (
     LOCK_VERB,
+    MAX_HINT_COUNT,
     PICK_VERB,
     CountHint,
     extract_item_counts,
@@ -37,12 +39,19 @@ SCREW_FIX_X_CODE = "x_screw_fix"  # 規則集唯一的「鎖附」代碼（X 格
 # Excel 規則 1、2 不把數量預填到鎖附列、拿工具列時，`parse_snapshot.quantity.reason` 的值
 SCREW_FIX_REPEAT = "screw_fix_repeat"
 TOOL_ROW = "tool_row"
+# 句子寫鎖附、這一列卻是「滑出螺絲」而且 X 格沒選動作（`unchosen_fix`）：數量同樣不乘整句
+SCREW_FIX_UNCHOSEN = "screw_fix_unchosen"
+# 句子數的是工具、AI 剛好回 N 列，但句子也寫了放回：每支一列，或拿、放各一列，分不出來
+TOOL_ROWS_UNSURE = "tool_rows_unsure"
+_CONTACT_G = frozenset({"g_touch", "g_tap", "g_pat"})  # G 格選了接觸：手碰到，不是拿起來
+WITHHELD_FIX = frozenset({SCREW_FIX_REPEAT, SCREW_FIX_UNCHOSEN})
 
 # 提醒的內容。adopt：可以按「採用」；repeat：鎖附那一格重複 N 次；ask：請 IE 確認，不建議數字；
-# ask_rows：同上，而且 AI 把同一個動作拆成好幾列，每一列都要確認
-Advice = Literal["adopt", "repeat", "ask", "ask_rows"]
+# ask_rows：同上，而且同一個動作有好幾列，每一列都要確認；choose_fix：句子寫鎖附但 X 格沒選「鎖附」；
+# ask_tool_rows：同一把工具有 N 列，分不出是每支一列還是拿、放各一列
+Advice = Literal["adopt", "repeat", "ask", "ask_rows", "ask_tool_rows", "choose_fix"]
 # 為什麼不能採用
-BlockReason = Literal["sentence", "both_hands", "object", "several_rows", "row_quantity", "excel_differs"]
+BlockReason = Literal["sentence", "both_hands", "other_hand", "object", "row_object", "several_rows", "row_quantity", "excel_differs"]
 # 句中的雙手在做什麼：拿這個數量的東西、別的動作、分不清楚
 HandsOn = Literal["this", "other", "unsure"]
 # 採用時，同一句的其他列為什麼不改
@@ -117,6 +126,7 @@ _PARTS = re.compile(
     rf"(?<![第\d])(?:\d{{1,3}}|[一二兩三四五六七八九十]{{1,3}})\s*[個隻只]?\s*(把手|手把|提把|握把|角落?|邊|側|端)(?={_NAME_ENDS.pattern}|\s*(?:同時|一次))"
     r"|\b(?:both|all|one|an?|two|three|four|\d+)\s+(side|end|edge|corner|handle)\b"
     r"(?=\s*(?:$|[^\w\s]|(?:and|at|in|to|with|of|from|on|onto|by|then|the|a|an|while|simultaneously)\b))")
+_NAME_ENDS_AT = re.compile(rf"[|,，.。;；:：!！?？]|(?![上裡內]){_WORD}")
 _AND = r"\s*(?:(?:[,，、;；/&+]|and\b|with\b|和|與|及|跟|並且?)\s*)*(?:(?:the|a|an)\s+)?"
 
 
@@ -186,6 +196,10 @@ class Wording:
                 order = (after[:1] + before[-1:]) if not h.group(0).isascii() else (before[-1:] + after[:1])
                 owners.append((h, c.span(), next(iter(order), None)))
         return HandOwners(text, [m.start() for m in re.finditer(PICK_VERB, text)], owners)
+
+    def says_lock(self, names: Iterable[str]) -> bool:
+        """句子有寫鎖附（名稱裡的字不算：鎖固螺絲），而且不是徒手。"""
+        return not self.by_hand and re.search(LOCK_VERB, re.sub(_alt(names), " ", self.text)) is not None
 
     def locks_again(self, names: Iterable[str]) -> bool:
         """句子不只一次說鎖附（「鎖 4 顆螺絲，鎖緊」）：一列要重複幾次不確定。名稱裡的字不算（鎖固螺絲）。"""
@@ -259,6 +273,17 @@ class Member:
     def is_screw_fix(self) -> bool:
         return self.cycle.get("seq") == "CM" and self._get("x4", "x_code") == SCREW_FIX_X_CODE
 
+    @property
+    def takes(self) -> bool:
+        """這一列有拿（G 格有抓取碼）；拿和放可以寫在同一列。"""
+        return self.motion in ("pick", "place") and bool(self._get("g2", "g_code")) and self.grasps
+
+    @property
+    def grasps(self) -> bool:
+        """G 格有拿（CM 也算：拿標籤貼上）；只是碰到不算。只有「拿」的列 G 格還空著，也當成有拿（等人補代碼）。"""
+        code = self._get("g2", "g_code")
+        return code not in _CONTACT_G if code else self.motion == "pick"
+
     @cached_property
     def motion(self) -> str:
         """動作類型（同 `plan_adapter.derive_action_type` 的分法，由目前的格位看）。"""
@@ -293,6 +318,27 @@ class Reading:
 
     plan: Plan | None = None
     notes: dict[uuid.UUID, dict[str, Any]] = field(default_factory=dict)
+    # 句子寫「一次拿 N 個 X」，卻沒有拿 X 的那一列：掛在哪一列、`row_checks.PickMissing` 的 detail
+    missing: tuple[uuid.UUID, dict[str, Any]] | None = None
+
+
+def unchosen_fix(cycles: Sequence[dict[str, Any]], wording: Wording, names: Iterable[str]) -> int | None:
+    """句子寫鎖附，AI 卻回「滑出螺絲」（M 格 `m_screw`）而 X 格沒選動作，整句又只有這一列像鎖附：回它的位置。
+    它就是鎖附列，只是代碼沒選對；這裡只用來擋次數與提醒，不改代碼。句子有「滑出」「鎖孔」時不判斷：可能真的是滑出，或說的是孔。"""
+    if "滑出" in wording.text or "鎖孔" in wording.text:
+        return None
+
+    def x_code(c: dict[str, Any]) -> Any:
+        return (c.get("x4") or {}).get("x_code")
+
+    def slides_screw(c: dict[str, Any]) -> bool:
+        return c.get("seq") == "CM" and (x_code(c) or "x_none") == "x_none" \
+            and [m.get("verb_code") for m in (c.get("m3") or {}).get("m_components") or []] == ["m_screw"]
+
+    found = [i for i, c in enumerate(cycles) if slides_screw(c)]
+    if len(found) != 1 or any(x_code(c) == SCREW_FIX_X_CODE for c in cycles) or not wording.says_lock(names):
+        return None
+    return found[0]
 
 
 class _Sentence:
@@ -307,12 +353,13 @@ class _Sentence:
             key = self.keys[m.id] = canonical(uuid.UUID(str(raw))) if raw else None
             if (key is not None and kind_of(key) == vk.TOOL) or is_tool_name(m.names):
                 self.tools.add(m.id)
-        self.fixes = [m for m in members if m.is_screw_fix]
-        self.rest = [m for m in members if not m.is_screw_fix]
+        self.names = {n for m in members for n in (*m.names, *m.other_names)}
+        self.unchosen = unchosen_fix([m.cycle for m in members], wording, self.names)
+        self.fixes = [m for i, m in enumerate(members) if m.is_screw_fix or i == self.unchosen]
+        self.rest = [m for m in members if m not in self.fixes]
         self.objects: dict[uuid.UUID | None, set[str]] = {}
         for m in members:
             self.objects.setdefault(self.keys[m.id], set()).update(m.names)
-        self.names = {n for m in members for n in (*m.names, *m.other_names)}
         named = {n for ns in self.objects.values() for n in ns}
         # 把手、角：這一句的目標物就是它才算數量；緊接目標物的名稱（「箱子兩個把手」）＝怎麼拿那個物件；都不是＝分不清楚
         counts = any(n.endswith(p) for n in named for p in wording.parts)
@@ -351,8 +398,10 @@ class _Sentence:
 
     @cached_property
     def clear(self) -> bool:
+        return self._readable(self.w.rest)
+
+    def _readable(self, text: str) -> bool:
         """整句看得懂：去掉數量片語、名稱與看得懂的字之後，沒有剩下任何字。"""
-        text = self.w.rest
         for rx in (re.compile(_alt(n for n in self.names if not says_how_many(n))), _TOOLS, _KNOWN):
             text = rx.sub(" ", text)
         return not any(c.isalnum() for c in text)
@@ -394,14 +443,18 @@ class _Sentence:
         if len(self.w.hits) != 1 or not self.counted or not (n := self.picks[0].n):
             return "sentence"
         key = self.counted[0]
+        # 只有一列時不說「看不出是哪一列」
+        unsure: BlockReason = "object" if len(self.members) > 1 else "row_object"
         if key is None:
-            return "object"
+            return unsure
         if not self.clear or self._picked_again(key):
             return "sentence"
         target = [m for m in self.rest if self.keys[m.id] == key]
-        origin = next((m for m in target if m.motion == "pick" and m.id not in self.tools), None)
+        origin = next((m for m in target if m.motion == "pick" and m.grasps and m.id not in self.tools), None)
+        if origin is None and [m for m in self.rest if m.id not in self.tools] == target and len(target) == 1 and target[0].takes:
+            (origin,) = target  # AI 通常把拿和放寫在同一列：句中沒有其他零件的列時，就是這一列
         if origin is None:
-            return "object"
+            return "several_rows" if len(target) > 1 else unsure
         if any(m.written or m.frequency_touched or m.frequency != 1 or any(m.repeat_of(s) > 1 for s in m.cycle) for m in target):
             return "row_quantity"
         # 只有「拿」「放」各一列才知道都要做 N 次；別的動作（旋轉、按壓…）或認不出物件的同種動作都不確定
@@ -417,6 +470,32 @@ class _Sentence:
                    else "unknown_object" if self.keys[m.id] is None else "different_object")
             for m in self.members if m.id not in changed}
         return Plan(n, origin.id, changed, kept)
+
+    # ── 提醒：少了拿的那一列 ──
+
+    @cached_property
+    def missing(self) -> tuple[uuid.UUID, dict[str, Any]] | None:
+        """「一次拿 N 個 X」沒有對應的拿取列（AI 漏拆）：（掛提醒的列, detail）。認不出物件的列，或名稱對不上任何一處的列
+        可能就是它，不算漏；名稱在句中別處寫到的列，說的是那裡的物件，不是它。"""
+        open_ = [m for m in (*self.rest, *self.fixes) if not m.written]
+        for hit, key in zip(self.picks, self.counted, strict=True):
+            ends = _NAME_ENDS_AT.search(self.w.text, hit.end)
+            own = self.w.text[hit.start: ends.start() if ends else None]
+            others = re.compile(_alt(n for m in self.members for n in m.names if not re.search(_alt([n]), own)))
+            elsewhere = {_glue(x) for x in others.findall(self.w.text.replace(own, " | "))}
+
+            def takes_it(m: Member) -> bool:
+                if key is not None and self.keys[m.id] == key:
+                    return m.grasps
+                if m.id in self.tools:
+                    return False
+                return self.keys[m.id] is None or (key is None and m.grasps and not elsewhere & set(m.names))  # noqa: B023
+
+            takers = [m for m in self.rest if takes_it(m)]
+            if hit.n and not takers and open_:
+                name = min(self.objects.get(key) or [""], key=len) if key is not None else (hit.noun or _glue(self.w.text[hit.end: ends.start() if ends else None]))[:12]
+                return open_[0].id, {"n": hit.n, "name": name or None, "evidence": self.w.clause_at(hit.start)}
+        return None
 
     # ── 提醒：鎖附以外的列 ──
 
@@ -447,10 +526,11 @@ class _Sentence:
     def row_notes(self, adoption: Plan | BlockReason) -> dict[uuid.UUID, dict[str, Any]]:
         """拿放與其他動作各自提醒一列。"""
         related = self._related() if self.hits or self.asked is not None else []
-        todo = [m for m in related if not self._done(m)] if self.hits else []
+        todo = [m for m in related if not self._done(m) and not (self.missing and m.id in self.tools)] if self.hits else []
         plan = adoption if isinstance(adoption, Plan) else None
         # 拿的那一列已經處理過，剩下的列只請 IE 確認：這時「為什麼不能採用」已經沒有意義
-        handled = plan is not None or not self.picks or any(m.motion == "pick" and (m.frequency_touched or m.dismissed) for m in self.rest)
+        taking = [m for m in self.rest if m.motion == "pick"] or [m for m in self.rest if m.takes]
+        handled = plan is not None or not self.picks or any(m.frequency_touched or m.dismissed for m in taking)
         out: dict[uuid.UUID, dict[str, Any]] = {}
         moves = [m for m in todo if m.motion in ("pick", "place", "unknown")]
         if self.asked is not None:
@@ -468,18 +548,23 @@ class _Sentence:
 
     def _hands_note(self, ask: HandsAsk, moves: list[Member]) -> dict[uuid.UUID, dict[str, Any]]:
         """先拿、後放，同物件同動作的列一起看：每一列都處理過才不再提醒；左、右手都有列時，次數合計還要等於句中的數量（按「略過」的列不再提醒）。
+        只有一隻手的列、合計又不到句中的數量：另一隻手那一句還沒補，改過次數也繼續提醒。
         左、右手都有列就是已經拆開了：只請人確認每一列的次數，不叫人再拆。
         次數剛好是 N（Excel 預填）不算處理過：拆開後兩句各做 N 次會多算。"""
         groups: dict[tuple[bool, str, uuid.UUID | None], list[Member]] = {}
         for m in moves:
             groups.setdefault((m.motion != "pick", m.motion, self.keys[m.id]), []).append(m)
         for _key, rows in sorted(groups.items(), key=lambda g: g[0][0]):
-            both = {"LH", "RH"} <= {m.content.get("hand") for m in rows}
+            hands, done = {m.content.get("hand") for m in rows}, sum(m.frequency for m in rows)
+            both = {"LH", "RH"} <= hands
             open_ = [m for m in rows if not (m.written or m.dismissed)]
-            short = ask.total and both and sum(m.frequency for m in rows) != ask.total
-            row = next((m for m in open_ if not m.frequency_touched), open_[0] if open_ and short else None)
+            missing = bool(ask.total) and hands in ({"LH"}, {"RH"}) and done < (ask.total or 0)
+            short = missing or (ask.total and both and done != ask.total)
+            fresh = next((m for m in open_ if not m.frequency_touched), None)
+            row = fresh or (open_[0] if open_ and short else None)
             if row is not None:
-                return self._note(row, "ask_rows" if both else "ask", None if both else "both_hands" if ask.split else "sentence", n=None, evidence=ask.evidence)
+                reason: BlockReason | None = None if both else "other_hand" if fresh is None else "both_hands" if ask.split else "sentence"
+                return self._note(row, "ask_rows" if both else "ask", reason, n=None, evidence=ask.evidence)
         return {}
 
     # ── 提醒：鎖附列，只看 x4.repeat_count ──
@@ -489,6 +574,8 @@ class _Sentence:
         keys = {self.keys[m.id] for m in self.fixes}
         if self.w.locks:
             ns = {h.n for h in self.w.locks}
+            if 0 in ns:  # 寫了次數，但看不出是不是鎖附的
+                return None, False
             # 同一個（或看不出是誰的）物件，拿的數量和鎖的不同：衝突
             clash = any(h.n not in ns and (k is None or k in keys) for h, k in zip(self.picks, self.counted, strict=True))
             return (None, False) if len(ns) > 1 or clash else (ns.pop(), self.clear)
@@ -500,6 +587,11 @@ class _Sentence:
         if not self.fixes or not (self.hits or self.excel_n):
             return {}
         n, sure = self._fix_n()
+        if self.unchosen is not None:
+            m = self.members[self.unchosen]
+            # 確定才說數字：整句看得懂（「放回起子」不影響次數）、只鎖一次；或句子沒寫數量，用 Excel 的
+            sure = (self._readable(self.w.rest.replace("放回", " ")) if self.hits else True) and not self.w.locks_again(self.names)
+            return {} if m.written or m.dismissed else self._note(m, "choose_fix", None, n=n if sure and n and n <= MAX_HINT_COUNT else None)
 
         def done(m: Member) -> bool:
             if m.written or m.dismissed:
@@ -517,18 +609,24 @@ class _Sentence:
             advice = "repeat" if sure and not self.w.by_hand and not self.w.locks_again(self.names) else "ask"
         return self._note(row, advice, None, n=n)
 
+    def tool_note(self, ids: AbstractSet[uuid.UUID]) -> dict[uuid.UUID, dict[str, Any]]:
+        """工具的列分不出是每支一列還是拿、放各一列：每一列的次數都有人改過，或任何一列按「略過」才停。"""
+        rows = [m for m in self.members if m.id in ids]
+        row = next((m for m in rows if not (m.written or m.frequency_touched)), None)
+        return {} if row is None or any(m.dismissed for m in rows) else self._note(row, "ask_tool_rows", None, n=None)
+
     def _note(self, row: Member, advice: Advice, reason: Any, *, n: float | None,
               evidence: list[str] | None = None) -> dict[uuid.UUID, dict[str, Any]]:
-        return {row.id: {"n": n if advice in ("adopt", "repeat") else None, "advice": advice, "reason": reason,
+        return {row.id: {"n": n if advice in ("adopt", "repeat", "choose_fix") else None, "advice": advice, "reason": reason,
                          "screw_fix": row.is_screw_fix, "frequency": row.frequency, "repeat": row.fix_repeat,
                          "evidence": evidence or list(dict.fromkeys(h.evidence for h in self.hits))[:5]}}
 
 
 def read(members: Sequence[Member], wording: Wording, *, excel: Any = None, withheld: bool = False, canonical: Canonical,
-         kind_of: KindOf) -> Reading:
-    """`excel`：Excel 的數量（沒填是 None）；`withheld`：Excel 數量因為是鎖附而沒有預填。"""
+         kind_of: KindOf, tool_rows: AbstractSet[uuid.UUID] = frozenset()) -> Reading:
+    """`excel`：Excel 的數量（沒填是 None）；`withheld`：Excel 數量因為是鎖附而沒有預填；`tool_rows`：`TOOL_ROWS_UNSURE` 的列。"""
     s = _Sentence(members, wording, excel, withheld, canonical, kind_of)
     adoption = s.adoption()
-    notes = {**s.row_notes(adoption), **s.fix_note()}
+    notes = {**s.tool_note(tool_rows), **s.row_notes(adoption), **s.fix_note()}
     plan = adoption if isinstance(adoption, Plan) and notes.get(adoption.origin, {}).get("advice") == "adopt" else None
-    return Reading(plan, notes)
+    return Reading(plan, notes, s.missing)

@@ -12,13 +12,15 @@ import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { TMU_SEC } from '../../../shared/config'
 import { useWorkspace } from '../../../shared/workspace'
 import { useEnsureVocab } from '../api'
+import { clearedDistances, distancesOf } from '../cycle'
+import { ClearedNote } from '../distance/ClearedNote'
 import { dynKey } from '../distance/DistancePanel'
 import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, useComputingDistances, usePatchDraft, usePatchingDraft, type WiDraft } from './api'
 import {
-  adoptRepeatContent, canMarkNoDistance, contentOf, decimal, frequencyContent, needsLook, objectCountHint, repeatSuggestionHint, replacedFrequency, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isBlockedRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
-  noteKeys, parseIssues, parsedIncomplete, quantityNote, semanticMismatchCodes, visibleIssues, wiGroupTruncated, type BlockedGroup, type ObjectCountHint,
+  adoptRepeatContent, canMarkNoDistance, clearedByMark, contentOf, pickMissingHint, decimal, frequencyContent, needsLook, objectCountHint, repeatSuggestionHint, replacedFrequency, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isBlockedRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
+  HAND_HINTS, nameFragments, noteKeys, parseIssues, parsedIncomplete, quantityChangedTo, quantityNote, semanticMismatchCodes, visibleIssues, wiGroupTruncated, type BlockedGroup, type ObjectCountHint,
 } from './logic'
 import { useAdoptObjectCount, useConfirmAll, useDismissHint, useWorkRows, workRowsKey, type DismissableHint, type ObjectCountPlan, type WorkRow } from './workRowsApi'
 
@@ -212,7 +214,12 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   }
 
   const countAdviceKey = (h: ObjectCountHint) => dynKey(i18n, 'workbench.drafts.countAdvice',
-    !h.screw_fix ? h.advice : h.advice === 'ask_rows' ? 'ask_rows_fix' : h.advice === 'ask' ? (h.evidence.length ? 'ask_fix' : 'ask_fix_excel') : h.advice)
+    !h.screw_fix ? (h.advice === 'choose_fix' && h.n == null ? 'choose_fix_any' : h.advice) : h.advice === 'ask_rows' ? 'ask_rows_fix' : h.advice === 'ask' ? (h.evidence.length ? 'ask_fix' : 'ask_fix_excel') : h.advice)
+  const handNames = (r: WorkRow) => {
+    const x = (r.issues.find(i => i.code === 'hand_differs')?.detail ?? {}) as { said?: string; hand?: string }
+    const name = (v?: string) => t(`workbench.hand.${v === 'LH' || v === 'RH' || v === 'BH' ? v : 'none'}`)
+    return { said: name(x.said), hand: name(x.hand) }
+  }
   const positionOf = (id: string) => items.find(x => x.id === id)?.position ?? '?'
   const positions = (ids: string[]) => ids.map(positionOf).join(t('workbench.drafts.listSep'))
   /** 同一句裡不會（或沒有）一起改的列與原因；沒有就是 null。 */
@@ -332,10 +339,16 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     const issues = d ? parseIssues(d) : []
     const notes = noteKeys(issues)
     const qty = d ? quantityNote(d) : null
+    const qtyNow = d && qty ? quantityChangedTo(d, qty) : null
     const mism = d ? kindMismatches(d) : []
     const repeatHint = d ? repeatSuggestionHint(r.issues) : null
     const countHint = d ? objectCountHint(r.issues) : null
     const countPlan = r.object_count_plan ?? null
+    const pickMissing = d ? pickMissingHint(r.issues) : null
+    const draftContent = d ? contentOf(d) : null
+    const draftCleared = d && draftContent && ['not_applicable', 'manual'].includes(draftContent.distance_status ?? '')
+      ? clearedDistances(clearedByMark(d), distancesOf(draftContent.cycle)) : null
+    const fragments = d ? nameFragments(r.issues) : []
     const countKept = countPlan ? keptText(countPlan, 'objectCountKeep') : null
     const repeatReplaced = d && repeatHint ? replacedFrequency(contentOf(d), repeatHint.n) : null
     const repeatReset = d && repeatHint ? replacedFrequency(contentOf(d), 1) : null
@@ -389,6 +402,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
               onClick={() => void deleteOne(r, narr)}>{t('workbench.workRows.rowDelete')}</button>
           )}
         </div>
+        {draftCleared && <div className="pl-12"><ClearedNote cleared={draftCleared} /></div>}
         {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || notes.length > 0 || r.issues.some(i => i.code === 'ai_unknown_code') || isAiReviewRow(r) || qty || mism.length > 0) && (
           <div className="mt-1 space-y-0.5 text-xs pl-12">
             {mism.map(m => (
@@ -466,6 +480,16 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                 )}
               </div>
             )}
+            {pickMissing && (  // AI 漏拆了拿的那一列：要新增，不是改次數
+              <div className="text-violet-700" data-testid="draft-pick_missing">
+                <span>{t('workbench.drafts.pickMissing', { evidence: pickMissing.evidence, n: pickMissing.n,
+                  name: pickMissing.name ? t('workbench.drafts.pickMissingName', { name: pickMissing.name }) : t('workbench.drafts.pickMissingIt') })}</span>
+                {editable && (
+                  <button type="button" className="ml-2 px-2 py-0.5 border rounded disabled:opacity-40" disabled={busy}
+                    data-testid="pick_missing-skip" onClick={() => void dismissHint(d, 'pick_missing')}>{t('workbench.drafts.hintSkip')}</button>
+                )}
+              </div>
+            )}
             {r.issues.some(i => i.code === 'multi_pickup') && (
               <div className="text-violet-700" data-testid="draft-multi-pickup">
                 <span>{t('workbench.drafts.multiPickup')}</span>
@@ -476,10 +500,31 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                 )}
               </div>
             )}
+            {HAND_HINTS.map(code => r.issues.some(i => i.code === code) && (
+              <div key={code} className="text-violet-700" data-testid={`draft-${code}`}>
+                <span>{code === 'hand_unclear' ? t('workbench.drafts.handUnclear') : t('workbench.drafts.handDiffers', handNames(r))}</span>
+                {editable && (
+                  <button type="button" className="ml-2 px-2 py-0.5 border rounded disabled:opacity-40" disabled={busy}
+                    data-testid={`${code}-skip`} onClick={() => void dismissHint(d, code)}>{t('workbench.drafts.hintSkip')}</button>
+                )}
+              </div>
+            ))}
+            {fragments.length > 0 && (
+              <div className="text-violet-700" data-testid="draft-name_fragment">
+                <span>{t('workbench.drafts.nameFragment', { list: fragments.map(([role, text]) => t('workbench.drafts.nameFragmentItem', {
+                  role: t(dynKey(i18n, 'workbench.substep.role', role)), text })).join(t('workbench.drafts.listSep')) })}</span>
+                {editable && (
+                  <button type="button" className="ml-2 px-2 py-0.5 border rounded disabled:opacity-40" disabled={busy}
+                    data-testid="name_fragment-skip" onClick={() => void dismissHint(d, 'name_fragment')}>{t('workbench.drafts.hintSkip')}</button>
+                )}
+              </div>
+            )}
             {wiGroupTruncated(d) && <div className="text-slate-500">{t('workbench.drafts.wiGroupTruncated')}</div>}
             {qty && (
               <div className={qty.applied ? 'text-sky-700' : 'text-amber-700'} data-testid="draft-quantity">
-                {qty.applied
+                {qty.applied && qtyNow !== null
+                  ? t('workbench.drafts.quantity.changed', { n: String(qty.excel), m: decimal(qtyNow) })
+                  : qty.applied
                   ? t('workbench.drafts.quantity.applied', { n: String(qty.excel), rule: qty.rule })
                   : t('workbench.drafts.quantity.notApplied', {
                     n: String(qty.excel), rule: qty.rule,

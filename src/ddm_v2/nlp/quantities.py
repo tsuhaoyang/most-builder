@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 UNIT_TO_CM: dict[str, float] = {
     "cm": 1.0,
@@ -239,11 +239,17 @@ _REPEAT_ZH = re.compile(
 # 「鎖附螺絲 8 顆」「鎖附螺絲 x 8」「鎖附螺絲於物件上*8次」：名稱在數量前（只給 `lock_counts` 用）。
 # 寫了位置就要有 x、*：「鎖附螺絲於治具 4 個孔」數的是孔
 _LOCK_UNIT = r"(?:次|顆|个|個|支|粒|根|pcs|pc)"
+_LOCK_NAMED = (r"(?:鎖附|鎖緊|鎖上(?!蓋)|鎖|拴緊|旋緊)\s*(?P<name>(?:M\d+(?:\.\d+)?(?:[x×*]\d+)?\s*)?"
+               r"(?![附緊])(?:[^\s\d,，。．.;；、:：!！?？*×第於在到至拿取抓夾放並并後后]|[後后](?=[蓋殼板罩側方])){1,12}?)\s*")  # 後蓋、後板是名稱
 _REPEAT_ZH_C = re.compile(
-    r"(?:鎖附|鎖緊|鎖上(?!蓋)|鎖|拴緊|旋緊)\s*(?P<name>(?:M\d+(?:\.\d+)?(?:[x×*]\d+)?\s*)?"
-    r"(?![附緊])[^\s\d,，。．.;；、:：!！?？*×第於在到至拿取抓夾放並并後后]{1,12}?)\s*"
-    r"(?:(?:[於在到至][^\d,，。．.;；、*×]{1,12})?(?P<star>[x×*])\s*)?"
+    _LOCK_NAMED + r"(?:(?:[於在到至][^\d,，。．.;；、*×]{1,12})?(?P<star>[x×*])\s*)?"
     rf"(?P<n>{_ZH_N})(?(star)(?![\d.x×*]){_NOT_A_COUNT}(?:\s*{_LOCK_UNIT})?|\s*{_LOCK_UNIT})", re.IGNORECASE)
+# 寫了位置、沒有 x、*，但單位是「次」也算：「鎖附螺絲到機殼 8 次」。位置和數量中間還有別的動作（並按壓、後檢查），
+# 或寫「第」「每」時，說的不一定是鎖附幾次：n＝0，請人確認
+_REPEAT_ZH_AT = re.compile(_LOCK_NAMED + rf"(?P<at>[於在到至][^\d,，。．.;；、*×]{{1,12}}?)\s*(?P<n>{_ZH_N})\s*次(?!品)", re.IGNORECASE)
+_OTHER_ACT = re.compile(
+    r"第|每\s*$|並|并|然後|之後|[後后](?![蓋殼板罩側方])|再|檢查(?![蓋孔口窗])|確認|清潔|旋轉(?![軸座盤])|轉動|量測|對準|測試(?![治板座機點區台])"
+    r"|壓(?![板條克縮])|[按擦敲貼](?![板鍵條鈕片紙])|轉(?![軸盤接子])|推(?![桿車])|拉(?![桿手])|插(?![座槽頭銷件])")
 _TOOL_EN = re.compile(
     r"(?<![\w-])(?:screw ?drivers?|electric (?:screw)?drivers?|power (?:screw)?drivers?|nut ?drivers?|"
     r"torque (?:screw)?drivers?|(?:electric |power )?drill)(?![\w-])",
@@ -354,7 +360,7 @@ def _count_hits(norm: str, matches: Iterable[tuple[re.Match[str], int]]) -> tupl
             denied.append(start)
             continue
         hits.setdefault(at + m.start("n"), CountHint(n, m.group(0), start=start, end=at + m.end(), noun=_noun(m),
-                                                      between=m.string[m.start("name"): m.start("star" if m.group("star") else "n")] if m.re is _REPEAT_ZH_C else ""))
+                                                      between=m.string[m.start("name"): m.start("star" if m.groupdict().get("star") else "n")] if m.re in (_REPEAT_ZH_C, _REPEAT_ZH_AT) else ""))
     return [hits[k] for k in sorted(hits)], denied
 
 
@@ -397,10 +403,50 @@ def plain_picks(text: str) -> list[CountHint]:
 
 
 def lock_counts(text: str) -> list[CountHint]:
-    """「鎖 N 顆」（tighten N screws、screws x N、鎖附螺絲 N 顆／x N／*N 次）：不管句子有沒有寫工具；要工具的版本是 `detect_repeat_screws`。"""
+    """「鎖 N 顆」（tighten N screws、screws x N、鎖附螺絲 N 顆／x N／*N 次）：不管句子有沒有寫工具；要工具的版本是 `detect_repeat_screws`。
+    「鎖附螺絲到機殼並按壓 8 次」看不出是哪個動作的次數：n＝0。"""
     norm = _norm_text(text)
-    return _count_hits(norm, [(m, 0) for rx in (_REPEAT_EN_A, _REPEAT_EN_B, _REPEAT_ZH, _REPEAT_ZH_C)
+    hits = _count_hits(norm, [(m, 0) for rx in (_REPEAT_EN_A, _REPEAT_EN_B, _REPEAT_ZH, _REPEAT_ZH_C, _REPEAT_ZH_AT)
                               for m in rx.finditer(norm)])[0]
+    unsure = {m.start() for m in _REPEAT_ZH_AT.finditer(norm) if _OTHER_ACT.search(m.group("at"))}
+    return [replace(h, n=0) if h.start in unsure else h for h in hits]
+
+
+# 本身就是名稱、只是和工具詞共用字的：不是切壞的片段
+_PART_OF_TOOL = frozenset("頭套架座盒")  # 起子頭、起子套、起子架…：是零件或放工具的地方，不是工具
+_REAL_NAMES = frozenset({"螺絲", "批頭", "電批頭", "起子頭"})
+
+
+def restore_tool_name(name: str, text: str) -> tuple[str | None, bool]:
+    """AI 回的名稱是不是原句工具詞被切壞的片段。回（名稱, 是不是切壞的片段）：
+
+    - 工具詞的尾段（「拿起子」→「子」）→ 補回工具詞（「起子」）；
+    - 跨到旁邊的字（「子鎖」）、只剩前段、對到兩種工具詞，句中別處也有同一個字（「夾子」的「子」），或工具詞後面接著頭、套、架（「起子頭」是零件）→ （None, True）：不知道是什麼，留空；
+    - 句中也有單獨出現的完整名稱、名稱本身就是工具詞或已知的零件（`_REAL_NAMES`）、或句中沒有 → 原樣。"""
+    norm, part = _norm_text(text).lower(), _norm_text(name).lower()
+    tools = [m for rx in (_TOOL_EN, _TOOL_ZH) for m in rx.finditer(norm)]
+    if not part or not tools or part in _REAL_NAMES or any(rx.search(part) for rx in (_TOOL_EN, _TOOL_ZH)):
+        return name, False
+    whole: set[str] = set()
+    broken = alone = False
+    for m in re.finditer(f"(?={re.escape(part)})", norm):
+        start, end = m.start(), m.start() + len(part)
+        tool = next((t for t in tools if t.start() < end and start < t.end()), None)
+        if tool is None:
+            alone = True
+        elif start >= tool.start() and tool.group(0).isascii() and norm[start - 1: start] == " ":
+            return name, False  # 英文完整的一個字
+        elif end == tool.end() and start > tool.start() and norm[end: end + 1] not in _PART_OF_TOOL:
+            whole.add(tool.group(0))
+        else:
+            broken = True
+    if not whole and not broken:
+        return name, False
+    if alone and len(part) > 1 and not part.startswith(tuple(t.group(0)[-1] for t in tools)):
+        return name, False  # 兩個字以上、另外單獨出現過
+    if broken or alone or len(whole) > 1:
+        return None, True
+    return whole.pop(), False
 
 
 def tool_word(text: str) -> str | None:

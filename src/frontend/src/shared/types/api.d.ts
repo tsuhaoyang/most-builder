@@ -4892,7 +4892,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "repeat_suggestion" | "object_count" | "multi_pickup";
+            code: "repeat_suggestion" | "object_count" | "pick_missing" | "multi_pickup" | "name_fragment" | "hand_unclear" | "hand_differs";
         };
         /** RowEventOut */
         RowEventOut: {
@@ -4935,7 +4935,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_semantic_mismatch" | "ai_possible_duplicate" | "repeat_suggestion" | "object_count" | "multi_pickup";
+            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_semantic_mismatch" | "ai_possible_duplicate" | "repeat_suggestion" | "object_count" | "pick_missing" | "multi_pickup" | "name_fragment" | "hand_unclear" | "hand_differs" | "hand_missing";
             /**
              * Severity
              * @enum {string}
@@ -5600,6 +5600,11 @@ export interface components {
          */
         WiDraftPatchIn: {
             content: components["schemas"]["WiDraftContent"];
+            /**
+             * Distances Seen
+             * @default false
+             */
+            distances_seen: boolean;
         };
         /** WiRowSaveIn */
         WiRowSaveIn: {

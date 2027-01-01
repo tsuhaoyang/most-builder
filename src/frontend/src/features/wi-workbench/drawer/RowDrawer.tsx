@@ -22,12 +22,13 @@ export function RowDrawer({ title, tabs, footer, onClose, onPrev, onNext, testId
   const { t } = useTranslation()
   const [tab, setTab] = useState(tabs[0]?.key ?? '')
   useEffect(() => {
-    // 格位視窗（CycleEditor）開著時 Esc 只關它，不關抽屜
+    // 格位視窗（CycleEditor）開著時 Esc 只關它，不關抽屜；輸入法選字時的 Esc 不算
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('[data-slot-modal]')) onClose()
+      if (e.key === 'Escape' && !e.isComposing && !document.querySelector('[data-slot-modal]')) onClose()
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // capture：一定比格位視窗先看到 Esc（視窗先關掉的話，這裡就看不出它開過，會連抽屜一起關）
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [onClose])
   const active = tabs.find(x => x.key === tab) ?? tabs[0]
   return (

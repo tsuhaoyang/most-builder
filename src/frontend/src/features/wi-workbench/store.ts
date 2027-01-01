@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { Distances } from './cycle'
 import { useLevelStore } from '../level-system/store'
 import { usePrecedenceStore } from '../level-system/precedenceStore'
 
@@ -40,6 +41,8 @@ export interface Row {
   distanceStatus?: 'confirmed' | 'manual' | 'not_applicable' | null
   /** 使用者在畫面上改了距離狀態（W8）；只有這些列存檔時才帶 distance_status，其餘讓後端保留 */
   distanceStatusChanged?: boolean
+  /** 標無距離時清掉的距離：只給人看「原本多少」，不還原、不送後端 */
+  clearedDistance?: Distances
   /** 原話（唯讀；`wi_rows.source_text`）。存檔不帶：後端以既有值為準 */
   sourceText?: string | null
   /** 同一句原話拆出來的列共用的鍵（唯讀；`wi_rows.source_group_key`）。工序關係畫面用它分組 */

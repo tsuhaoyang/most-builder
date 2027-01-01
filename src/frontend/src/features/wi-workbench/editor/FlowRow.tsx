@@ -19,6 +19,7 @@ type NvKey = 'obj' | 'from' | 'to' | 'component' | 'where'
 export interface SlotView { key: SlotKey; isFilled: boolean; abbrev: string }
 
 const HAND_CODES = ['RH', 'LH', 'BH'] as const
+const handKey = (code: string) => `workbench.hand.${HAND_CODES.find(h => h === code) ?? 'none'}` as const
 const EMPTY: PickerOption[] = []
 
 // kinds：這一格可選的物件類別（第一個是「＋ 新增」時的類別；ADR-043 D2）
@@ -119,7 +120,7 @@ export function FlowRow({
   const summary: Array<{ label: string; node: ReactNode; wide?: boolean }> = [
     { label: t('workbench.summary.seq'),
       node: <span className="bg-blue-100 text-blue-700 rounded px-1.5 py-0.5 text-xs font-medium">{t(`workbench.seq.${cur.seq}`)}</span> },
-    { label: t('workbench.summary.hand'), node: <span>{t(`workbench.hand.${cur.handCode}`)}</span> },
+    { label: t('workbench.summary.hand'), node: <span>{t(handKey(cur.handCode))}</span> },
     { label: t('workbench.summary.baseTmu'), node: <b className="text-base text-[#1a73e8]" data-testid="summary-base-tmu">{tmu ?? '—'}</b> },
     { label: t('workbench.summary.frequency'),
       node: <input type="number" min={1} className="border rounded w-14 px-1 py-0 text-sm" value={cur.freq}
@@ -139,7 +140,7 @@ export function FlowRow({
       <span className="text-[10px] text-slate-500 text-center mb-0.5">{t('workbench.slot.handLabel')}</span>
       <select className="border rounded px-1 py-0.5 text-sm bg-white" value={cur.handCode} data-testid="flow-hand"
         onChange={(e) => set({ handCode: e.target.value })}>
-        {HAND_CODES.map((code) => <option key={code} value={code}>{t(`workbench.hand.${code}`)}</option>)}
+        {['', ...HAND_CODES].map((code) => <option key={code} value={code}>{t(handKey(code))}</option>)}
       </select>
       <label className="flex items-center gap-1 mt-1 text-[10px] text-slate-600 cursor-pointer">
         <input type="checkbox" checked={showHandInMi} onChange={(e) => onShowHandInMiChange(e.target.checked)} />

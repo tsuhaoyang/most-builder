@@ -27,7 +27,7 @@ export function useWorksheetWorkspace(worksheetId: string) {
     setRows(worksheet.rows.map((row) => ({
       id: row.wi_row_id,
       seq: (row.cycle?.seq_kind === 'CM' ? 'CM' : 'GM') as 'GM' | 'CM',
-      handCode: row.hand ?? 'RH',
+      handCode: row.hand ?? '',
       freq: row.frequency,
       simoGroup: row.simo_group_id ?? '',
       wiGroup: row.wi_group ?? null,

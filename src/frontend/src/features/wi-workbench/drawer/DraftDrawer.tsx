@@ -7,10 +7,11 @@ import { useTranslation } from 'react-i18next'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { useActiveRuleSet } from '../../../shared/api/useActiveRuleSet'
 import { useRuleSetOptions, useVocab } from '../api'
-import { buildPayload, defaultCycle, payloadToState } from '../cycle'
+import { buildPayload, clearedDistances, defaultCycle, distancesOf, payloadToState, zeroDistance, zeroPayloadDistance } from '../cycle'
 import { useComputingDistances, usePatchDraft, usePatchingDraft, useDrafts, type WiDraft, type WiDraftContent } from '../drafts/api'
 import { useReviewRow, useWorkRows } from '../drafts/workRowsApi'
-import { canMarkNoDistance, contentOf, editorContent, editorWouldSimplify, sameCycle } from '../drafts/logic'
+import { canMarkNoDistance, clearedByMark, contentOf, editorContent, editorWouldSimplify, sameCycle } from '../drafts/logic'
+import { ClearedNote } from '../distance/ClearedNote'
 import { CycleEditor } from '../editor/CycleEditor'
 import { RowDrawer } from './RowDrawer'
 import { SourceText } from './SourceText'
@@ -27,7 +28,7 @@ function formOf(d: WiDraft): RowForm {
     id: d.id, wiGroup: c.wi_group ?? '', distance: (c.distance_status ?? '') as DistanceChoice,
     cur: {
       ...loaded,
-      handCode: c.hand ?? 'RH',
+      handCode: c.hand ?? '',
       freq: c.frequency ?? 1,
       nv: { ...loaded.nv, obj: c.object_vocab_id ?? '', from: c.from_vocab_id ?? '', to: c.to_vocab_id ?? '',
         component: c.component_vocab_id ?? '' },
@@ -63,7 +64,7 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   const draft = useMemo(() => (data?.items ?? []).find(d => d.id === draftId) ?? null, [data, draftId])
 
   const latest = useMemo(() => (draft ? formOf(draft) : null), [draft])
-  const { form, dirty, conflicts, load, setCur, edit, resolve } = useRowForm(latest)
+  const { form, raw, hidden, distancesSeen, dirty, conflicts, load, setCur, edit, resolve } = useRowForm(latest)
   const cur = form?.cur ?? EMPTY
   const wiGroup = form?.wiGroup ?? ''
   const distance = form?.distance ?? ''
@@ -86,7 +87,11 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   const payload = opts ? buildPayload(cur, opts.code) : null
   const payloadKey = JSON.stringify(payload)
   useEffect(() => { setTmu(null) }, [payloadKey])
-  const roundTrip = opts && latest ? buildPayload(latest.cur, opts.code) : undefined
+  // 標「無距離」清成 0 不算改格位：不必等試算，編輯器放不下的內容也不會被簡化
+  const noDistance = distance === 'not_applicable'
+  const roundTrip = opts && latest ? buildPayload(noDistance || distancesSeen ? zeroDistance(latest.cur) : latest.cur, opts.code) : undefined
+  const cleared = payload && (noDistance || distance === 'manual')
+    ? clearedDistances({ ...clearedByMark(draft), ...clearedDistances(hidden && opts ? distancesOf(buildPayload(hidden, opts.code)) : null, {}) }, distancesOf(payload)) : {}
   const cycleChanged = !!payload && !sameCycle(payload, roundTrip)
   const ask = dirty ? t(saving ? 'workbench.drawer.leaveSavingConfirm' : 'workbench.drawer.discardConfirm') : null
   useEffect(() => { onLeaveAskChange?.(ask) }, [ask, onLeaveAskChange])
@@ -113,10 +118,15 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   async function apply() {
     if (!canApply || !draft || !payload) return
     setMsg(null)
-    const content = { ...editorContent({ cycle: payload, handCode: cur.handCode, freq: cur.freq, nv: cur.nv, wiGroup, base, baseRoundTrip: roundTrip }),
+    const same = { handCode: cur.handCode, freq: cur.freq, nv: cur.nv, wiGroup }
+    // 無距離：送沒清過的內容，由後端清 0 並記下原值；標了又改「手動」：送畫面上的 0
+    const content = { ...(noDistance && raw && latest && opts
+      ? editorContent({ ...same, cycle: buildPayload(raw, opts.code), base, baseRoundTrip: buildPayload(latest.cur, opts.code) })
+      : editorContent({ ...same, cycle: payload, baseRoundTrip: roundTrip,
+        base: distancesSeen && base ? { ...base, cycle: zeroPayloadDistance(base.cycle) as WiDraftContent['cycle'] } : base })),
       distance_status: (distance || null) as WiDraftContent['distance_status'] }
     try {
-      load(formOf(await patch.mutateAsync({ id: draft.id, content })))  // 以後端回來的內容重新載入（送出期間欄位鎖住，不會丟掉新的輸入）
+      load(formOf(await patch.mutateAsync({ id: draft.id, content, distancesSeen })))  // 以後端回來的內容重新載入（送出期間欄位鎖住，不會丟掉新的輸入）
       say(draft.id, { text: t('workbench.drafts.updated'), kind: 'ok' })
       qc.invalidateQueries({ queryKey: rowEventsKey(worksheetId, draft.id) })
     } catch (e) {
@@ -185,6 +195,9 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
               data-testid="drawer-distance-na">{t('workbench.drawer.distanceNotApplicable')}</option>
           </select>
         </label>
+        <ClearedNote cleared={cleared} />
+        {noDistanceOk && distance === 'not_applicable'
+          && <p className="basis-full text-xs text-slate-600" data-testid="drawer-no-distance-zero">{t('workbench.drawer.noDistanceZero')}</p>}
         {!noDistanceOk && distance === 'not_applicable'
           && <p role="alert" className="basis-full text-xs text-red-600" data-testid="drawer-no-distance-invalid">{t('workbench.drawer.noDistanceInvalid')}</p>}
         {!noDistanceOk && distance !== 'not_applicable'

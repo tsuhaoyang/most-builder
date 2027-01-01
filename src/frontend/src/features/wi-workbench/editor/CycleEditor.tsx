@@ -85,7 +85,7 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
   // 格位視窗：Esc 關閉
   useEffect(() => {
     if (!activeSlot) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setActiveSlot(null) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) setActiveSlot(null) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [activeSlot])
@@ -194,7 +194,7 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
           opts={[{ v: '', l: t('workbench.slot.m.verbNone') }, ...opts.m_verbs.map(o => ({ v: o.code, l: o.label }))]} />
         {(k === 'ladder' || k === 'foot' || k === 'distance_ladder') && (
           <Sel value={String(cur.m.distance)} onChange={v => set({ m: { ...cur.m, distance: parseFloat(v) } })}
-            opts={[4, 12, 18, 30, 45].map(d => ({ v: String(d), l: t('workbench.slot.m.distance', { cm: d }) }))} />)}
+            opts={[...new Set([cur.m.distance, 4, 12, 18, 30, 45])].sort((a, b) => a - b).map(d => ({ v: String(d), l: t('workbench.slot.m.distance', { cm: d }) }))} />)}
         {(k === 'hand' || k === 'hand_twist') && (
           <Sel value={String(cur.m.angle)} onChange={v => set({ m: { ...cur.m, angle: parseFloat(v) } })}
             opts={[{ v: '90', l: t('workbench.slot.m.angle90') }, { v: '180', l: t('workbench.slot.m.angle180') }]} />)}

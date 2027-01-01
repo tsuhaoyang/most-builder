@@ -1,14 +1,16 @@
 // 已寫入工時表的列的右側抽屜（ADR-041 §2.2，F4c）：在抽屜裡改一列，「套用」只改畫面上的表（未存檔），
 // 跟表上直接修改一樣要按「儲存」才落盤；TMU 由後端單一引擎算（試算＋存檔時重算）。
 // 內容：交錯句型列（含 MI 語句、使用手、頻率、基礎／有效 TMU、CT）、同動於（SIMO）、作業名稱、距離狀態。
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useActiveRuleSet } from '../../../shared/api/useActiveRuleSet'
 import { TMU_SEC } from '../../../shared/config'
-import { useRuleSetOptions, useVocab } from '../api'
-import { buildPayload, defaultCycle, payloadToState } from '../cycle'
+import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
+import { useCalculate, useRuleSetOptions, useVocab } from '../api'
+import { buildPayload, clearedDistances, defaultCycle, distancesOf, payloadToState, zeroDistance, zeroPayloadDistance } from '../cycle'
 import { canMarkNoDistance, editorWouldSimplify, sameCycle } from '../drafts/logic'
 import { useWorkRows } from '../drafts/workRowsApi'
+import { ClearedNote } from '../distance/ClearedNote'
 import { CycleEditor } from '../editor/CycleEditor'
 import { useWiStore, type Row } from '../store'
 import { RowDrawer } from './RowDrawer'
@@ -42,7 +44,8 @@ export interface WorksheetRowDrawerProps {
 }
 
 export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavigate, onClose, onLeaveAskChange }: WorksheetRowDrawerProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const calc = useCalculate()
   const active = useActiveRuleSet()
   const { data: opts } = useRuleSetOptions(active.data?.code)
   const { data: vocab = [] } = useVocab()
@@ -51,14 +54,18 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
   const row = rows.find(r => r.id === rowId) ?? null
 
   const latest = useMemo(() => (row ? formOf(row) : null), [row])
-  const { form, dirty, distanceChanged, conflicts, load, setCur, edit, resolve } = useRowForm(latest)
+  const { form, hidden, distancesSeen, dirty, distanceChanged, conflicts, load, setCur, edit, resolve } = useRowForm(latest)
   const cur = form?.cur ?? EMPTY
   const wiGroup = form?.wiGroup ?? ''
   const distance = form?.distance ?? ''
   const { data: workRows } = useWorkRows(worksheetId, editable)
   const [tmu, setTmu] = useState<number | null>(null)
-  const [msg, setMsg] = useState<string | null>(null)
+  const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
   useEffect(() => { setMsg(null) }, [rowId])
+  // 等後端試算時鎖住欄位；這段期間離開這一列（換列、關掉抽屜）就不套用
+  const [applying, setApplying] = useState(false)
+  const visit = useRef(0)
+  useEffect(() => { setApplying(false); return () => { visit.current += 1 } }, [rowId])
 
   const noDistanceOk = canMarkNoDistance({ seq: cur.seq, to: cur.nv.to })
   const leaveAsk = dirty ? t('workbench.drawer.discardConfirm') : null
@@ -67,19 +74,42 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
   const payloadKey = opts ? JSON.stringify(buildPayload(cur, opts.code)) : ''
   useEffect(() => { setTmu(null) }, [payloadKey])
   // 兩邊都經同一套轉換再比：後端存的 payload 多了預設鍵，直接比會把沒改的列當成改過
-  const cycleChanged = !!row && !!opts && !sameCycle(buildPayload(cur, opts.code), buildPayload(formOf(row).cur, opts.code))
-  const canApply = editable && dirty && (tmu != null || !cycleChanged) && !conflicts.length
+  const noDistance = distance === 'not_applicable'
+  const before = row ? formOf(row).cur : EMPTY
+  // 標「無距離」清成 0 不算改格位：直接清原本的 cycle（編輯器放不下的內容不會被簡化）
+  const zeroing = noDistance || distancesSeen
+  const cycleChanged = !!row && !!opts && !sameCycle(buildPayload(cur, opts.code), buildPayload(zeroing ? zeroDistance(before) : before, opts.code))
+  const original = { ...row?.clearedDistance, ...clearedDistances(hidden && opts ? distancesOf(buildPayload(hidden, opts.code)) : null, {}) }
+  const cleared = opts && (noDistance || distance === 'manual') ? clearedDistances(original, distancesOf(buildPayload(cur, opts.code))) : {}
+  const canApply = editable && dirty && !applying && !calc.isPending && (tmu != null || !cycleChanged) && !conflicts.length
   const live = useMemo(() => order.filter(id => id === rowId || rows.some(r => r.id === id)), [order, rows, rowId])
   const idx = live.indexOf(rowId)
   const ask = () => !leaveAsk || window.confirm(leaveAsk)
   const go = (id?: string) => { if (id && ask()) onNavigate(id) }
   const close = () => { if (ask()) onClose() }
 
-  function apply() {
+  async function apply() {
     if (!row || !opts || !canApply) return
+    setMsg(null)
+    const zeroed = zeroPayloadDistance(row.payload)
+    const onlyZero = zeroing && !cycleChanged && !sameCycle(zeroed, row.payload)
+    let zeroTmu = row.tmu
+    if (onlyZero) {
+      const at = visit.current
+      setApplying(true)
+      try { zeroTmu = (await calc.mutateAsync({ ...zeroed, rule_set_code: opts.code })).total_tmu }
+      catch (e) { if (visit.current === at) setMsg({ text: resolveErrorMessage(e, i18n), kind: 'err' }); return }
+      finally { if (visit.current === at) setApplying(false) }
+      if (visit.current !== at) return
+      if (useWiStore.getState().rows.find(r => r.id === row.id) !== row) {
+        setMsg({ text: t('workbench.drawer.changedMeanwhile'), kind: 'err' })
+        return
+      }
+    }
     // 沒動格位就原封保留原本的 cycle 與 TMU：編輯器放不下的內容（多個 M 分量、M／I 重複、人工指定值）不能因為改別的欄位而丟掉，
     // 而且試算是簡化後的值，不屬於這一列
     const next = cycleChanged && tmu != null ? { seq: cur.seq, payload: buildPayload(cur, opts.code) as unknown, tmu }
+      : onlyZero ? { seq: row.seq, payload: zeroed as unknown, tmu: zeroTmu }
       : { seq: row.seq, payload: row.payload, tmu: row.tmu }
     // 影響敘述的內容（格位、手、頻率、物件與位置）改了：舊的敘述不再對應，存檔時後端重建
     const narrChanged = cycleChanged || cur.handCode !== row.handCode || cur.freq !== row.freq
@@ -88,13 +118,13 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
       ...row,
       ...next, seconds: next.tmu * cur.freq * TMU_SEC,
       handCode: cur.handCode, freq: cur.freq, simoGroup: cur.simoGroup, nv: { ...cur.nv },
-      wiGroup: wiGroup.trim() || null,
+      wiGroup: wiGroup.trim() || null, clearedDistance: zeroing ? { ...clearedDistances(distancesOf(row.payload), {}), ...original } : row.clearedDistance,
       ...(narrChanged ? { narr: '', narrEn: null } : {}),
       ...(distanceChanged ? { distanceStatus: (distance || null) as Row['distanceStatus'], distanceStatusChanged: true } : {}),
     }
     updateRows(r => (r.id === row.id ? applied : r))
     load(formOf(applied))  // 存進表裡的格位會正規化（例：清掉 M 動作後距離回到預設）；不重新載入會被當成別處改的衝突
-    setMsg(t('workbench.drawer.appliedUnsaved'))
+    setMsg({ text: t('workbench.drawer.appliedUnsaved'), kind: 'ok' })
   }
 
   const title = t('workbench.drawer.titleRow', { n: workRows?.items.find(r => r.id === rowId)?.position ?? (idx >= 0 ? idx + 1 : '?') })
@@ -104,7 +134,7 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
         {row ? t('workbench.drawer.loading') : t('workbench.drawer.goneRow')}</p> }]} />
   }
   const content = (
-    <div className="space-y-3">
+    <fieldset className="space-y-3" disabled={applying}>
       <SourceText text={row.sourceText} rowNo={row.sourceRowNo} />
       {editorWouldSimplify(row.payload) && (
         <p className="text-xs text-amber-700" data-testid="drawer-simplify">{t('workbench.drafts.editingSimplify')}</p>
@@ -134,14 +164,17 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
               data-testid="drawer-distance-na">{t('workbench.drawer.distanceNotApplicable')}</option>
           </select>
         </label>
+        <ClearedNote cleared={cleared} />
+        {noDistanceOk && noDistance
+          && <p className="basis-full text-xs text-slate-600" data-testid="drawer-no-distance-zero">{t('workbench.drawer.noDistanceZero')}</p>}
         {!noDistanceOk && distance === 'not_applicable'
           && <p role="alert" className="basis-full text-xs text-red-600" data-testid="drawer-no-distance-invalid">{t('workbench.drawer.noDistanceInvalid')}</p>}
         {!noDistanceOk && distance !== 'not_applicable'
           && <p className="basis-full text-xs text-amber-800" data-testid="drawer-no-distance-blocked">{t('workbench.drawer.noDistanceBlocked')}</p>}
       </div>
       <ConflictNote conflicts={conflicts} resolve={resolve} />
-      {msg && <p role="status" data-testid="drawer-msg" className="text-xs text-amber-700">{msg}</p>}
-    </div>
+      {msg && <p role="status" data-testid="drawer-msg" className={`text-xs ${msg.kind === 'ok' ? 'text-amber-700' : 'text-red-600'}`}>{msg.text}</p>}
+    </fieldset>
   )
   return (
     <RowDrawer

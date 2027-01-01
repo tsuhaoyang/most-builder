@@ -12,7 +12,7 @@
   - 只覆蓋「系統給的」格位值：上次計算填的；沒算過時是解析當下的值（parse_snapshot.parsed_slots，AI 的估計不採用）；
     都沒紀錄（手填草稿）時是空值。其他＝人填的，保留並標 kept_manual，之後一直算人填的（剛好等於解析值也是）。上次計算填、這次算不出來的 A 格清回空值，
     之後又算得出來就再填；清空後人標了距離狀態，那個 0 就算人認可的，不再自動填。
-  - 距離狀態只在「沒有」或「上次由計算設的」時才改（人設的「此動作無距離」不動，A、M 的值也不改，只算 B）：A 全部由計算填入 → 已確認
+  - 距離狀態只在「沒有」或「上次由計算設的」時才改（人設的「此動作無距離」不動，A、M 的距離一律是 0，只算 B；取消標記後人填過的還原、其餘由系統重算；改標「手動」則保留當下的值，不再重填）：A 全部由計算填入 → 已確認
     （人在審核子步驟確認草稿＝確認距離）；有人填的格位、其餘由計算填入 → 手動；有算不出來的格位 → 不標。
   - 人標的「手動」：有格位算不出來、值又不是人填的（系統清成 0，或還留著解析的估計值；手填草稿沒算出過的空值算人填的）→ 取消，確認會擋下，等人補歸區，
     或自己填距離並重新標示（BL-ENG-32，Howard 2027-01-01 裁決）。取消後人再標一次＝看過那些格位、認可目前的值
@@ -43,9 +43,16 @@ from ddm_v2.services.v2 import distance_service as dist
 from ddm_v2.services.v2 import layout_service as ls
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2 import vocab_kinds as vk
+from ddm_v2.services.v2.no_distance import zero_distances
 from ddm_v2.services.v2.policy_service import distance_settings
 from ddm_v2.services.v2.row_checks import NO_DISTANCE
-from ddm_v2.services.v2.wi_draft_service import DISTANCE_SLOTS, cycle_hash, is_unfilled_incomplete, slot_values
+from ddm_v2.services.v2.wi_draft_service import (
+    DISTANCE_SLOTS,
+    cleared_mark,
+    cycle_hash,
+    is_unfilled_incomplete,
+    slot_values,
+)
 from ddm_v2.services.v2.worksheet_service import NotEditable, WorksheetNotFound
 
 OPEN_STATUSES = ("pending", "confirmed")
@@ -208,6 +215,7 @@ def _is_empty(slot: str, v: Any) -> bool:
 _SLOT_EDITS_SQL = text(
     "SELECT e.row_id, s.slot, e.changes -> ('cycle.' || s.slot) FROM row_events e CROSS JOIN unnest(:slots) AS s(slot) "
     "WHERE e.worksheet_id = :ws AND e.stage = 'human_edit' AND e.row_id = ANY(:ids) AND jsonb_typeof(e.changes) = 'object' "
+    "AND NOT jsonb_exists(e.detail, 'no_distance') "  # 標「無距離」清成 0 的不是人填的
     "AND (jsonb_exists(e.changes, 'cycle.' || s.slot) OR coalesce(jsonb_exists(e.changes -> 'keys', 'cycle.' || s.slot), false))"
 ).bindparams(bindparam("ws", type_=PG_UUID(as_uuid=True)), bindparam("ids", type_=ARRAY(PG_UUID(as_uuid=True))),
              bindparam("slots", type_=ARRAY(Text)))
@@ -218,7 +226,7 @@ def _is_old(distance: dict[str, Any] | None) -> bool:
     return bool(distance) and "cleared" not in (distance or {})
 
 
-async def _slots_edited(session: AsyncSession, worksheet_id: uuid.UUID, ids: Sequence[uuid.UUID]) -> set[tuple[uuid.UUID, str]]:
+async def slots_edited(session: AsyncSession, worksheet_id: uuid.UUID, ids: Sequence[uuid.UUID]) -> set[tuple[uuid.UUID, str]]:
     """人改過值的 A、M、B：（列, 格位）。看完整歷史，改回原值也算；只換寫法、值沒變的不算。紀錄太大只剩欄位名時當成改過。"""
     if not ids:
         return set()
@@ -262,7 +270,7 @@ async def compute_draft_distances(
     wanted = set(draft_ids) if draft_ids else None
     mkinds = await dist.m_verb_kinds(session, [(d.content or {}).get("cycle") or {} for d in drafts], ws)
     ladder = {c for c, k in mkinds.items() if k == "ladder"}
-    edits = await _slots_edited(session, worksheet_id, [d.id for d in drafts if wanted is None or d.id in wanted])
+    edits = await slots_edited(session, worksheet_id, [d.id for d in drafts if wanted is None or d.id in wanted])
     marked = await _unresolved_when_marked(session, worksheet_id, [
         d.id for d in drafts if (wanted is None or d.id in wanted) and _is_old((d.parse_snapshot or {}).get("distance"))])
     now = datetime.now(timezone.utc)
@@ -313,11 +321,20 @@ async def compute_draft_distances(
             if cur_status != prev_dist.get("status", cur_status):  # 舊快照沒記狀態：分不出是不是看過才標的，不算認可
                 seen |= {slot: cur_vals.get(slot) for slot, st in prev_slots.items() if st in UNRESOLVED}
             acknowledged = {slot: v for slot, v in seen.items() if cur_vals.get(slot) == v}
+        # 標「此動作無距離」時清成 0、到現在還是 0 的格位：不是人填的，取消標記後照樣重算
+        mark = snap0.get("no_distance") or {}
+        zeroed = [s for s in mark.get("slots") or [] if s in cur_vals and _is_empty(s, cur_vals[s])]
+        # 無距離改標「手動」時的 A、M 距離：人看著標的，狀態還在、值沒變就不動
+        kept = {s for s, v in (mark.get("kept") or {}).items() if cur_status is not None and cur_vals.get(s) == v}
 
         def may_write(slot: str) -> bool:
-            """格位現值是「系統給的」才覆蓋：等於上次系統填的值，或人沒改過（`_slots_edited`）而且是解析來的。
+            """格位現值是「系統給的」才覆蓋：等於上次系統填的值，或人沒改過（`slots_edited`）而且是解析來的。
             手動新增的草稿沒有解析值：系統沒填過的，只有空值才當成還沒填。"""
             cur = cur_vals.get(slot)
+            if slot in kept:
+                return False
+            if slot in zeroed:
+                return True
             if slot in accepted:
                 return False
             if slot in prev and prev[slot] == cur:
@@ -326,10 +343,10 @@ async def compute_draft_distances(
                 return False
             return isinstance(parsed, dict) or _is_empty(slot, cur)
 
-        # 「此動作無距離」＝手真的沒移動（ADR-049 D5）：A、M 的值與狀態都不動；B 照舊
+        # 「此動作無距離」＝手真的沒移動（ADR-049 D5）：A、M 的距離一律是 0（2027-01-02 裁決），狀態不動；B 照舊
         no_distance = cur_status == NO_DISTANCE
         writable_a = [s for s in a_sugs if s.status == "suggested" and not no_distance and may_write(s.slot)]
-        new_cycle = dist.apply_to_cycle(cycle, writable_a, ladder)
+        new_cycle = zero_distances(cycle) if no_distance else dist.apply_to_cycle(cycle, writable_a, ladder)
         for b in b_sugs:
             if b["status"] == "suggested" and may_write(b["slot"]):
                 new_cycle[b["slot"]] = {**(new_cycle.get(b["slot"]) or {}), "b_code": b["b_code"]}
@@ -341,7 +358,7 @@ async def compute_draft_distances(
         cleared = []
         for s in a_sugs:
             # 舊快照不記清過哪幾格：現值是 0 就當成系統清的
-            ours = s.slot in prev or (old and _is_empty(s.slot, cur_vals.get(s.slot)))
+            ours = s.slot in prev or s.slot in zeroed or (old and _is_empty(s.slot, cur_vals.get(s.slot)))
             if s.status != "suggested" and s.slot != "m3" and not no_distance and ours and may_write(s.slot):
                 new_cycle[s.slot] = {**(new_cycle.get(s.slot) or {}), "reach_cm": 0, "foot_cm": 0}
                 cleared.append(s.slot)
@@ -356,11 +373,11 @@ async def compute_draft_distances(
         for s in a_sugs:
             # 人填的值：建議存在但人改過，或這格**沒有座標可算**、人自己填了（2026-12-21 驗收：編輯後才能確認）。
             # 算得出距離但超過門檻或上限的（a6_over_threshold、m_over_75，distance_cm 有值）不算：要人明確標距離狀態
-            kept = ((s.status == "suggested" and s not in writable_a)
+            by_person = ((s.status == "suggested" and s not in writable_a)
                     or (s.status in ("unavailable", "needs_ie") and s.distance_cm is None and not may_write(s.slot)
                         and not _is_empty(s.slot, cur_vals.get(s.slot))))
             slots_json.append({
-                "slot": s.slot, "status": "kept_manual" if kept else s.status, "field": s.field,
+                "slot": s.slot, "status": "kept_manual" if by_person else s.status, "field": s.field,
                 "distance_cm": s.distance_cm, "reason": s.reason,
                 "start": s.start.as_json(), "end": s.end.as_json(),
             })
@@ -369,7 +386,7 @@ async def compute_draft_distances(
         statuses = [str(x["status"]) for x in slots_json]
         # 人設的距離狀態（例：此動作無距離）不動；只改「沒有」或「上次由計算設的」
         set_status = set_by_compute
-        if cur_status is None or cur_status == set_by_compute:
+        if cur_status is None or (cur_status == set_by_compute and not kept):
             if all(st in ("suggested", dist.NOT_NEEDED) for st in statuses):
                 new_status = "confirmed"
             elif all(st in ("suggested", "kept_manual", dist.NOT_NEEDED) for st in statuses):
@@ -397,6 +414,13 @@ async def compute_draft_distances(
             "slots": slots_json, "b": b_sugs, "applied": applied, "set_status": set_status,
             "cleared": cleared, "accepted": sorted(accepted), "acknowledged": acknowledged, "status": content.get("distance_status"),
         }
+        filled: dict[str, Any] = {}
+        if no_distance:
+            snap["no_distance"] = cleared_mark(mark, cur_vals, new_vals)
+            filled = {f"cycle.{k}": v for k, v in rr.diff(cycle, zero_distances(cycle)).items()}  # 裁決前標的：補清時記下舊值
+        elif mark and cur_status is None:  # 重算過了；這次還算不出來的 M 格留著記號，之後算得出來才會再填
+            written = {*(s.slot for s in writable_a), *cleared}
+            snap["no_distance"] = {"slots": [s for s in zeroed if s not in written], "recompute": False}
         if was_unfilled:
             # 系統填距離不算「人補過」：解析不完整的把關不受影響
             snap["cycle_hash"] = cycle_hash(new_cycle)
@@ -405,7 +429,7 @@ async def compute_draft_distances(
         # 計算本身完成就是 done；哪幾格算不出記在 detail，「距離缺」由讀取時的檢查判斷（ADR-041 §3.4）
         await rr.record(
             session, row_id=d.id, worksheet_id=worksheet_id, stage="compute", outcome="done",
-            actor=rr.SYSTEM, fingerprint=compute_fingerprint(content, loc, policy.id if policy else None),
+            actor=rr.SYSTEM, fingerprint=compute_fingerprint(content, loc, policy.id if policy else None), changes=filled or None,
             detail={"by": actor, "slots": {x["slot"]: x["status"] for x in slots_json},
                     "b": {b["slot"]: b["status"] for b in b_sugs}, "distance_status": content.get("distance_status")},
         )

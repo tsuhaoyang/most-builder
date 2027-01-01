@@ -19,7 +19,7 @@ export function buildSaveBody(
     rows: rows.map((r, i) => {
       const e = (levelPayload[i] || {}) as Partial<LevelPayloadRow>
       return {
-        id: r.id, seq_no: i + 1, hand: r.handCode,
+        id: r.id, seq_no: i + 1, hand: r.handCode || null,
         sub_activity: r.subActivity ?? null,
         key_parts: r.keyParts ?? null,
         object_vocab_id: r.nv.obj || null,

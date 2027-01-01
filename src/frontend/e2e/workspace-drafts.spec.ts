@@ -61,6 +61,14 @@ interface CountPlan { n: number; changed: string[]; kept: Array<{ row_id: string
 const countNote = (over: Record<string, unknown> = {}) =>
   ({ n: null, advice: 'ask', reason: null, screw_fix: false, frequency: 1, repeat: 1, evidence: ['一次拿 4 個'], ...over })
 
+/** 後端 `no_distance.zero_distances` 的模擬 */
+function zeroed(c: Record<string, Record<string, unknown>>) {
+  const out = { ...c }
+  for (const k of ['a0', 'a3', 'a6']) if (out[k]) out[k] = { ...out[k], reach_cm: 0, foot_cm: 0 }
+  if (out.m3) out.m3 = { ...out.m3, m_components: (out.m3.m_components as object[]).map(x => ({ ...x, distance_cm: 0 })) }
+  return out
+}
+
 class FakeDrafts {
   cases = MOCK_CASES
   drafts: Draft[] = []
@@ -164,7 +172,7 @@ class FakeDrafts {
     const blocked = open.filter(d => this.issuesOf(d).some(i => i.severity === 'block')).length
     // 只有 AI 審核提示（hint）、沒有擋下問題的草稿（與後端 summary.review_rows 同一個定義）
     const review = open.filter(d => { const is = this.issuesOf(d); return !is.some(i => i.severity === 'block')
-      && is.some(i => ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count', 'multi_pickup'].includes(i.code)) }).length
+      && is.some(i => ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count', 'multi_pickup', 'name_fragment', 'hand_unclear', 'hand_differs'].includes(i.code)) }).length
     return { worksheet_id: WS, revision_no: this.revision, layout_version_id: null, items,
       summary: { total: items.length, written: this.rows.length, unconfirmed: open.length,
         pending: open.filter(d => d.status === 'pending').length, blocked_rows: blocked, review_rows: review, by_code: {} } }
@@ -229,7 +237,14 @@ function install(page: Page, fake: FakeDrafts) {
       const x4 = (c: Record<string, unknown>) => JSON.stringify((c.cycle as { x4?: { repeat_count?: number } } | undefined)?.x4?.repeat_count ?? 1)
       if ((d.content.frequency ?? 1) !== (body().content.frequency ?? 1)) fake.touched.add(d.id)
       if (x4(d.content) !== x4(body().content)) fake.repeatTouched.add(d.id)
-      d.content = body().content; d.status = 'pending'; d.confirmed_by = null; d.confirmed_at = null
+      d.content = body().content
+      if (d.content.distance_status === 'not_applicable') {  // 後端：無距離＝距離 0，並記下清掉的值
+        const c = d.content.cycle as Record<string, { reach_cm?: number; m_components?: Array<{ distance_cm: number }> }>
+        const was = { ...(c.a0?.reach_cm ? { a0: [c.a0.reach_cm, 0] } : {}), ...(c.m3?.m_components ? { m3: c.m3.m_components.map(m => m.distance_cm) } : {}) }
+        d.content = { ...d.content, cycle: zeroed(d.content.cycle as never) }
+        d.parse_snapshot = { ...(d.parse_snapshot as object), no_distance: { was } } as never
+      }
+      d.status = 'pending'; d.confirmed_by = null; d.confirmed_at = null
       return json(route, d)
     }
     if (patch && method === 'DELETE') {
@@ -628,7 +643,7 @@ test('批量「無距離」只標符合條件的列：缺「到哪裡」的 GM �
   await enterWorkspace(page)
   const btn = page.getByTestId('work-batch-no-distance')
   const rows = page.getByTestId('draft-row')
-  await expect(btn).toHaveAttribute('title', /手不移動（原地操作），不需要算距離/)
+  await expect(btn).toHaveAttribute('title', /手不移動（原地操作），距離一律算 0/)
 
   // 只勾缺目的地的列：鈕停用，旁邊說明有幾列、怎麼辦
   await rows.nth(1).getByTestId('work-pick').check()
@@ -662,7 +677,7 @@ test('抽屜的「此動作無距離」：GM 缺「到哪裡」時選項停用�
   await page.getByTestId('draft-edit').click()
   const drawer = page.getByTestId('row-drawer')
   await expect(drawer.getByTestId('drawer-distance-na')).toHaveJSProperty('disabled', true)
-  await expect(drawer.getByTestId('drawer-distance-na')).toHaveAttribute('title', /手不移動（原地操作），不需要算距離/)
+  await expect(drawer.getByTestId('drawer-distance-na')).toHaveAttribute('title', /手不移動（原地操作），距離一律算 0/)
   await expect(drawer.getByTestId('drawer-no-distance-blocked')).toContainText('還沒有「到哪裡」，不能標無距離')
   await expect(drawer.getByTestId('drawer-no-distance-blocked')).toContainText('選成和「從哪裡」一樣')
   // 改成控制移動（CM，原地動作）後可標
@@ -928,7 +943,7 @@ test('確認全部被擋：依原因分組列出幾列與處理方式；去處�
   await install(page, fake)
   await enterWorkspace(page)
   const btn = page.getByTestId('work-batch-no-distance')
-  await expect(btn).toHaveAttribute('title', /不需要算距離/)
+  await expect(btn).toHaveAttribute('title', /距離一律算 0/)
   await expect(page.getByTestId('no-distance-help')).toContainText('標此動作無距離')
   await page.getByTestId('draft-confirm-all').click()
   await expect(page.getByTestId('blocked-summary')).toBeVisible()
@@ -2318,8 +2333,8 @@ test('AI 拆成好幾列的提醒：說明請確認每一列，不出現數字�
   await install(page, fake)
   await enterWorkspace(page)
   const hint = page.getByTestId('draft-object-count')
-  await expect(hint.first()).toContainText('AI 把同一個動作拆成好幾列')
-  await expect(hint.nth(1)).toContainText('AI 把鎖附拆成好幾列')
+  await expect(hint.first()).toContainText('同一個動作有好幾列')
+  await expect(hint.nth(1)).toContainText('鎖附有好幾列')
   await expect(page.getByTestId('object-count-adopt')).toHaveCount(0)
   await expect(page.getByTestId('object-count-skip')).toHaveCount(2)
 })
@@ -2395,4 +2410,341 @@ test('確認時重算後仍缺距離（清單上只看得到「要重算」）�
   await drawerOf(page).getByTestId('drawer-apply').click()
   await again
   await expect(page.getByTestId('blocked-group-distance_missing')).toHaveCount(0)
+})
+
+// ── 2027-01-02：真實 AI 列型 ──
+
+test('單句輸入：沒有主動選手別就送空值；選了才送，送出後回到「依句子」', async ({ page }) => {
+  const fake = new FakeDrafts()
+  await install(page, fake)
+  const bodies: Array<Record<string, unknown>> = []
+  page.on('request', r => { if (r.url().endsWith('/drafts/from-sentence')) bodies.push(JSON.parse(r.postData() ?? '{}')) })
+  await enterWorkspace(page)
+  await toInput(page)
+  await page.getByTestId('input-mode-sentence').click()
+  for (const pick of [null, 'LH', null]) {
+    if (pick) await page.getByTestId('sentence-hand').selectOption(pick)
+    await page.getByTestId('sentence-text').fill('左手拿起螺絲放到治具')
+    await page.getByTestId('sentence-submit').click()
+    await expect(page.getByTestId('sentence-text')).toHaveValue('')
+    await expect(page.getByTestId('sentence-hand')).toHaveValue('')
+  }
+  expect(bodies.map(b => b.hand)).toEqual([null, 'LH', null])
+})
+
+test('手別未填的列看得出來，抽屜顯示「未填」，填了才送；沒填時改別欄也不會變成右手', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const d = fake.add({ cycle: GM, narrative: '甲', hand: null }, { source: 'ai_service' })
+  fake.extraIssues[d.id] = [{ code: 'hand_missing', severity: 'hint', field: 'hand', detail: {} }]
+  await install(page, fake)
+  await enterWorkspace(page)
+  await expect(page.getByTestId('work-issue-hand_missing')).toHaveText('手別未填')
+  await page.getByTestId('draft-edit').click()
+  const drawer = drawerOf(page)
+  await expect(drawer.getByTestId('flow-hand')).toHaveValue('')
+  await drawer.getByTestId('drawer-wi-group').fill('上料')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect.poll(() => fake.patches.length).toBe(1)
+  expect(sent(fake)).toMatchObject({ hand: null, wi_group: '上料' })
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('草稿已更新')  // 存檔回來、抽屜重新載入後再改
+  await drawer.getByTestId('flow-hand').selectOption('LH')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect.poll(() => fake.patches.length).toBe(2)
+  expect(sent(fake, 1)).toMatchObject({ hand: 'LH' })
+})
+
+test('手別、名稱片段與鎖附沒選對的提醒：說明要做什麼，可以略過', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const say = (code: string, detail: Record<string, unknown>) => {
+    fake.extraIssues[fake.add({ cycle: GM, narrative: code }, { source: 'ai_service' }).id] = [{ code, severity: 'hint', field: null, detail }]
+  }
+  say('hand_differs', { said: 'LH', hand: 'RH' })
+  say('hand_unclear', {})
+  say('name_fragment', { fragments: { to: '子鎖' } })
+  say('object_count', countNote({ advice: 'choose_fix', n: 8 }))
+  say('object_count', countNote({ advice: 'choose_fix', n: null }))
+  say('object_count', countNote({ advice: 'ask', reason: 'other_hand' }))
+  await install(page, fake)
+  await enterWorkspace(page)
+  await expect(page.getByTestId('draft-hand_differs')).toContainText('句子寫左手，這一列用的是選的右手')
+  await expect(page.getByTestId('draft-hand_unclear')).toContainText('看不出這一列用哪隻手')
+  await expect(page.getByTestId('draft-name_fragment')).toContainText('到哪裡「子鎖」')
+  const count = page.getByTestId('draft-object-count')
+  await expect(count.nth(0)).toContainText(/先在 X 格選「鎖附」（選了之後才會出現重複欄位），再把「同一次拿住，動作重複幾次」設成 8/)
+  await expect(count.nth(1)).not.toContainText('設成')
+  await expect(count.nth(2)).toContainText('另一隻手那句還沒補')
+  for (const code of ['hand_differs', 'hand_unclear', 'name_fragment']) {
+    await page.getByTestId(`${code}-skip`).click()
+    await expect.poll(() => fake.dismissCalls.at(-1)?.code).toBe(code)
+  }
+})
+
+test('Excel 預填之後改過次數：改說「原預填 8，已改為 1」', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const snap = { complete: true, quantity: { excel: 8, rule: '2', applied: true, reason: null } }
+  fake.add({ cycle: GM, narrative: '甲', frequency: 8 }, { source: 'imported', parse_snapshot: snap })
+  fake.add({ cycle: GM, narrative: '乙', frequency: 1 }, { source: 'imported', parse_snapshot: snap })
+  await install(page, fake)
+  await enterWorkspace(page)
+  const q = page.getByTestId('draft-quantity')
+  await expect(q.nth(0)).toContainText('已預填')
+  await expect(q.nth(1)).toContainText('原預填 8，已改為 1')
+  await expect(q.nth(1)).not.toContainText('已預填')
+})
+
+test('改了格位再按 Esc：只關格位視窗，不問、不關抽屜；輸入法選字時的 Esc 不算；再按一次才問要不要放棄', async ({ page }) => {
+  const fake = new FakeDrafts()
+  oneDraft(fake, null)
+  await openDrawer(page, fake, 'draft-edit')
+  const drawer = drawerOf(page)
+  const asked: string[] = []
+  page.on('dialog', d => { asked.push(d.message()); void d.dismiss() })
+  await drawer.getByTestId('flow-item-M').getByRole('button').first().click()
+  const modal = page.locator('[data-slot-modal]')
+  await modal.locator('select').nth(1).selectOption('45')
+  const composing = () => page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true })))
+  await composing()
+  await expect(modal).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(modal).toHaveCount(0)
+  await expect(drawer).toBeVisible()
+  expect(asked).toEqual([])
+  await composing()
+  await page.waitForTimeout(100)
+  expect(asked).toEqual([])
+  await page.keyboard.press('Escape')
+  await expect.poll(() => asked.length).toBe(1)
+  await expect(drawer).toBeVisible()
+  await drawer.getByTestId('drawer-apply').click()
+  await expect.poll(() => fake.patches.length).toBe(1)
+  expect(fake.patches[0]).toMatchObject({ content: { cycle: { m3: { m_components: [{ distance_cm: 45 }] } } } })
+})
+
+const WIDE = { seq: 'CM', rule_set_code: 'MINIMOST_FACTORY_V2', a0: { reach_cm: 5, twist_deg: 0, foot_cm: 0 }, g2: { g_code: 'g_simple' },
+  m3: { m_components: [{ verb_code: 'm_push', distance_cm: 30 }, { verb_code: 'm_push', distance_cm: 12 }] } }
+const dist = (c: unknown) => {
+  const x = c as { a0: { reach_cm: number }; m3: { m_components: Array<{ distance_cm: number }> } }
+  return [x.a0.reach_cm, ...x.m3.m_components.map(m => m.distance_cm)]
+}
+
+test('草稿抽屜選「此動作無距離」：試算馬上用距離 0，並說明清掉了什麼；不標了就回到原本的值', async ({ page }) => {
+  const fake = new FakeDrafts()
+  oneDraft(fake, null)
+  const asked: number[] = []
+  page.on('request', r => {
+    const m = r.url().endsWith('/minimost/calculate') && JSON.parse(r.postData() ?? '{}').m3?.m_components?.[0]
+    if (m) asked.push(m.distance_cm)
+  })
+  await openDrawer(page, fake, 'draft-edit')
+  const drawer = drawerOf(page)
+  await expect.poll(() => asked.length).toBe(1)
+  const before = asked[0]
+  expect(before).toBeGreaterThan(0)
+  await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+  await expect(drawer.getByTestId('drawer-no-distance-zero')).toBeVisible()
+  await expect.poll(() => asked.at(-1)).toBe(0)
+  await expect(drawer.getByTestId('cleared-distance')).toContainText(`M3 ${before} cm`)
+  await drawer.getByTestId('drawer-distance').selectOption('')
+  await expect(drawer.getByTestId('cleared-distance')).toHaveCount(0)
+  await expect.poll(() => asked.at(-1)).toBe(before)
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+  await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect.poll(() => fake.patches.length).toBe(1)
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('草稿已更新')
+  await expect(drawer.getByTestId('drawer-conflict')).toHaveCount(0)
+  await expect(drawer.getByTestId('cleared-distance')).toContainText('標無距離後已清為 0')
+  await expect(page.getByTestId('draft-row').first().getByTestId('cleared-distance')).toContainText(`M3 ${before} cm`)
+})
+
+for (const save of ['once', 'twice'] as const) {
+  test(`草稿抽屜：無距離改「手動」保留 0，${save === 'once' ? '還沒套用就改' : '套用過再改'}，都告訴後端這個 0 是人認可的`, async ({ page }) => {
+    const fake = new FakeDrafts()
+    oneDraft(fake, null)
+    fake.drafts[0].content = { ...fake.drafts[0].content, cycle: WIDE } as never
+    await openDrawer(page, fake, 'draft-edit')
+    const drawer = drawerOf(page)
+    await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+    if (save === 'twice') {
+      await drawer.getByTestId('drawer-apply').click()
+      await expect(drawer.getByTestId('drawer-msg')).toContainText('草稿已更新')
+      expect(dist((fake.patches[0].content as { cycle: unknown }).cycle), '送原本的值，由後端清並記下').toEqual([5, 30, 12])
+    }
+    await drawer.getByTestId('drawer-distance').selectOption('manual')
+    await expect(drawer.getByTestId('cleared-distance')).toContainText('M3 30 cm')
+    await drawer.getByTestId('drawer-apply').click()
+    await expect.poll(() => fake.patches.length).toBe(save === 'once' ? 1 : 2)
+    const sent = fake.patches.at(-1) as { content: { cycle: unknown; distance_status: string }; distances_seen?: boolean }
+    expect(sent.content.distance_status).toBe('manual')
+    expect(dist(sent.content.cycle)).toEqual([0, 0, 0])
+    expect(sent.distances_seen, '一次套用：後端沒看過「無距離」，要講明').toBe(true)
+  })
+}
+
+test('已寫入列的抽屜：無距離改「手動」保留 0；試算期間鎖住欄位，關掉抽屜就不套用', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push({ ...oneM(null), cycle: { ...(oneM(null).cycle as object), slot_inputs: WIDE } })
+  await install(page, fake)
+  let hold = false
+  let release = () => {}
+  await page.route('**/api/v2/minimost/calculate', async route => {
+    const c = JSON.parse(route.request().postData() ?? '{}')
+    if (hold && c.m3?.m_components?.length === 2) await new Promise<void>(ok => { release = ok })  // 兩段 M＝按「套用」送的那一次
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ seq: 'CM', total_tmu: 7, total_seconds: 1, tech_line: 'x' }) })
+  })
+  await enterWorkspace(page)
+  const row = page.getByTestId('work-row').first()
+  const drawer = drawerOf(page)
+  const before = await row.textContent()
+  const open = async () => {
+    await row.getByTestId('work-edit').click()
+    await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+    await drawer.getByTestId('drawer-distance').selectOption('manual')
+    await expect(drawer.getByTestId('cleared-distance')).toContainText('M3 30 cm')
+    await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  }
+  await open()
+  hold = true
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-distance')).toBeDisabled()
+  page.once('dialog', d => void d.accept())
+  await drawer.getByTestId('row-drawer-close').click()
+  await expect(drawer).toHaveCount(0)
+  hold = false
+  release()
+  await page.waitForTimeout(300)
+  expect(await row.textContent(), '離開後回來的試算不套用').toBe(before)
+  await open()
+  await drawer.getByTestId('drawer-apply').click()
+  const saved = await saveNow(page, fake, 1)
+  expect(saved).toMatchObject({ distance_status: 'manual' })
+  expect(dist(saved.cycle)).toEqual([0, 0, 0])
+})
+
+test('等後端試算時這一列在別處被改過：抽屜與距離表都不套用並說明；距離表試算時「手動」按不下去', async ({ page }) => {
+  await page.setViewportSize({ width: 2400, height: 1000 })
+  const fake = new FakeDrafts()
+  fake.rows.push({ ...oneM(null), cycle: { ...(oneM(null).cycle as object), slot_inputs: WIDE } })
+  await install(page, fake)
+  const waiting: Array<() => void> = []
+  await page.route('**/api/v2/minimost/calculate', async route => {
+    const c = JSON.parse(route.request().postData() ?? '{}')
+    if (c.m3?.m_components?.length === 2 && dist(c).every(x => x === 0)) await new Promise<void>(ok => { waiting.push(ok) })  // 標無距離的試算
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ seq: 'CM', total_tmu: 7, total_seconds: 1, tech_line: 'x' }) })
+  })
+  await enterWorkspace(page)
+  await openSection(page, 'distance')
+  await page.getByTestId('distance-toggle').click()
+  const status = page.getByTestId('distance-status').first()
+  const drawer = drawerOf(page)
+  // 抽屜套用中，距離表先標了「手動」：以後按的為準
+  await page.getByTestId('work-row').first().getByTestId('work-edit').click()
+  await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect.poll(() => waiting.length).toBe(1)
+  await page.getByTestId('distance-mark-manual').first().click()
+  await expect(status).toContainText('手動')
+  waiting[0]()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('這一列剛在別處改過')
+  await expect(status).toContainText('手動')
+  page.once('dialog', d => void d.accept())
+  await drawer.getByTestId('row-drawer-close').click()
+  // 距離表試算中，抽屜先改了作業名稱
+  await page.getByTestId('distance-mark-na').first().click()
+  await expect.poll(() => waiting.length).toBe(2)
+  await expect(page.getByTestId('distance-mark-manual').first()).toBeDisabled()
+  await page.getByTestId('work-row').first().getByTestId('work-edit').click()
+  await drawer.getByTestId('drawer-wi-group').fill('改過')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('還沒存檔')
+  waiting[1]()
+  await expect(page.getByTestId('distance-msg')).toContainText('這一列剛在別處改過')
+  await expect(status).toContainText('手動')
+  const saved = await saveNow(page, fake, 1)
+  expect(saved).toMatchObject({ distance_status: 'manual', wi_group: '改過' })
+  expect(dist(saved.cycle)).toEqual([5, 30, 12])
+})
+
+test('同一把工具有好幾列：請人確認是每支一列還是拿、放各一列，沒有採用鈕', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const d = fake.add({ cycle: GM, narrative: '放回起子' }, { source: 'ai_service' })
+  fake.extraIssues[d.id] = [{ code: 'object_count', severity: 'hint', field: null, detail: countNote({ advice: 'ask_tool_rows', evidence: [] }) }]
+  await install(page, fake)
+  await enterWorkspace(page)
+  const row = page.getByTestId('draft-row').first()
+  await expect(row).toContainText('次數請確認：AI 對同一種工具回了好幾列，分不出是每支一列，還是拿、放各一列')
+  await expect(row).toContainText('目前是 1')
+  await expect(row.getByTestId('object-count-skip')).toBeVisible()
+  await expect(row.getByTestId('object-count-adopt')).toHaveCount(0)
+})
+
+test('少了拿的那一列：說明要新增哪一列、做幾次，按略過才消失', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const d = fake.add({ cycle: GM, narrative: '鎖附' }, { source: 'ai_service' })
+  fake.extraIssues[d.id] = [{ code: 'pick_missing', severity: 'hint', field: null, detail: { n: 8, name: '螺絲', evidence: '一次拿 8 顆螺絲' } }]
+  await install(page, fake)
+  await enterWorkspace(page)
+  const hint = page.getByTestId('draft-pick_missing')
+  await expect(hint).toContainText('少了拿「螺絲」的那一列')
+  await expect(hint).toContainText('設成 8')
+  await page.getByTestId('pick_missing-skip').click()
+  await expect.poll(() => fake.dismissCalls).toEqual([{ id: d.id, code: 'pick_missing' }])
+})
+
+for (const where of ['drawer', 'panel'] as const) {
+  test(`已寫入的列在${where === 'drawer' ? '抽屜' : '距離表'}標「無距離」：存檔前就是 0、工時由後端重算，編輯器放不下的內容保留`, async ({ page }) => {
+    const fake = new FakeDrafts()
+    fake.rows.push({ ...oneM(null), cycle: { ...(oneM(null).cycle as object), slot_inputs: WIDE } })
+    await install(page, fake)
+    await page.route('**/api/v2/minimost/calculate', route => {
+      const c = JSON.parse(route.request().postData() ?? '{}')
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ seq: 'CM',
+        total_tmu: c.seq === 'CM' && dist(c).every(x => x === 0) && c.m3.m_components.length === 2 ? 7 : 99, total_seconds: 1, tech_line: 'x' }) })
+    })
+    await enterWorkspace(page)
+    const row = page.getByTestId('work-row').first()
+    if (where === 'drawer') {
+      await row.getByTestId('work-edit').click()
+      await drawerOf(page).getByTestId('drawer-distance').selectOption('not_applicable')
+      await drawerOf(page).getByTestId('drawer-apply').click()
+    } else {
+      await openSection(page, 'distance')
+      await page.getByTestId('distance-toggle').click()
+      await page.getByTestId('distance-mark-na').first().click()
+    }
+    await expect(row).toContainText('7 TMU')
+    const saved = await saveNow(page, fake, 1)
+    expect(saved).toMatchObject({ distance_status: 'not_applicable' })
+    expect(dist(saved.cycle)).toEqual([0, 0, 0])
+  })
+}
+
+test('距離表標「無距離」：改標「手動」保留 0 並說明原本多少，不還原；後端算不出來就不標', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push({ ...oneM(null), cycle: { ...(oneM(null).cycle as object), slot_inputs: WIDE } })
+  await install(page, fake)
+  let fail = true
+  await page.route('**/api/v2/minimost/calculate', route => route.fulfill(fail
+    ? { status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'INTERNAL', message: 'x' } }) }
+    : { status: 200, contentType: 'application/json', body: JSON.stringify({ seq: 'CM', total_tmu: 7, total_seconds: 1, tech_line: 'x' }) }))
+  await enterWorkspace(page)
+  await openSection(page, 'distance')
+  await page.getByTestId('distance-toggle').click()
+  await page.getByTestId('distance-mark-na').first().click()
+  await expect(page.getByTestId('distance-msg')).toBeVisible()
+  await expect(page.getByTestId('distance-status').first()).not.toContainText('此動作無距離')
+  fail = false
+  await page.getByTestId('distance-mark-na').first().click()
+  await expect(page.getByTestId('distance-status').first()).toContainText('此動作無距離')
+  await page.getByTestId('distance-mark-manual').first().click()
+  await expect(page.getByTestId('distance-status').first()).toContainText('手動')
+  await expect(page.getByTestId('cleared-distance').first()).toContainText('M3 30 cm')
+  const saved = await saveNow(page, fake, 1)
+  expect(saved).toMatchObject({ distance_status: 'manual' })
+  expect(dist(saved.cycle)).toEqual([0, 0, 0])
+  await page.getByTestId('distance-mark-na').first().click()
+  await expect(page.getByTestId('distance-status').first()).toContainText('此動作無距離')
+  expect(dist((await saveNow(page, fake, 2)).cycle)).toEqual([0, 0, 0])
+  await page.getByTestId('distance-mark-manual').first().click()
+  expect(dist((await saveNow(page, fake, 3)).cycle)).toEqual([0, 0, 0])
 })

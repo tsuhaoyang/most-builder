@@ -224,7 +224,8 @@ async def patch_draft(
     user: CurrentUser = Depends(require_role("analyst")),
 ) -> WiDraftOut:
     try:
-        draft = await svc.patch_draft(session, draft_id, payload.content, actor=user.employee_no)
+        draft = await svc.patch_draft(session, draft_id, payload.content, actor=user.employee_no,
+                                      distances_seen=payload.distances_seen)
     except (WorksheetNotFound, svc.DraftNotFound, NotEditable, svc.DraftStateConflict) as exc:
         raise _map_common(exc) from None
     return (await _draft_outs(session, [draft]))[0]

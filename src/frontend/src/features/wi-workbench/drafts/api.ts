@@ -51,8 +51,8 @@ export const useCreateDrafts = (wsId: string) =>
     apiPost<WiDraftList>(`/api/v2/worksheets/${wsId}/drafts`, { items }))
 
 export const usePatchDraft = (wsId: string) =>
-  useDraftMutation(wsId, ({ id, content }: { id: string; content: WiDraftContent }) =>
-    apiPatch<WiDraft>(`/api/v2/worksheet-drafts/${id}`, { content }), (out, qc) => {
+  useDraftMutation(wsId, ({ id, content, distancesSeen }: { id: string; content: WiDraftContent; distancesSeen?: boolean }) =>
+    apiPatch<WiDraft>(`/api/v2/worksheet-drafts/${id}`, { content, ...(distancesSeen ? { distances_seen: true } : {}) }), (out, qc) => {
       updateCachedDrafts(qc, wsId, d => (d.id === out.id ? out : d))
       useWorkspace.getState().clearRowFailures(wsId, out.id)  // 這一列後來存到了：舊的失敗通知已經不對
     }, patchKey(wsId), false)

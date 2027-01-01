@@ -28,16 +28,17 @@ from ddm_v2.most_engine.narrative import HAND_NAMES, build_narrative
 from ddm_v2.most_engine.narrative_en import build_narrative_en
 from ddm_v2.most_engine.providers import build_label_map, load_options_from_db
 from ddm_v2.most_engine.rule_set_data import TMU_TO_SEC
-from ddm_v2.schemas.v2.most import cycle_in_to_engine, resolve_cycle_rule_set
+from ddm_v2.schemas.v2.most import CycleIn, cycle_in_to_engine, resolve_cycle_rule_set
 from ddm_v2.schemas.v2.worksheet import WiRowSaveIn, WorksheetSaveIn
 from ddm_v2.services.v2 import precedence_service as precedence
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.access_rules import can_access
 from ddm_v2.services.v2.audit_service import log_audit
 from ddm_v2.services.v2.level_validation_service import assert_publishable, validate_and_persist
+from ddm_v2.services.v2.no_distance import zero_distances
 from ddm_v2.services.v2.outbox_service import enqueue_worksheet_saved
 from ddm_v2.services.v2.policy_service import level_summary, modeling_summary
-from ddm_v2.services.v2.row_checks import distance_unmarked_clause
+from ddm_v2.services.v2.row_checks import NO_DISTANCE, distance_unmarked_clause
 from ddm_v2.services.v2.rule_set_service import get_active_rule_set_code
 from ddm_v2.services.v2.worksheet_revision import (
     bump_worksheet_revision,
@@ -272,10 +273,6 @@ async def save_worksheet(
     if "allowance_percent" in payload.model_fields_set:
         ws.allowance_percent = payload.allowance_percent
 
-    # ── 逐列計算（rule-set／vocab／引擎／敘述／SIMO 正規化）：與 preview 共用（ADR-035 D10 B3）──
-    computed, ctx = await compute_rows_for_save(session, ws, payload)
-    rs_row = ctx.rs_row
-
     # 存檔前記下既有列的來源（ADR-038 W1：整份取代原本會把每一列都重寫成 manual，
     # 匯入列與 AI 寫入列一存檔就失去出處）。id 沿用的列保留原來源；新 id 才是 manual。
     prior = {
@@ -304,6 +301,16 @@ async def save_worksheet(
 
     # ADR-041 §3：存檔前後逐列比對，記處理紀錄（內容改動、工序關係改動、新增、刪除）
     before_views = await row_views(session, worksheet_id)
+    # 標「此動作無距離」的列距離一律是 0（2027-01-02 裁決）：新標的、或標著又被編輯的列才清；沒動到的舊列不回填
+    status_of = {r.id: _distance_status_for_save(r, prior.get(r.id), prior_cycles.get(r.id)) for r in payload.rows}
+    payload = payload.model_copy(update={"rows": [
+        _without_distance(r) if status_of[r.id] == NO_DISTANCE and _touched(r, status_of[r.id], before_views.get(r.id)) else r
+        for r in payload.rows]})
+
+    # ── 逐列計算（rule-set／vocab／引擎／敘述／SIMO 正規化）：與 preview 共用（ADR-035 D10 B3）──
+    computed, ctx = await compute_rows_for_save(session, ws, payload)
+    rs_row = ctx.rs_row
+
     # 新列的 id 由前端產生：不能借用別張工時表的列 id（處理紀錄以列 id 為鍵）
     await rr.assert_row_ids_free(session, worksheet_id, [r.id for r in payload.rows if r.id not in before_views])
 
@@ -324,7 +331,7 @@ async def save_worksheet(
         computed=computed,
         rs_row=rs_row,
         origin_of=lambda r: _origin_from_prior(prior.get(r.id)),
-        distance_status_of=lambda r: _distance_status_for_save(r, prior.get(r.id), prior_cycles.get(r.id)),
+        distance_status_of=lambda r: status_of[r.id],
     )
     await session.flush()
     if explicit:
@@ -450,6 +457,27 @@ def _distance_status_for_save(row_in: WiRowSaveIn, prior: Any, prior_cycle: dict
         if before != after:
             return None
     return prior.distance_status
+
+
+def _without_distance(r: WiRowSaveIn) -> WiRowSaveIn:
+    cycle = r.cycle.model_dump(mode="json")
+    zero = zero_distances(cycle)
+    return r if zero == cycle else r.model_copy(update={"cycle": CycleIn.model_validate(zero)})
+
+
+def _touched(r: WiRowSaveIn, status: str | None, before: tuple[dict, dict] | None) -> bool:
+    """這次存檔有沒有動到這一列的內容（整份存檔會帶全部的列；同動於與工序關係不算）。"""
+    if before is None:
+        return True
+
+    def view(content: dict[str, Any], cycle: dict[str, Any]) -> dict[str, Any]:
+        full = CycleIn.model_validate(cycle).model_dump(mode="json", exclude={"rule_set_code", "frequency", "simo_group_id"}) if cycle else {}
+        return {**{k: content.get(k) or None for k in _CONTENT_COLS if k != "simo_group_id"}, "frequency": float(content["frequency"] or 1),
+                **{f"cycle.{k}": v for k, v in full.items()}}
+
+    old = before[0]
+    return bool(rr.diff(view(old, {k.removeprefix("cycle."): v for k, v in old.items() if k.startswith("cycle.")}),
+                        view({**{k: getattr(r, k, None) for k in _CONTENT_COLS}, "distance_status": status}, r.cycle.model_dump(mode="json"))))
 
 
 def persist_computed_rows(

@@ -1193,7 +1193,7 @@ async def test_multi_pickup_can_be_dismissed_on_a_manual_draft_and_stays_dismiss
     assert r.status_code == 200 and r.json()["recorded"] is True, r.text
     assert (await client.post(url, json={"code": "multi_pickup"})).json()["recorded"] is False
     (row,) = (await _work(client, ws.id))["items"]
-    assert row["issues"] == [], "提示消失，也不會因為多了快照而變成解析不完整"
+    assert [i["code"] for i in row["issues"]] == ["hand_missing"], "提示消失，也不會因為多了快照而變成解析不完整"
     (now,) = await _drafts(client, ws.id)
     assert now["parse_snapshot"] == {"dismissed": ["multi_pickup"]} and now["content"] == d["content"]
     # 之後改別的欄位、重算距離，都不會再出現
@@ -1478,7 +1478,8 @@ async def test_rows_changed_along_do_not_count_as_reviewed(client, db_session):
 async def test_the_reason_why_it_cannot_be_adopted(client, db_session):
     for sentence, motions, reason in (
         ("一次拿 4 個螺絲，共 8 個螺絲", [zh(PICK_GM)], "sentence"),
-        ("一次拿 4 個螺絲", [zh(PICK_GM, "墊片")], "object"),
+        ("一次拿 4 個螺絲", [zh(PICK_GM, "墊片")], "row_object"),
+        ("一次拿 4 個螺絲", [zh(PICK_GM, "墊片"), zh(PICK_GM, "標籤")], "object"),
         ("一次拿 4 個螺絲", [zh(PICK_GM)] * 3, "several_rows"),
         ("雙手一次拿 2 個螺絲", [zh(PICK_GM)], "both_hands"),
     ):
@@ -1494,7 +1495,7 @@ async def test_the_old_name_of_a_replaced_object_no_longer_counts(client, db_ses
     washer = (await _drafts(client, other.id))[0]["content"]["object_vocab_id"]
     (it,) = body["items"]
     await _patch(client, it, object_vocab_id=washer)
-    assert await _reason(client, ws.id) == "object"
+    assert await _reason(client, ws.id) == "row_object"
     await _patch(client, it)
     assert (await _count_row(client, ws.id))["object_count_plan"]
 
@@ -1622,7 +1623,7 @@ async def test_a_malformed_snapshot_never_breaks_the_list(client, db_session, sn
 
 
 async def _codes(client, ws_id) -> dict:
-    return {r["id"]: [i["code"] for i in r["issues"] if i["severity"] == "hint"] for r in (await _work(client, ws_id))["items"]}
+    return {r["id"]: [i["code"] for i in r["issues"] if i["severity"] == "hint" and i["code"] != "hand_missing"] for r in (await _work(client, ws_id))["items"]}
 
 
 async def test_the_whole_screw_example_from_sentence_to_worksheet_time(client, db_session):

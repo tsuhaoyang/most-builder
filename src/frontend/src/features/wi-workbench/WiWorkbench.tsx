@@ -374,7 +374,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           </div>
         )}
         {editable && inputMode === 'sentence' && activeWs && (
-          <SentenceInput worksheetId={activeWs} handCode={cur.handCode} wiGroup={curWiGroup} />
+          <SentenceInput worksheetId={activeWs} wiGroup={curWiGroup} />
         )}
         {editable && inputMode === 'upload' && activeWs && (
           // 解析與寫入都用這份工時表的規則版本（建 job 時後端也會驗）
@@ -542,7 +542,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                         onChange={() => toggleSelect(r.id)} />
                     </td>
                     <td className="p-1">{i + 1}</td>
-                    <td className="p-1">{r.handCode}</td>
+                    <td className="p-1">{r.handCode || '—'}</td>
                     <td className="p-1 max-w-xs truncate"
                       title={r.sourceText ? t('workbench.workRows.group.source', { text: r.sourceText }) : undefined}>{rowNarr(r)}</td>
                     {/* ADR-035 D10 F7：作業（wi_group）欄——可直接編輯，共用同一 datalist */}
@@ -706,7 +706,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                       {groupRows.map((r, idx) => (
                         <div key={r.id} className="flex items-center gap-3 px-4 py-1.5 text-sm hover:bg-slate-50">
                           <span className="text-xs text-slate-400 w-5 shrink-0">{idx + 1}.</span>
-                          <span className="text-xs text-slate-500 shrink-0">{r.handCode}</span>
+                          <span className="text-xs text-slate-500 shrink-0">{r.handCode || '—'}</span>
                           <span className="flex-1 truncate text-xs">{rowNarr(r)}</span>
                           <span className="text-xs text-blue-600 shrink-0">{r.tmu} TMU</span>
                         </div>

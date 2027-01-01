@@ -64,7 +64,8 @@ def _settle(case: Case):
         members = [replace(m, content={**m.content, "frequency": plan.n}, frequency_touched=True) if m.id in plan.changed else m for m in members]
         reading = _read(members, case.text, snaps)
         assert reading.plan is None
-    left = tuple(i for i, m in enumerate(members) if m.id in reading.notes)
+    asked = {*reading.notes, *([reading.missing[0]] if reading.missing else [])}  # 少了拿的那一列也是提醒
+    left = tuple(i for i, m in enumerate(members) if m.id in asked)
     return plan, members, left, reading
 
 
@@ -83,7 +84,8 @@ def _head_would_remind(case: Case) -> bool:
 def _assert_no_lost_reminder(case: Case) -> None:
     """句子寫了數量，解析完就一定有提醒；例外只有：有列已被 Excel 預填成句中的數量（否定句不算有數量）。"""
     members, snaps = _members(case)
-    if _head_would_remind(case) and not _read(members, case.text, snaps).notes:
+    r = _read(members, case.text, snaps)
+    if _head_would_remind(case) and not r.notes and r.missing is None:
         w = ocp.Wording(case.text)
         held = not w.locks and not w.taken(False)[0]  # 「主板兩個角」說的是怎麼拿
         assert held or any(m.frequency != 1 and m.frequency in w.numbers for m in members), case
@@ -411,8 +413,12 @@ def test_both_hands_picking_without_once_also_asks_for_two_sentences(text, name,
     r = _ask(_m(name, freq=freq), _m(name, kind="D", freq=freq), text=text)
     ((row, note),) = r.notes.items()
     assert (r.plan, note["advice"], note["reason"], note["n"], note["frequency"]) == (None, "ask", "both_hands", None, freq)
-    for done in ({"dismissed": True}, {"frequency_touched": True}, {"written": True}):
+    for done in ({"dismissed": True}, {"written": True}):
         assert _ask(_m(name, freq=freq, **done), text=text).notes == {}
+    # 改過次數、只有右手、還不到 2 次：另一隻手那句還沒補，繼續提醒；到 2 次或按略過才停
+    notes = list(_ask(_m(name, freq=freq, frequency_touched=True), text=text).notes.values())
+    assert [(x["advice"], x["reason"]) for x in notes] == ([("ask", "other_hand")] if freq == 1 else [])
+    assert _ask(_m(name, kind="B", freq=freq, frequency_touched=True), text=text).notes == {}, "列寫雙手：不知道是不是拆過，照舊"
 
 
 @pytest.mark.parametrize("text,total", [("雙手各拿 1 個螺絲", 2), ("雙手拿 2 個螺絲", 2), ("雙手拿 4 個螺絲", 4), ("雙手一次拿 4 個螺絲", 4), ("雙手各拿 2 個螺絲", 4)])
@@ -429,9 +435,90 @@ def test_left_and_right_rows_must_add_up(text, total):
     assert noted(_m(freq=total, **touched), _m(kind="L", freq=total, **touched)) == 1
     assert noted(_m(freq=total, **skipped), _m(kind="L", freq=total)) == 1
     assert noted(_m(freq=total, **skipped), _m(kind="L", freq=total, **skipped)) == 0
-    assert noted(_m(), _m()) == 1 and noted(_m(**touched), _m()) == 1 and noted(_m(**touched), _m(**touched)) == 0
+    assert noted(_m(), _m()) == 1 and noted(_m(**touched), _m()) == 1 and noted(_m(**touched), _m(**touched)) == (total > 2)
     if total == 4:
         assert noted(_m(), _m(kind="L")) == 1
+
+
+def test_only_one_hand_left_keeps_asking_for_the_other():
+    for kind in ("P", "L"):
+        (note,) = _ask(_m(kind=kind, freq=2, frequency_touched=True), text="雙手拿 4 個螺絲").notes.values()
+        assert (note["advice"], note["reason"]) == ("ask", "other_hand")
+    assert _ask(_m(freq=4, frequency_touched=True), text="雙手拿 4 個螺絲").notes == {}
+    assert _ask(_m(freq=2, frequency_touched=True), text="一手拿一個螺絲").notes == {}
+
+
+CYCLES["S"] = {"seq": "CM", "m3": {"m_components": [{"verb_code": "m_screw"}]}, "x4": {"x_code": "x_none"}}
+CYCLES["T"] = {**CYCLES["S"], "m3": {"m_components": [{"verb_code": "m_screw"}, {"verb_code": "m_push"}]}}
+
+
+@pytest.mark.parametrize("text,kinds,excel,n", [
+    ("鎖附螺絲 8 顆", "S", None, 8), ("拿螺絲，鎖附螺絲 8 次，放回起子", "PS", None, 8), ("拿螺絲，用起子鎖附螺絲", "PS", 8, 8),
+    ("拿螺絲，用起子鎖附螺絲", "PS", None, None),  # 沒有數量：不提醒
+    ("拿螺絲，滑出螺絲 8 次", "PS", None, None),  # 句子沒寫鎖附：真的是滑出
+    ("拿螺絲，鎖附螺絲 8 顆", "SS", None, None), ("拿螺絲，鎖附螺絲 8 顆", "SF", None, None), ("拿螺絲，鎖附螺絲 8 顆", "PT", None, None),
+])
+def test_a_fastening_row_without_the_fasten_motion_asks_to_choose_it(text, kinds, excel, n):
+    notes = _ask(*(_m(kind=k) for k in kinds), text=text, excel=excel, withheld=excel is not None).notes.values()
+    assert [x["n"] for x in notes if x["advice"] == "choose_fix"] == ([n] if n else [])
+
+
+@pytest.mark.parametrize("text", ["拿螺絲，鎖附螺絲到某處 8 次", "鎖附螺絲 8 顆，鎖緊", "鎖附螺絲 8 顆，每個治具一次", "鎖附螺絲 8 顆，鎖附螺絲 4 顆"])
+def test_an_unsure_count_is_not_given_when_asking_to_choose_it(text):
+    (note,) = [x for x in _ask(_m(), _m(kind="S"), text=text).notes.values() if x["advice"] == "choose_fix"]
+    assert note["n"] is None
+
+
+@pytest.mark.parametrize("text", ["鎖附螺絲第 8 次", "鎖附螺絲後檢查 3 次", "鎖附螺絲並擦拭 2 次"])
+def test_a_count_of_something_else_is_not_a_count_of_fastening(text):
+    assert ocp.Wording(text).locks == [] and _ask(_m(kind="S"), text=text).notes == {}
+
+
+@pytest.mark.parametrize("text", ["鎖附螺絲每 8 次", "鎖附螺絲旋轉 3 次", "鎖附螺絲到機殼並按壓 8 次", "鎖附螺絲到機殼按壓 8 次", "鎖附螺絲到機殼後檢查 8 次", "鎖附螺絲到機殼第 8 次"])
+@pytest.mark.parametrize("kind,advice", [("S", "choose_fix"), ("F", "ask")])
+def test_a_count_that_may_not_be_of_fastening_is_asked_without_a_number(text, kind, advice):
+    (note,) = _ask(_m(kind=kind), text=text).notes.values()
+    assert (note["advice"], note["n"]) == (advice, None)
+
+
+# 名稱裡有動作字的：不可以當成另一個動作
+NAMES_WITH_A_MOTION = ("後蓋", "後殼", "後板", "壓克力板", "轉接板", "推車", "旋轉軸", "測試點", "拉手", "檢查蓋", "壓縮機", "轉子", "插件", "壓條", "推桿", "插座", "貼片")
+
+
+@pytest.mark.parametrize("text,n", [
+    ("鎖附壓板螺絲 4 顆", 4), ("鎖附螺絲到後蓋 8 次", 8), ("鎖附螺絲到按鍵板 4 次", 4),
+    *((f"鎖附{x}螺絲 4 顆", 4) for x in NAMES_WITH_A_MOTION), *((f"鎖附螺絲到{x}*4", 4) for x in NAMES_WITH_A_MOTION),
+    *((f"鎖附螺絲於{x}上*8次", 8) for x in NAMES_WITH_A_MOTION), *((f"鎖附螺絲到{x} 4 次", 4) for x in NAMES_WITH_A_MOTION)])
+def test_names_with_a_motion_word_in_them_still_count(text, n):
+    assert [h.n for h in ocp.Wording(text).locks] == [n]
+
+
+@pytest.mark.parametrize("text", ["滑出螺絲後鎖附螺絲 8 顆", "對準鎖孔，鎖附螺絲 8 顆"])
+def test_sliding_out_or_a_screw_hole_is_not_judged(text):
+    assert not [x for x in _ask(_m(kind="S"), text=text).notes.values() if x["advice"] == "choose_fix"]
+
+
+@pytest.mark.parametrize("rows,missing", [
+    (("-tool",), True), (("-tool", "F"), True), (("-tool", "P"), False), (("F",), True), (("-tool", "P-"), False), (("M",), False)])
+def test_a_missing_pick_row(rows, missing):
+    """沒有拿 X 的列才提醒；認不出物件的列可能就是它；改次數補不了，所以照樣提醒。"""
+    members = {"-tool": _m("起子"), "F": _m(kind="F", frequency_touched=True, repeat_touched=True), "P": _m(), "P-": _m(None), "M": _m(kind="M")}
+    found = _ask(*(members[r] for r in rows), text="拿起子，一次拿 8 顆螺絲鎖附").missing
+    assert (found is not None) is missing
+    if found:
+        assert found[0] == members[rows[0]].id and found[1] == {"n": 8, "name": "螺絲", "evidence": "一次拿 8 顆螺絲鎖附"}
+
+
+def test_a_repeat_the_field_cannot_hold_is_not_suggested():
+    (note,) = _ask(_m(kind="S"), text="用起子鎖附螺絲", excel=120, withheld=True).notes.values()
+    assert (note["advice"], note["n"]) == ("choose_fix", None), "重複欄位最多 99"
+
+
+def test_choosing_it_or_skipping_stops_the_reminder():
+    for done in ({"dismissed": True}, {"written": True}):
+        assert _ask(_m(kind="S", **done), text="鎖附螺絲 8 顆").notes == {}
+    (note,) = _ask(_m(kind="S", repeat_touched=True, frequency_touched=True), text="鎖附螺絲 8 顆").notes.values()
+    assert note["advice"] == "choose_fix", "改次數不算：X 格還是沒選鎖附"
 
 
 def test_a_reminder_to_split_is_shown_on_a_row_that_is_still_open():
