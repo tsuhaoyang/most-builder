@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from
 import { useTranslation } from 'react-i18next'
 import { Hint } from '../../../shared/ui/Hint'
 import { useCalculate, useCreateCandidateVocab, type RuleSetOptions, type Vocab } from '../api'
-import { aBandOpts, buildPayload, shortNarr, type ABand, type ASlot, type CycleState } from '../cycle'
+import { aBandOpts, buildPayload, G_COLLECT_CODE, shortNarr, type ABand, type ASlot, type CycleState } from '../cycle'
 import { ADistanceSelector } from './ADistanceSelector'
 import { DsxA3Suggestion } from '../dsx/DsxA3Suggestion'
 import { FlowRow, type SlotKey } from './FlowRow'
@@ -93,11 +93,12 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
   // ── debounced backend calculate ───────────────────────────────────────────
   const payload = useMemo(() => buildPayload(cur, opts.code), [cur, opts])
   useEffect(() => {
+    let stale = false  // 格位又改了：前一次還在路上的試算不算數（防抖期間回來也不能當成新格位的 TMU）
     const id = setTimeout(() => calc.mutate(payload, {
-      onSuccess: r => { setTmu(r.total_tmu); setTech(r.tech_line); onTmu?.(r.total_tmu, r.tech_line) },
-      onError: () => { setTmu(null); setTech(''); onTmu?.(null, '') },
+      onSuccess: r => { if (stale) return; setTmu(r.total_tmu); setTech(r.tech_line); onTmu?.(r.total_tmu, r.tech_line) },
+      onError: () => { if (stale) return; setTmu(null); setTech(''); onTmu?.(null, '') },
     }), 250)
-    return () => clearTimeout(id)
+    return () => { stale = true; clearTimeout(id) }
   }, [JSON.stringify(payload)]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── helpers ───────────────────────────────────────────────────────────────
@@ -159,6 +160,9 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
               { v: '0', l: t('workbench.slot.g.modifierOff', { key: g.modifier_key }) },
               { v: '1', l: `✓ ${g.modifier_key}` },
             ]} />
+        )}
+        {cur.g === G_COLLECT_CODE && (  // 只提醒，不擋；與草稿列的 multi_pickup 提示同一句
+          <span role="note" className="basis-full text-xs text-violet-700" data-testid="g-multi-pickup">{t('workbench.drafts.multiPickup')}</span>
         )}
       </span>
     )

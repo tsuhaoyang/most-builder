@@ -1,5 +1,6 @@
 // 工作區編輯區 API（ADR-038 D2／D3；後端 W1／W3）。型別一律取自 OpenAPI 產生的 api.d.ts。
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useWorkspace } from '../../../shared/workspace'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../shared/api/client'
 import type { components } from '../../../shared/types/api'
 
@@ -23,17 +24,26 @@ export const useDrafts = (wsId: string, enabled = true) =>
   })
 
 /** 寫入類動作成功後一律重新讀編輯區（後端是權威）。 */
-function useDraftMutation<TIn, TOut>(wsId: string, fn: (input: TIn) => Promise<TOut>) {
+function useDraftMutation<TIn, TOut>(wsId: string, fn: (input: TIn) => Promise<TOut>, onSuccess?: (out: TOut, qc: QueryClient) => void,
+  mutationKey?: readonly unknown[], waitReread = !!mutationKey) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: fn,
+    ...(mutationKey ? { mutationKey } : {}),
+    onSuccess: out => onSuccess?.(out, qc),
     // 編輯區變了：統一列表（步驟 4）與物件清單（步驟 3）也跟著重讀
     onSettled: () => {
-      qc.invalidateQueries({ queryKey: draftsKey(wsId) })
+      const reread = qc.invalidateQueries({ queryKey: draftsKey(wsId) })
       qc.invalidateQueries({ queryKey: workRowsKey(wsId) })
       qc.invalidateQueries({ queryKey: draftObjectsKey(wsId) })
+      return waitReread ? reread : undefined  // 清單重讀完才算結束（`useComputingDistances`）
     },
   })
+}
+
+/** 先把後端剛存好的結果放進快取：重讀回來之前，抽屜與下一次「套用」不能拿到舊內容再送回去。 */
+export function updateCachedDrafts(qc: QueryClient, wsId: string, patch: (d: WiDraft) => WiDraft): void {
+  qc.setQueryData<WiDraftList>(draftsKey(wsId), old => (old ? { ...old, items: old.items.map(patch) } : old))
 }
 
 export const useCreateDrafts = (wsId: string) =>
@@ -42,7 +52,15 @@ export const useCreateDrafts = (wsId: string) =>
 
 export const usePatchDraft = (wsId: string) =>
   useDraftMutation(wsId, ({ id, content }: { id: string; content: WiDraftContent }) =>
-    apiPatch<WiDraft>(`/api/v2/worksheet-drafts/${id}`, { content }))
+    apiPatch<WiDraft>(`/api/v2/worksheet-drafts/${id}`, { content }), (out, qc) => {
+      updateCachedDrafts(qc, wsId, d => (d.id === out.id ? out : d))
+      useWorkspace.getState().clearRowFailures(wsId, out.id)  // 這一列後來存到了：舊的失敗通知已經不對
+    }, patchKey(wsId), false)
+
+const patchKey = (wsId: string) => ['patch-draft', wsId] as const
+/** 這一分頁送出的修改還沒回來（抽屜關掉再打開也算）：這時再送會用舊內容蓋掉。不給 `draftId`＝這份工時表的任何一列。 */
+export const usePatchingDraft = (wsId: string, draftId?: string) =>
+  useIsMutating({ mutationKey: patchKey(wsId), predicate: m => !draftId || (m.state.variables as { id?: string } | undefined)?.id === draftId }) > 0
 
 export const useDeleteDraft = (wsId: string) =>
   useDraftMutation(wsId, (id: string) => apiDelete(`/api/v2/worksheet-drafts/${id}`))
@@ -79,10 +97,15 @@ export const useDraftObjects = (wsId: string, enabled = true) =>
     refetchOnWindowFocus: false,
   })
 
+const computeKey = (wsId: string) => ['compute-distances', wsId] as const
+
 /** 只由 MOST 算（不呼叫 AI）：A 用區域座標、B 用高度門檻；只動待確認的草稿。 */
 export const useComputeDraftDistances = (wsId: string) =>
   useDraftMutation(wsId, (draftIds?: string[]) =>
-    apiPost<DraftComputeOut>(`/api/v2/worksheets/${wsId}/drafts/compute-distances`, draftIds ? { draft_ids: draftIds } : {}))
+    apiPost<DraftComputeOut>(`/api/v2/worksheets/${wsId}/drafts/compute-distances`, draftIds ? { draft_ids: draftIds } : {}), undefined, computeKey(wsId))
+
+/** 正在重算距離，或算完但清單還沒重讀回來：這段時間手上的草稿是舊的，整份內容送回去會把新距離蓋掉。 */
+export const useComputingDistances = (wsId: string) => useIsMutating({ mutationKey: computeKey(wsId) }) > 0
 
 /** 相似提示「是」：候選併入上一版用過的正式詞彙（ADR-043 D5；後端檢查類別相容）。 */
 export function useMergeCandidate(wsId: string) {

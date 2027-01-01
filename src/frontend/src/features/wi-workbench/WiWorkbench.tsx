@@ -4,7 +4,7 @@ import { useTextTranslations } from './textTranslations'
 import { useRuleSetOptions, useVocab, useSaveWorksheet, type DefaultRuleSetInfo } from './api'
 import { useWiStore, type Row } from './store'
 import { useMe, canEdit, isAdmin } from '../../shared/auth/useMe'
-import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
+import { failuresOf, useWorkspace, type WorksheetStep } from '../../shared/workspace'
 import { TMU_SEC } from '../../shared/config'
 import { useActiveRuleSet } from '../../shared/api/useActiveRuleSet'
 import { RuleSetUnavailable } from '../../shared/ui/RuleSetUnavailable'
@@ -99,16 +99,19 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const setStep = useWorkspace(s => s.setWorksheetStep)
   // ADR-041 F3：編輯草稿改在右側抽屜（列表不動）；記下正在看的草稿與可切換的順序
   const [drawer, setDrawer] = useState<{ kind: 'draft' | 'row'; id: string; order: string[] } | null>(null)
-  // 抽屜裡有沒有未套用的修改：從表上點別列的「編輯」時先問（ADR-041 §2.2）
-  const drawerDirty = useRef(false)
-  const onDrawerDirty = useCallback((d: boolean) => { drawerDirty.current = d }, [])
+  // 抽屜裡有未套用（或還在儲存）的修改時要問的話：從表上點別列的「編輯」時先問（ADR-041 §2.2）
+  const drawerAsk = useRef<string | null>(null)
+  const onDrawerAsk = useCallback((ask: string | null) => { drawerAsk.current = ask }, [])
+  // 送出後離開了那一列才失敗：抽屜已經不能說，由這裡通知，直到使用者關掉
+  const rowFailures = useWorkspace(s => s.rowFailures)
+  const failedHere = failuresOf(rowFailures, activeWs)
   const openDrawer = (next: { kind: 'draft' | 'row'; id: string; order: string[] }) => {
-    if (drawer && drawerDirty.current && (drawer.kind !== next.kind || drawer.id !== next.id)
-      && !window.confirm(t('workbench.drawer.discardConfirm'))) return
-    drawerDirty.current = false
+    if (drawer?.kind === next.kind && drawer.id === next.id) { setDrawer(next); return }  // 同一列：未套用的修改還在，不能清掉要問的話
+    if (drawer && drawerAsk.current && !window.confirm(drawerAsk.current)) return
+    drawerAsk.current = null
     setDrawer(next)
   }
-  const closeDrawer = () => { drawerDirty.current = false; setDrawer(null) }
+  const closeDrawer = () => { drawerAsk.current = null; setDrawer(null) }
   // 換工時表時關掉抽屜（避免 PATCH 到上一份工時表的草稿）
   useEffect(() => { setDrawer(null) }, [activeWs])
   const [editorMsg, setEditorMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
@@ -323,14 +326,26 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
         <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="ws-locked-note-top">{lockedNote}</p>
       )}
 
+      {failedHere.length > 0 && (
+        // 固定在畫面左下、抽屜（z-40）之上：捲動、窄螢幕都看得到；離底部留出抽屜底部按鈕的高度
+        <div role="alert" data-testid="ws-apply-failed"
+          className="fixed bottom-16 left-4 right-4 z-[45] flex max-w-xl items-start gap-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 shadow-lg">
+          <div className="max-h-32 flex-1 overflow-y-auto">{failedHere.map((f, i) => (
+            <p key={i}>{t('workbench.drawer.applyFailedAway', { n: f.position, reason: f.reason })}</p>))}</div>
+          <button type="button" className="rounded border border-red-300 bg-white px-2 py-0.5 text-xs" data-testid="ws-apply-failed-close"
+            onClick={() => useWorkspace.getState().clearRowFailures(activeWs)}>{t('workbench.drawer.close')}</button>
+        </div>
+      )}
+
       {/* 右側抽屜不隨步驟卸載：切步驟不會悄悄丟掉沒套用的修改（關閉、切列時才問） */}
       {activeWs && drawer?.kind === 'draft' && (
         <DraftDrawer worksheetId={activeWs} order={drawer.order} draftId={drawer.id} editable={editable}
-          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer} onDirtyChange={onDrawerDirty} />
+          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer} onLeaveAskChange={onDrawerAsk}
+          onApplyFailed={f => useWorkspace.getState().addRowFailure({ ws: activeWs, ...f })} />
       )}
       {activeWs && drawer?.kind === 'row' && (
         <WorksheetRowDrawer worksheetId={activeWs} order={drawer.order} rowId={drawer.id} editable={editable}
-          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer} onDirtyChange={onDrawerDirty} />
+          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer} onLeaveAskChange={onDrawerAsk} />
       )}
       {/* ═══ ADR-041 步驟 1：工作站（DSX 調整畫面、擷取設置、歷史版本）═══ */}
       {step === 1 && activeWs && <StationStep worksheetId={activeWs} editable={roleCanEdit} lockedNote={lockedNote} />}

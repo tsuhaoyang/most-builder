@@ -2112,10 +2112,33 @@ export interface paths {
         put?: never;
         /**
          * Dismiss Row Hint
-         * @description 「略過」數量提示（ADR-049 A4）：`repeat_suggestion`（用工具鎖 N 顆的重複建議）或 `object_count`（一次拿 N 個）。
-         *     記進這一列的解析快照，之後不再顯示；不改內容、不算人改過。重複略過不會重複記（`recorded=false`）。
+         * @description 「略過」提示（ADR-049 A4、2026-12-31 追記）：`repeat_suggestion`（用工具鎖 N 顆的重複建議）、`object_count`
+         *     （句子寫了數量，這一列的次數可能少算）或 `multi_pickup`（選了「拿取(收集)」；手動新增的草稿也可以）。記進這一列的解析快照，之後不再顯示；不改內容、不算人改過。重複略過不會重複記（`recorded=false`）。
          */
         post: operations["dismiss_row_hint_api_v2_worksheets__worksheet_id__rows__row_id__dismiss_hint_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/worksheets/{worksheet_id}/rows/{row_id}/adopt-object-count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adopt Object Count
+         * @description 採用「這一句做 N 次」（ADR-049 2026-12-31 追記）：這一列與同一次解析中同一個物件的草稿列一起改成 N 次，全成或全不成。
+         *
+         *     只有清單上這一列帶 `object_count_plan` 時才能採用（條件見 `services/v2/object_count_plan.py`）；拿工具、鎖附、別的物件與認不出物件的列
+         *     不改，回應逐列說明原因。現在不能採用、凍結版本，或會改的列和 `expected_row_ids` 不同 → 409。
+         */
+        post: operations["adopt_object_count_api_v2_worksheets__worksheet_id__rows__row_id__adopt_object_count_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4418,6 +4441,39 @@ export interface components {
              */
             other_vocab_item_id: string;
         };
+        /**
+         * ObjectCountAdoptIn
+         * @description 採用「這一句做 N 次」。`expected_row_ids`：畫面上說會改的列（含原列）；和現在不同就 409，不改任何一列。
+         */
+        ObjectCountAdoptIn: {
+            /** Expected Row Ids */
+            expected_row_ids: string[];
+        };
+        /** ObjectCountKeptOut */
+        ObjectCountKeptOut: {
+            /**
+             * Row Id
+             * Format: uuid
+             */
+            row_id: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "screw_fix" | "tool" | "different_object" | "unknown_object";
+        };
+        /**
+         * ObjectCountPlanOut
+         * @description 按「採用：這一句做 N 次」會改哪些列（清單預覽），或剛剛改了哪些列（採用的回應）。`kept`：同一句不改的列與原因。
+         */
+        ObjectCountPlanOut: {
+            /** N */
+            n: number;
+            /** Changed */
+            changed: string[];
+            /** Kept */
+            kept: components["schemas"]["ObjectCountKeptOut"][];
+        };
         /** ObjectZoneItemIn */
         ObjectZoneItemIn: {
             /**
@@ -4829,14 +4885,14 @@ export interface components {
         };
         /**
          * RowDismissIn
-         * @description 「略過」數量提示（ADR-049 A4）。`code`：要略過的提示。
+         * @description 「略過」提示（ADR-049 A4、2026-12-31 追記）。`code`：要略過的提示。
          */
         RowDismissIn: {
             /**
              * Code
              * @enum {string}
              */
-            code: "repeat_suggestion" | "object_count";
+            code: "repeat_suggestion" | "object_count" | "multi_pickup";
         };
         /** RowEventOut */
         RowEventOut: {
@@ -4879,7 +4935,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_semantic_mismatch" | "ai_possible_duplicate" | "repeat_suggestion" | "object_count";
+            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_semantic_mismatch" | "ai_possible_duplicate" | "repeat_suggestion" | "object_count" | "multi_pickup";
             /**
              * Severity
              * @enum {string}
@@ -5855,6 +5911,7 @@ export interface components {
             source_row_no?: number | null;
             /** Issues */
             issues: components["schemas"]["RowIssueOut"][];
+            object_count_plan?: components["schemas"]["ObjectCountPlanOut"] | null;
         };
         /**
          * WorkRowsConfirmIn
@@ -10609,6 +10666,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RowReviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    adopt_object_count_api_v2_worksheets__worksheet_id__rows__row_id__adopt_object_count_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worksheet_id: string;
+                row_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ObjectCountAdoptIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObjectCountPlanOut"];
                 };
             };
             /** @description Validation Error */

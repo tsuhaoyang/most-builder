@@ -35,12 +35,14 @@ from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
 from ddm_v2.nlp.contracts import CycleDraft, ParseRunResult
 from ddm_v2.schemas.v2.wi_draft import WiDraftContent, WiDraftCreateItem
 from ddm_v2.schemas.v2.worksheet import LevelFieldsIn, WiRowSaveIn, WorksheetSaveIn
+from ddm_v2.services.v2 import object_count_plan as ocp
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.rule_set_service import get_active_rule_set_code
 from ddm_v2.services.v2.worksheet_revision import bump_worksheet_revision, canonical_json, sha256_hex
 
 if TYPE_CHECKING:
     from ddm_v2.auth.deps import CurrentUser
+    from ddm_v2.nlp.quantities import CountHint
 from ddm_v2.services.v2.worksheet_service import (
     NotEditable,
     RowOrigin,
@@ -420,20 +422,34 @@ async def patch_draft(
         raise DraftStateConflict("已寫入工時表的草稿不能修改")
     ws = await _get_worksheet(session, draft.worksheet_id)
     await _require_editable(session, ws)
+    await _write_content(session, draft, content.model_dump(mode="json"), actor=actor)
+    await session.flush()
+    return draft
+
+
+async def set_frequency(session: AsyncSession, draft: WiDraftRow, n: int, *, actor: str,
+                        adopted_from: uuid.UUID | None = None) -> None:
+    """只改「這一句做幾次」（呼叫端已鎖列並檢查可編輯）。`adopted_from`：按「採用」的那一列（自己，或同一句的另一列）——
+    採用只同意次數，沒有核對這一列的格位，所以不算「人處理過」（`row_checks.substantive_edits`），不會順便放行 `ai_unknown_code`。"""
+    detail = {"adopted_from": str(adopted_from)} if adopted_from is not None else {}
+    await _write_content(session, draft, {**(draft.content or {}), "frequency": float(n)}, actor=actor, detail=detail)
+
+
+async def _write_content(session: AsyncSession, draft: WiDraftRow, content: dict[str, Any], *, actor: str,
+                         detail: dict[str, Any] | None = None) -> None:
+    """改草稿內容：記處理紀錄、退回待確認、記誰改的。"""
     before = dict(draft.content or {})
-    draft.content = content.model_dump(mode="json")
+    draft.content = content
     changes = rr.diff(_content_view(before), _content_view(draft.content))
     if changes:
         await rr.record(session, row_id=draft.id, worksheet_id=draft.worksheet_id, stage="human_edit", outcome="done",
-                        actor=actor, changes=changes, detail={"fields": sorted(changes)})
+                        actor=actor, changes=changes, detail={"fields": sorted(changes), **(detail or {})})
     # 改了內容就要重新確認
     draft.status = "pending"
     draft.confirmed_by = None
     draft.confirmed_at = None
     draft.updated_by = actor
     draft.updated_at = _now()
-    await session.flush()
-    return draft
 
 
 def _content_view(content: dict[str, Any]) -> dict[str, Any]:
@@ -905,7 +921,7 @@ def _object_text(action: Any, labels: dict[str, Any]) -> str | None:
 
 
 _REPEAT_SLOT = "x4"
-_REPEAT_X_CODE = "x_screw_fix"  # 規則集唯一的「鎖附」代碼（X 格，固定秒數 0.216，repeat 整格乘）
+_REPEAT_X_CODE = ocp.SCREW_FIX_X_CODE  # X 格，固定秒數 0.216，repeat 整格乘
 
 
 def _screw_fix_rows(parsed: list[ParsedDraft]) -> list[int]:
@@ -928,48 +944,48 @@ def _has_tool_action(result: ParseRunResult) -> bool:
     return False
 
 
+def _motion_labels(result: ParseRunResult) -> dict[Any, dict[str, Any]]:
+    return {lb.get("action_id"): lb for lb in ((result.provenance or {}).get("motion_labels") or []) if isinstance(lb, dict)}
+
+
+def _repeat_screws(parsed: list[ParsedDraft], result: ParseRunResult) -> CountHint | None:
+    """「用工具鎖 N 顆」而且剛好拆出一個鎖附動作。"""
+    from ddm_v2.nlp.quantities import detect_repeat_screws
+
+    if len(_screw_fix_rows(parsed)) != 1:
+        return None
+    return detect_repeat_screws(result.plan.normalized_text or result.plan.source_text or "", tool_in_plan=_has_tool_action(result))
+
+
+def _locks_again(result: ParseRunResult) -> bool:
+    """句子又再鎖一次（「鎖附 12 顆螺絲，鎖緊螺絲」）：一列要重複幾次不確定，不建議數字。"""
+    labels = _motion_labels(result)
+    names = ocp.names_of(_object_text(a, labels) for a in result.plan.actions)
+    return ocp.Wording(result.plan.normalized_text or result.plan.source_text or "").locks_again(names)
+
+
 def apply_quantity_suggestions(parsed: list[ParsedDraft], result: ParseRunResult) -> list[ParsedDraft]:
     """ADR-049 A3：辨識句中的數量句型，只把建議記在 `parse_snapshot`，**不改 cycle、不改 frequency**。純函式。
 
-    - `object_count = {n, evidence}`：「一次拿 N 個」＝物件數量（不乘工時）。記在第一個「拿取」動作那一列（沒有拿取動作就不記）。
     - `repeat_suggestion = {n, slot, evidence, tool}`：「用工具鎖 N 顆」且句子有工具詞、拆解結果剛好有一個動作選了
       「鎖附」（X 格 `x_screw_fix`）→ 建議把那一格重複 N 次。slot 選 X：規則集裡「鎖附」只存在於 X 格
-      （M 的 `m_screw` 是「滑出螺絲」，不是鎖附）。有 0 個或多個鎖附動作（含 AI 展開成多個）就不確定，不給建議。
+      （M 的 `m_screw` 是「滑出螺絲」，不是鎖附）。有 0 個或多個鎖附動作（含 AI 展開成多個）、
+      或句子又再鎖一次，就不確定，不給建議。
     """
-    from ddm_v2.nlp.quantities import detect_object_count, detect_repeat_screws
-
-    if not parsed:
+    rep = _repeat_screws(parsed, result)
+    if rep is None or _locks_again(result):
         return parsed
-    text = result.plan.normalized_text or result.plan.source_text or ""
-    obj = detect_object_count(text)
-    rep = detect_repeat_screws(text, tool_in_plan=_has_tool_action(result))
-    if obj is None and rep is None:
-        return parsed
-    updates: dict[int, dict[str, Any]] = {}
-    if obj is not None:
-        # 沒有明確的「拿取」列就不記（不猜掛在哪一列）
-        actions = {a.action_id: a for a in result.plan.actions}
-        idx = next((i for i, p in enumerate(parsed)
-                    if getattr(actions.get(p.snapshot.get("action_id") or ""), "action_type", None) == "acquire"), None)
-        if idx is not None:
-            updates.setdefault(idx, {})["object_count"] = {"n": obj.n, "evidence": obj.evidence}
-    if rep is not None:
-        fix = _screw_fix_rows(parsed)
-        if len(fix) == 1:
-            updates.setdefault(fix[0], {})["repeat_suggestion"] = {
-                "n": rep.n, "slot": _REPEAT_SLOT, "evidence": rep.evidence, "tool": rep.tool,
-            }
-    if not updates:
-        return parsed
+    (fix,) = _screw_fix_rows(parsed)
+    suggestion = {"n": rep.n, "slot": _REPEAT_SLOT, "evidence": rep.evidence, "tool": rep.tool}
     return [
-        ParsedDraft(item=p.item, candidates=p.candidates, snapshot={**p.snapshot, **updates.get(i, {})})
+        ParsedDraft(item=p.item, candidates=p.candidates, snapshot={**p.snapshot, **({"repeat_suggestion": suggestion} if i == fix else {})})
         for i, p in enumerate(parsed)
     ]
 
 
 def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_quantity: Any) -> list[ParsedDraft]:
     """依 ADR-037 D6 預填數量並在 snapshot 記依據。不改 cycle，只改 content.frequency。純函式。"""
-    from ddm_v2.nlp.quantities import extract_item_counts
+    from ddm_v2.nlp.quantities import MAX_HINT_COUNT, extract_item_counts, lock_counts, object_counts, tool_word
 
     n, valid = _excel_quantity(raw_quantity)
     excel_is_one = valid and n is None and raw_quantity not in (None, "")
@@ -978,16 +994,15 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
     norm = result.plan.normalized_text or ""
     counts = extract_item_counts(norm)  # BL-ENG-29：量詞、兩位數中文數字、英文件數都認得
     actions = {a.action_id: a for a in result.plan.actions}
-    labels = {
-        lb.get("action_id"): lb for lb in ((result.provenance or {}).get("motion_labels") or []) if isinstance(lb, dict)
-    }
+    labels = _motion_labels(result)
     rows = [(p, actions.get(p.snapshot.get("action_id") or "")) for p in parsed]
 
-    def note(rule: str, applied: set[int], reason: str | None, n_value: Any = n) -> list[ParsedDraft]:
+    def note(rule: str, applied: set[int], reason: str | None, n_value: Any = n,
+             withheld: frozenset[int] = frozenset()) -> list[ParsedDraft]:
         out = []
         for i, (p, _a) in enumerate(rows):
             q = {"excel": raw_quantity if n_value is None else n_value, "rule": rule, "applied": i in applied,
-                 "reason": None if i in applied else reason}
+                 "reason": None if i in applied else ocp.SCREW_FIX_REPEAT if i in withheld else reason}
             content = p.item.content
             if i in applied:
                 content = content.model_copy(update={"frequency": float(n)})
@@ -998,12 +1013,12 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
 
     if not valid:
         return note("4", set(), "excel_quantity_invalid", n_value=raw_quantity)
-    # ADR-049 A3：句子寫「一次拿 N 個」（物件數量，不乘工時）或「用工具鎖 N 顆」（建議同一次拿住重複，要 IE 確認）時，
-    # Excel 數量不預填成 frequency，留空交 IE。物件數量與工具鎖附都只在 Excel 數量等於句中 N 時才走這條（不一致仍由規則 4 處理）。
+    # ADR-049 A3：句子寫「一次拿 N 個」（建議這一句做 N 次，要 IE 確認）或「用工具鎖 N 顆」（建議同一次拿住重複，要 IE 確認）時，
+    # Excel 數量不預填成 frequency，留空交 IE。兩者都只在 Excel 數量等於句中 N 時才走這條（不一致仍由規則 4 處理）。
     if n is not None:
-        if any((p.snapshot.get("object_count") or {}).get("n") == n for p in parsed):
+        if any(h.n == n for h in object_counts(norm)):
             return note("5", set(), "object_count_not_frequency")
-        if any((p.snapshot.get("repeat_suggestion") or {}).get("n") == n for p in parsed):
+        if (rep := _repeat_screws(parsed, result)) is not None and rep.n == n:
             return note("5", set(), "repeat_suggested")
     if excel_is_one:
         # Excel 寫 1，句子卻寫了別的數量：數字不一致，交 IE（規則 4）；一致或沒寫就不處理
@@ -1045,10 +1060,22 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
         if len(targets) != 1:
             return note("4", set(), "quantity_target_unclear")
         (target,) = targets
-        return note("1", {i for i, o in enumerate(objects) if o == target}, "not_the_counted_object")
+        applied = {i for i, o in enumerate(objects) if o == target}
+        # 鎖附：N 只乘鎖附那一格，不預填成整句次數（ADR-049、D3-024）；改成建議，等 IE 確認
+        withheld = applied & frozenset(_screw_fix_rows(parsed))
+        out = note("1", applied - withheld, "not_the_counted_object", withheld=withheld)
+        if len(withheld) == 1 and n is not None and n <= MAX_HINT_COUNT and not ocp.by_hand(norm) and not _locks_again(result) \
+                and not any("repeat_suggestion" in p.snapshot for p in out):
+            (i,) = withheld
+            out[i].snapshot["repeat_suggestion"] = {"n": n, "slot": _REPEAT_SLOT, "evidence": hits[0].text,
+                                                    "tool": tool_word(norm)}
+        return out
     if _LOOSE_COUNT.search(norm):
         # 句中有「數字＋量詞」但不是 extract_item_counts 認得的寫法：比不了，不猜
         return note("4", set(), "quantity_target_unclear")
+    if locked := lock_counts(norm):
+        # 「鎖附螺絲*8」：上面的抽取不認得，但句子有寫數量，不是規則 2
+        return note("4", set(), "quantity_target_unclear" if any(h.n == n for h in locked) else "sentence_quantity_differs")
 
     # 規則 2：沒有數量詞＝整句重複
     # ADR-049 A2：所有動作類型都預填「這一句做幾次」（frequency），不寫 repeat_count；拿不準的情況在上面已走規則 4

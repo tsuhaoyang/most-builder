@@ -12,7 +12,8 @@ GET    /api/v2/worksheets/{worksheet_id}/work-rows       步驟 4 統一列表�
 POST   /api/v2/worksheets/{worksheet_id}/work-rows/confirm  確認全部未確認的列並寫入工時表（ADR-041 §1）
 GET    /api/v2/worksheets/{worksheet_id}/rows/{row_id}/events  一列的處理紀錄
 POST   /api/v2/worksheets/{worksheet_id}/rows/{row_id}/review  「已核對」：不認得的代碼人看過了（不必改內容）
-POST   /api/v2/worksheets/{worksheet_id}/rows/{row_id}/dismiss-hint  「略過」數量提示（ADR-049 A4）
+POST   /api/v2/worksheets/{worksheet_id}/rows/{row_id}/dismiss-hint  「略過」提示（ADR-049 A4、2026-12-31 追記）
+POST   /api/v2/worksheets/{worksheet_id}/rows/{row_id}/adopt-object-count  採用「這一句做 N 次」，同一句同一物件的列一起改
 
 寫入檢查（W3，ADR-037 D3）：解析出的草稿不完整、而且 cycle 沒被人補過 → 「確認全部」回 409 `ROWS_BLOCKED`（`parse_incomplete`）；`DRAFT_INCOMPLETE` 只在寫入當下的第二道檢查才會出現。
 過期（ADR-037 D5）：寫入時的草稿若工時表改綁規則版本、或來源 Excel 列變了 → 409 `DRAFT_STALE`，
@@ -41,6 +42,8 @@ from ddm_v2.schemas.v2.wi_draft import (
     DraftObjectOut,
     DraftObjectsOut,
     NotSameIn,
+    ObjectCountAdoptIn,
+    ObjectCountPlanOut,
     RowDismissIn,
     RowEventsOut,
     RowReviewOut,
@@ -502,8 +505,8 @@ async def dismiss_row_hint(
     session: AsyncSession = Depends(get_db_session, scope="function"),
     user: CurrentUser = Depends(require_role("analyst")),
 ) -> RowReviewOut:
-    """「略過」數量提示（ADR-049 A4）：`repeat_suggestion`（用工具鎖 N 顆的重複建議）或 `object_count`（一次拿 N 個）。
-    記進這一列的解析快照，之後不再顯示；不改內容、不算人改過。重複略過不會重複記（`recorded=false`）。"""
+    """「略過」提示（ADR-049 A4、2026-12-31 追記）：`repeat_suggestion`（用工具鎖 N 顆的重複建議）、`object_count`
+    （句子寫了數量，這一列的次數可能少算）或 `multi_pickup`（選了「拿取(收集)」；手動新增的草稿也可以）。記進這一列的解析快照，之後不再顯示；不改內容、不算人改過。重複略過不會重複記（`recorded=false`）。"""
     try:
         recorded = await wr.dismiss_hint(session, worksheet_id, row_id, body.code, actor=user.employee_no)
     except WorksheetNotFound:
@@ -514,6 +517,32 @@ async def dismiss_row_hint(
     except (NotEditable, svc.DraftStateConflict) as exc:
         raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
     return RowReviewOut(row_id=row_id, recorded=recorded)
+
+
+@router.post("/worksheets/{worksheet_id}/rows/{row_id}/adopt-object-count", response_model=ObjectCountPlanOut,
+             dependencies=[Depends(worksheet_access)])
+async def adopt_object_count(
+    worksheet_id: uuid.UUID,
+    row_id: uuid.UUID,
+    body: ObjectCountAdoptIn,
+    session: AsyncSession = Depends(get_db_session, scope="function"),
+    user: CurrentUser = Depends(require_role("analyst")),
+) -> ObjectCountPlanOut:
+    """採用「這一句做 N 次」（ADR-049 2026-12-31 追記）：這一列與同一次解析中同一個物件的草稿列一起改成 N 次，全成或全不成。
+
+    只有清單上這一列帶 `object_count_plan` 時才能採用（條件見 `services/v2/object_count_plan.py`）；拿工具、鎖附、別的物件與認不出物件的列
+    不改，回應逐列說明原因。現在不能採用、凍結版本，或會改的列和 `expected_row_ids` 不同 → 409。"""
+    try:
+        plan = await wr.adopt_object_count(session, worksheet_id, row_id, expected_row_ids=set(body.expected_row_ids),
+                                           actor=user.employee_no)
+    except WorksheetNotFound:
+        raise worksheet_not_found(worksheet_id) from None
+    except wr.RowNotFound:
+        raise NotFoundError("列不存在", detail={"code": ErrorCode.NOT_FOUND, "resource": "row",
+                                               "row_id": str(row_id)}) from None
+    except (NotEditable, svc.DraftStateConflict) as exc:
+        raise ConflictError(str(exc), detail={"code": ErrorCode.CONFLICT}) from None
+    return ObjectCountPlanOut(**wr.plan_json(plan))
 
 
 @router.get("/worksheets/{worksheet_id}/rows/{row_id}/events", response_model=RowEventsOut, dependencies=[Depends(worksheet_access)])

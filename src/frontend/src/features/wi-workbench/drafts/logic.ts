@@ -101,13 +101,26 @@ export function kindMismatches(d: WiDraft): KindMismatch[] {
   })
 }
 
-/** Excel 數量的預填依據（ADR-037 D6；後端 parse_snapshot.quantity）。 */
+/**
+ * Excel 數量的預填依據（ADR-037 D6；後端 parse_snapshot.quantity）。
+ * 「未預填、請由 IE 指定」在人改過次數後不再顯示：沒預填的列解析時一律寫 1，所以現在不是 1 就是人改的（含按「採用」）。
+ * 次數還是 1 時分不出「IE 看過，就是 1 次」與「還沒看」，照樣顯示。鎖附那一格設了重複也不顯示。
+ * 同一句各列合計剛好等於 Excel 數量時照樣顯示：分不出是「N 個各一列」還是「再做一次」。
+ */
 export function quantityNote(d: WiDraft): QuantityNote | null {
   const snap = d.parse_snapshot as { quantity?: QuantityNote } | null | undefined
   const q = snap?.quantity
-  return q && typeof q.rule === 'string' ? q : null
+  if (!q || typeof q.rule !== 'string') return null
+  if (q.applied) return q
+  const done = (contentOf(d).frequency ?? 1) !== 1 || fixRepeat(d) > 1
+  return done ? null : q
 }
 
+/** 鎖附那一格重複幾次；不是鎖附＝1。 */
+const fixRepeat = (d: WiDraft): number => {
+  const x = (contentOf(d).cycle as { x4?: { x_code?: string; repeat_count?: number | null } | null } | null | undefined)?.x4
+  return x?.x_code === 'x_screw_fix' ? x.repeat_count ?? 1 : 1
+}
 
 export function wiGroupTruncated(d: WiDraft): boolean {
   const snap = d.parse_snapshot as { wi_group_truncated?: boolean } | null | undefined
@@ -139,18 +152,26 @@ export function draftAsRow(d: WiDraft): Row {
 }
 
 /**
- * 這個 cycle 有沒有編輯器放不下的內容（載入編輯器再存回會被簡化）。編輯器只支援一個 M 分量、兩個 P 附加。
+ * 這個 cycle 有沒有編輯器放不下的內容（改了格位再存就會被簡化）。編輯器只支援一個 M 分量、兩個 P 附加，
+ * 沒有 M／I 的重複次數，也沒有任何一格的人工指定值（`manual_override`）。草稿與已寫入列的抽屜共用。
  */
 export function editorWouldSimplify(cycle: unknown): boolean {
-  const c = (cycle ?? {}) as { m3?: { m_components?: unknown[] }; p5?: { p_addon_codes?: unknown[] } }
+  type Slot = { m_components?: unknown[]; p_addon_codes?: unknown[]; repeat_count?: number | null; manual_override?: unknown } | null
+  const c = (cycle ?? {}) as Record<string, Slot | undefined>
   return (c.m3?.m_components?.length ?? 0) > 1 || (c.p5?.p_addon_codes?.length ?? 0) > 2
+    || (c.m3?.repeat_count ?? 1) > 1 || (c.i5?.repeat_count ?? 1) > 1
+    || Object.values(c).some(s => s != null && typeof s === 'object' && s.manual_override != null)
 }
 
-/** 比較兩個 cycle 是否相同（忽略 rule_set_code：寫入時一律換成工時表的版本）。 */
+/**
+ * 比較兩個 cycle 是否相同（忽略 rule_set_code：寫入時一律換成工時表的版本；忽略鍵的順序，巢狀的格位內容也要比）。
+ * 不可用 `JSON.stringify(x, 鍵陣列)` 排序：那個陣列會套到每一層，格位裡的值（g_code、repeat_count…）全被濾掉，只改格位會被當成沒改。
+ */
 export function sameCycle(a: unknown, b: unknown): boolean {
   const strip = (x: unknown) => {
     const { rule_set_code: _ignored, ...rest } = (x ?? {}) as Record<string, unknown>
-    return JSON.stringify(rest, Object.keys(rest).sort())
+    return JSON.stringify(rest, (_k, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([p], [q]) => (p < q ? -1 : 1))) : v))
   }
   return strip(a) === strip(b)
 }
@@ -276,8 +297,11 @@ export function isChangedAfterCompute(i: IssueLike): boolean {
   return i.code === 'compute_stale' && !isNeverComputed(i)
 }
 
-/** AI 拆解「需要確認」的提示（ADR-049 D6）：只提示、不擋確認（severity=hint）；人改過內容後端就不再回傳。 */
-export const AI_REVIEW_CODES = ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count'] as const
+/**
+ * 「建議看一下」的提示（ADR-049 D6、A4、2026-12-31 追記）：只提示、不擋確認（severity=hint）。什麼時候消失由後端決定
+ * （前兩個＝人改過內容，repeat_suggestion＝人動過次數，object_count 與 multi_pickup＝看目前內容）。要與後端 `row_checks.AI_REVIEW_CODES` 一致。
+ */
+export const AI_REVIEW_CODES = ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count', 'multi_pickup'] as const
 
 export function isAiReviewRow(r: { issues: readonly IssueLike[] }): boolean {
   return r.issues.some(i => (AI_REVIEW_CODES as readonly string[]).includes(i.code))
@@ -297,25 +321,41 @@ export function repeatSuggestionHint(issues: readonly IssueLike[]): RepeatSugges
   return typeof d.n === 'number' && d.n >= 2 && d.slot === 'x4' ? { n: d.n, slot: 'x4', evidence: typeof d.evidence === 'string' ? d.evidence : '' } : null
 }
 
-/** 「一次拿 N 個」物件數量提示：只顯示，不改任何值。 */
-export function objectCountHint(issues: readonly IssueLike[]): { n: number; evidence: string } | null {
-  const d = (issues.find(x => x.code === 'object_count')?.detail ?? {}) as { n?: unknown; evidence?: unknown }
-  return typeof d.n === 'number' && d.n >= 2 ? { n: d.n, evidence: typeof d.evidence === 'string' ? d.evidence : '' } : null
+/** 這一列的次數可能少算（後端 `object_count`）：說什麼（advice）、為什麼不能採用（reason）都由後端決定；格式不對就當沒有。 */
+export interface ObjectCountHint {
+  n: number | null; advice: string; reason: string | null; screw_fix: boolean; frequency: number; repeat: number; evidence: string[]
 }
+export function objectCountHint(issues: readonly IssueLike[]): ObjectCountHint | null {
+  const d = issues.find(x => x.code === 'object_count')?.detail as ObjectCountHint | undefined
+  return d && typeof d.advice === 'string' && Array.isArray(d.evidence) ? d : null
+}
+
+/** 採用後還要請 IE 看一下的列：鎖附與認不出物件的；拿工具、別的物件不用。 */
+export const needsLook = (r: { reason: string }): boolean => r.reason !== 'tool' && r.reason !== 'different_object'
+
+/** 次數的顯示：去掉浮點誤差與多餘的 0；小於 0.01 的留兩位有效數字，不顯示成 0。 */
+export const decimal = (n: number): string => String(Math.abs(n) < 0.01 ? Number(n.toPrecision(2)) : Math.round(n * 100) / 100)
 
 type DraftContentLike = Record<string, unknown> & { cycle?: Record<string, unknown> | null }
 
-/** 「採用」：把建議那一格（X＝鎖附）的 repeat_count 設成 N，其他不動；之後由後端引擎重算 TMU。那一格沒有 x_code 時原樣回傳。 */
+/** 「採用」：把建議那一格（X＝鎖附）的 repeat_count 設成 N，並把「這一句做幾次」設回 1（兩者會相乘），其他不動；
+ * 之後由後端引擎重算 TMU。那一格沒有 x_code 時原樣回傳。 */
 export function adoptRepeatContent<T extends DraftContentLike>(content: T, hint: RepeatSuggestionHint): T {
   const cycle = (content.cycle ?? {}) as Record<string, unknown>
   const slot = (cycle[hint.slot] ?? {}) as Record<string, unknown>
   if (!slot.x_code) return content  // 那一格沒有選「鎖附」等動作代碼：沒東西可重複，原樣回傳
-  return { ...content, cycle: { ...cycle, [hint.slot]: { ...slot, repeat_count: hint.n } } }
+  return { ...content, frequency: 1, cycle: { ...cycle, [hint.slot]: { ...slot, repeat_count: hint.n } } }
 }
 
-/** 「不採用，改成這一句做 N 次」：只改 frequency（這一句做幾次）。 */
+/** 「這一句做 N 次」：只改 frequency（這一句做幾次）。 */
 export function frequencyContent<T extends DraftContentLike>(content: T, n: number): T {
   return { ...content, frequency: n }
+}
+
+/** 這一句已有不同於 1（預設）也不同於要改成的 n 的次數：回傳它，按鈕文字要寫明會被改掉；否則 null。 */
+export function replacedFrequency(content: DraftContentLike, n: number): number | null {
+  const cur = content.frequency
+  return typeof cur === 'number' && cur !== 1 && cur !== n ? cur : null
 }
 
 /** 畫面上要顯示成標籤的問題：從沒算過的不掛標籤（確認時系統會算，別讓每一列都掛藍標）。 */
@@ -332,7 +372,7 @@ export function isBlockedRow(r: { issues: readonly IssueLike[]; stale_reason?: s
 }
 
 /**
- * 這一列算不算「待處理」＝擋下確認的列（isBlockedRow），或 AI 拆解需要你確認的列（isAiReviewRow，只提示不擋）
+ * 這一列算不算「待處理」＝擋下確認的列（isBlockedRow），或有「建議看一下」提示的列（isAiReviewRow，只提示不擋）
  * （ADR-041 追記 2026-12-30）。「待處理」篩選與組標題徽章用這個。
  * 頁首數字用的是後端 summary.blocked_rows + review_rows，只數草稿的檢查結果；這裡還包含只有 stale_reason 的草稿，
  * 以及有 block 問題的已寫入列，所以篩選的列數可能比頁首多。
@@ -343,6 +383,12 @@ export function isTodoRow(r: { issues: readonly IssueLike[]; stale_reason?: stri
 
 // ── 確認全部被擋（409 ROWS_BLOCKED）的原因摘要 ──
 
+/** 上次計算後的距離狀態（後端 `parse_snapshot.distance.status`；舊快照只有 set_status）。 */
+export function computedDistanceStatus(d: WiDraft): string | null {
+  const s = (d.parse_snapshot as { distance?: { status?: string | null; set_status?: string | null } } | null | undefined)?.distance
+  return s?.status ?? s?.set_status ?? null
+}
+
 export interface BlockedGroup { code: string; ids: string[] }
 /** 擋下的代碼依畫面順序（先擋下後自動）：不認得的代碼排最後、歸成 other。 */
 const BLOCK_ORDER = ['object_not_zoned', 'distance_missing', 'parse_incomplete', 'ai_unknown_code']
@@ -352,14 +398,23 @@ const blockBucket = (code: string) => (BLOCK_ORDER.includes(code) ? code : 'othe
 /**
  * 依「現在重新載入的列」重算被擋摘要：已經不在表上、或這一組的問題已不再擋下的列移出該組，組空了就拿掉。
  * 問題在別處修好（例：到步驟 3 歸了區）後，摘要不會還說「有 N 列」。
+ * 缺距離的列如果還等著重算，重算前不知道好了沒有：先留著（被擋時整筆復原，畫面上只剩「要重算」）；
+ * 人已標「手動」或「此動作無距離」就算處理了（無效的無距離另有 distance_missing 擋下）。
+ * `computedStatus`：草稿 id → 上次計算後的距離狀態（`parse_snapshot.distance.status`）；和現在一樣＝系統標的或還沒人改過，仍要等重算。
  */
 export function pruneBlockedGroups(
   groups: readonly BlockedGroup[],
-  rows: ReadonlyArray<{ id: string; issues: readonly IssueLike[] }>,
+  rows: ReadonlyArray<{ id: string; issues: readonly IssueLike[]; distance_status?: string | null }>,
+  computedStatus: ReadonlyMap<string, string | null> = new Map(),
 ): BlockedGroup[] {
   const byId = new Map(rows.map(r => [r.id, r]))
   return groups
-    .map(g => ({ code: g.code, ids: g.ids.filter(id => byId.get(id)?.issues.some(i => i.severity === 'block' && blockBucket(i.code) === g.code)) }))
+    .map(g => ({ code: g.code, ids: g.ids.filter(id => {
+      const r = byId.get(id)
+      const now = r?.distance_status
+      const waiting = g.code === 'distance_missing' && ((now !== 'manual' && now !== 'not_applicable') || computedStatus.get(id) === now)
+      return r?.issues.some(i => (i.severity === 'block' && blockBucket(i.code) === g.code) || (waiting && i.code === 'compute_stale'))
+    }) }))
     .filter(g => g.ids.length > 0)
 }
 

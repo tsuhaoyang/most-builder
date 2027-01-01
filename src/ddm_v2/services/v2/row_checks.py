@@ -11,8 +11,9 @@
 | `distance_missing` | block | 沒有未歸區的物件、計算也沒過期，但距離狀態為空（算不出或沒算；要人標「手動」或「此動作無距離」）。GM 沒有「到哪裡」時 `field=to_vocab_id`（畫面顯示「待補：到哪裡」，ADR-043 D4）。**GM 缺「到哪裡」又標「此動作無距離」不算標過**（ADR-049 D5／T4：無距離＝真實 A0，手不移動）：同樣回 `field=to_vocab_id`、`reason=to_missing`；CM 原地動作與已有目的地的 GM 照舊可標。草稿存檔不擋，確認寫入與核准才擋（核准 gate 與清單待辦數共用 `no_distance_invalid`／`distance_unmarked_clause`） |
 | `ai_semantic_mismatch` | hint | AI 選的 code 與原句語意不符（規則表 `ai_integration/semantic_guard.py`，初始只有 `m_teartape`）；只提示、不擋確認；人改過就不再顯示（ADR-049 D6） |
 | `ai_possible_duplicate` | hint | 同一句相鄰兩個 motion 內容完全相同；只提示、不刪、不擋確認；人改過就不再顯示（ADR-049 D6） |
-| `repeat_suggestion` | hint | 句子寫「用工具鎖 N 顆」且拆解有一個動作選了「鎖附」（X 格）：建議把那一格重複 N 次（`detail={n, slot, evidence}`）。只提示，採用要人按；人改過或按「略過」就不再顯示（ADR-049 A3／A4） |
-| `object_count` | hint | 句子寫「一次拿 N 個」：物件數量不乘工時（`detail={n, evidence}`）。只提示；人改過或按「知道了」就不再顯示（ADR-049 A3／A4） |
+| `repeat_suggestion` | hint | 句子寫「用工具鎖 N 顆」且拆解有一個動作選了「鎖附」（X 格）：建議把那一格重複 N 次（`detail={n, slot, evidence}`）。只提示，採用要人按；人動過次數或那一格的重複、改選別的動作，或按「略過」就不再顯示（ADR-049 A3／A4、2027-01-01 追記） |
+| `object_count` | hint | 句子寫了數量（「一次拿 N 個」「鎖 N 顆」），而這一列目前的次數可能少算（`detail={n, advice, reason, screw_fix, frequency, repeat, evidence[]}`，判斷在 `object_count_plan`）。看目前內容，不看快照：採用或修改後還沒處理的列會接著提醒，次數對了、人改過次數或按「略過」就消失（ADR-049 2026-12-31、2027-01-01 追記） |
+| `multi_pickup` | hint | G 格選了「拿取(收集)」（`g_pick_collect`，一次拿多個），標準 WI 一次只能拿一個。看目前內容，不看來源：手動新增、人改過的草稿也提示；改選別的動作或按「略過」就不再顯示（ADR-049 2026-12-31 追記） |
 | `compute_stale` | auto | 待確認草稿有位置但沒算過，或上次計算的輸入指紋 ≠ 現在（確認時系統自動重算） |
 
 已寫入的工時表列：`object_not_zoned`、`distance_missing` 只在 `distance_check_required`（經新工作區寫入過）時檢查，
@@ -38,6 +39,7 @@ from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
 from ddm_v2.models.v2.zone import SkuObjectZone
 from ddm_v2.services.v2 import distance_service as dist
+from ddm_v2.services.v2 import object_count_plan as ocp
 
 Severity = Literal["block", "auto", "hint"]
 RowKind = Literal["draft", "row"]
@@ -104,6 +106,10 @@ class RowView:
     human_edited: bool = False
     # 工時表列的 GM／CM（草稿從 `content.cycle.seq` 取）
     seq_kind: str | None = None
+    # 數量提示要的事實（`work_rows_service` 算；沒給＝沒動過、沒有提醒）
+    frequency_touched: bool = False  # 人動過「這一句做幾次」（含採用）
+    fix_repeat_touched: bool = False  # 人動過鎖附那一格的重複次數
+    count_note: dict[str, Any] | None = None  # `object_count` 的 detail（`object_count_plan.Reading.notes`）
 
     def vocab(self, f: str) -> uuid.UUID | None:
         return _uuid(self.content.get(f))
@@ -128,6 +134,7 @@ class CheckContext:
     distance_check_required: bool
     locator: dist.Locator | None = None
     policy_id: uuid.UUID | None = None
+    recomputed: bool = False  # 確認時已經重算過：還是算不出距離的列要擋，不能再等「稍後會重算」
 
     def needs_own_zone(self, vocab_id: uuid.UUID, field: str, seq: str, *, has_from: bool = False) -> bool:
         """這個物件在這一格要不要自己的歸區（ADR-043 D1、D2）。不知道類別（沒有定位器）時保守當成要。
@@ -236,6 +243,11 @@ class AiPossibleDuplicate:
         return Issue(self.code, self.severity, "cycle")
 
 
+def is_screw_fix(content: dict[str, Any] | None) -> bool:
+    """草稿內容的 X 格選了「鎖附」。"""
+    return ocp.Member(uuid.UUID(int=0), content or {}).is_screw_fix
+
+
 def _dismissed(row: RowView, key: str) -> bool:
     return key in ((row.parse_snapshot or {}).get("dismissed") or [])
 
@@ -251,32 +263,56 @@ def _snapshot_suggestion(row: RowView, key: str) -> dict[str, Any] | None:
 class RepeatSuggestion:
     """句子寫「用工具鎖 N 顆」：建議把「鎖附」那一格重複 N 次（ADR-049 A3）。只提示，不擋確認。
 
-    `human_edited`（改了任何欄位，含採用、改成這一句做 N 次）或按過「略過」就不再提示。"""
+    只看「次數或那一格的重複有沒有被人動過」（含採用、改成這一句做 N 次）；改別的欄位不影響。
+    那一格已改選別的動作，或按過「略過」，也不再提示。"""
 
     code, severity = "repeat_suggestion", "hint"
 
     def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
-        if row.kind != "draft" or row.human_edited or _dismissed(row, self.code):
+        if row.kind != "draft" or row.frequency_touched or row.fix_repeat_touched or _dismissed(row, self.code):
             return None
         sug = _snapshot_suggestion(row, "repeat_suggestion")
-        if sug is None or not isinstance(sug.get("slot"), str):
+        if sug is None or not isinstance(sug.get("slot"), str) or not is_screw_fix(row.content):
             return None
         return Issue(self.code, self.severity, "cycle",
                      {"n": sug["n"], "slot": sug["slot"], "evidence": str(sug.get("evidence") or "")[:200]})
 
 
 class ObjectCount:
-    """句子寫「一次拿 N 個」：這是物件數量，不乘工時（ADR-049 A3）。只提示，不擋確認。"""
+    """句子寫了數量，而這一列的次數可能少算（ADR-049 2026-12-31、2027-01-01 追記）。只提示，不擋確認。
+
+    要提醒哪一列、說什麼由 `object_count_plan` 依目前內容算（`RowView.count_note`）；次數對了、人改過次數，或按「略過」就不再顯示。
+    同一列已有 `repeat_suggestion`（說的是同一件事、還帶採用鈕）就不重複。"""
 
     code, severity = "object_count", "hint"
 
     def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
-        if row.kind != "draft" or row.human_edited or _dismissed(row, self.code):
+        if row.kind != "draft" or row.count_note is None or RepeatSuggestion().check(row, ctx) is not None:
             return None
-        sug = _snapshot_suggestion(row, "object_count")
-        if sug is None:
+        return Issue(self.code, self.severity, "cycle" if row.count_note["screw_fix"] else None, row.count_note)
+
+
+G_COLLECT_CODE = "g_pick_collect"  # 「拿取(收集)」：一次拿多個
+
+
+def picks_multiple(content: dict[str, Any] | None) -> bool:
+    """草稿內容的 G 格選了「拿取(收集)」。`content` 是 JSONB，型別不對就當沒有。"""
+    cycle = (content or {}).get("cycle")
+    g2 = cycle.get("g2") if isinstance(cycle, dict) else None
+    return isinstance(g2, dict) and g2.get("g_code") == G_COLLECT_CODE
+
+
+class MultiPickup:
+    """G 格選了「拿取(收集)」：標準 WI 一次只能拿一個，一次抓多個會掉件（ADR-049 2026-12-31 追記）。只提示，不擋確認。
+
+    與 AI 提示不同，**不看 `human_edited`**：問題在目前選的動作本身，人手動選的也要提示。按過「略過」就不再顯示。"""
+
+    code, severity = "multi_pickup", "hint"
+
+    def check(self, row: RowView, ctx: CheckContext) -> Issue | None:
+        if row.kind != "draft" or _dismissed(row, self.code) or not picks_multiple(row.content):
             return None
-        return Issue(self.code, self.severity, None, {"n": sug["n"], "evidence": str(sug.get("evidence") or "")[:200]})
+        return Issue(self.code, self.severity, "cycle")
 
 
 class DistanceMissing:
@@ -294,7 +330,7 @@ class DistanceMissing:
             return Issue(self.code, self.severity, "to_vocab_id", {"reason": "to_missing"})
         if ObjectNotZoned().check(row, ctx) is not None:
             return None  # 先歸區；歸區後重算會補上距離狀態
-        if ComputeStale().check(row, ctx) is not None:
+        if not ctx.recomputed and ComputeStale().check(row, ctx) is not None:
             return None  # 確認時會自動重算，重算後再判斷
         if row.seq == "GM" and row.has_location() and row.vocab("to_vocab_id") is None:
             # 句子沒寫「到哪裡」（AI 推定的位置不採用，ADR-043 D4）：打開「到哪裡」讓人補
@@ -320,7 +356,7 @@ class ComputeStale:
 # 順序＝畫面上的顯示順序（先擋下，再自動，最後提示）
 SPECIFICATIONS: tuple[Specification, ...] = (ParseIncomplete(), AiUnknownCode(), ObjectNotZoned(), DistanceMissing(),
                                             ComputeStale(), AiSemanticMismatch(), AiPossibleDuplicate(), RepeatSuggestion(),
-                                            ObjectCount())
+                                            ObjectCount(), MultiPickup())
 
 
 def checks(row: RowView, ctx: CheckContext, specs: Sequence[Specification] = SPECIFICATIONS) -> list[Issue]:
@@ -331,8 +367,10 @@ def blocking(issues: Iterable[Issue]) -> list[Issue]:
     return [i for i in issues if i.severity == "block"]
 
 
-# AI 拆解「需要你確認」的四種提示（只提示、不擋確認）。前端 `logic.ts` 的 AI_REVIEW_CODES 要與這裡同步。
-AI_REVIEW_CODES = frozenset({"ai_semantic_mismatch", "ai_possible_duplicate", "repeat_suggestion", "object_count"})
+# 「建議看一下」的提示（只提示、不擋確認，算進「待處理」）。名稱沿用 AI_REVIEW，但 `multi_pickup` 也會出現在手動列。
+# 前端 `logic.ts` 的 AI_REVIEW_CODES 要與這裡同步。
+AI_REVIEW_CODES = frozenset({"ai_semantic_mismatch", "ai_possible_duplicate", "repeat_suggestion", "object_count",
+                             "multi_pickup"})
 
 
 def needs_ai_review(issues: Iterable[Issue]) -> bool:
@@ -355,9 +393,17 @@ async def build_context(session: AsyncSession, ws: MostWorksheet, pv: ProcessVer
                         policy_id=policy.id if policy else None)
 
 
+@dataclass(frozen=True)
+class QuantityFacts:
+    frequency_touched: set[uuid.UUID] = dc_field(default_factory=set)
+    fix_repeat_touched: set[uuid.UUID] = dc_field(default_factory=set)
+    notes: dict[uuid.UUID, dict[str, Any]] = dc_field(default_factory=dict)
+
+
 def draft_view(d: WiDraftRow, stages: dict[str, RowStage] | None = None,
-               edited: set[uuid.UUID] | None = None) -> RowView:
-    """`edited`：`substantive_edits` 的結果；沒給時保守當成沒改過（ai_unknown_code 照樣擋）。"""
+               edited: set[uuid.UUID] | None = None, hints: QuantityFacts | None = None) -> RowView:
+    """`edited`：`substantive_edits` 的結果；沒給時保守當成沒改過（ai_unknown_code 照樣擋）。
+    `hints`：數量提示要的事實；只看擋下問題時不必給。"""
     from ddm_v2.services.v2.wi_draft_service import is_unfilled_incomplete
 
     st = stages or {}
@@ -365,14 +411,19 @@ def draft_view(d: WiDraftRow, stages: dict[str, RowStage] | None = None,
     return RowView(id=d.id, kind="draft", status=d.status, content=dict(d.content or {}),
                    parse_snapshot=d.parse_snapshot, unfilled_incomplete=is_unfilled_incomplete(d),
                    compute_fingerprint=comp.fingerprint if comp is not None else None,
-                   human_edited=d.id in (edited or set()))
+                   human_edited=d.id in (edited or set()),
+                   frequency_touched=hints is not None and d.id in hints.frequency_touched,
+                   fix_repeat_touched=hints is not None and d.id in hints.fix_repeat_touched,
+                   count_note=hints.notes.get(d.id) if hints is not None else None)
 
 
-# human_edit 事件改過距離狀態以外的欄位（changes 的鍵）。「已核對」（`work_rows_service.REVIEWED_AI_UNKNOWN_CODE`）
+# human_edit 事件改過距離狀態以外的欄位（changes 的鍵）。按「採用」改次數的（detail.adopted_from，含原列與跟著改的列）不算：
+# 只同意了次數，沒有核對格位（與「略過」一致）。「已核對」（`work_rows_service.REVIEWED_AI_UNKNOWN_CODE`）
 # 也是這種事件：它的鍵不是 distance_status，所以算人處理過；日後若把這裡改成欄位白名單，要把它列進去（有測試擋）
 _SUBSTANTIVE_SQL = text(
     "SELECT DISTINCT e.row_id FROM row_events e WHERE e.worksheet_id = :ws AND e.stage = 'human_edit' "
     "AND e.row_id = ANY(:ids) AND jsonb_typeof(e.changes) = 'object' "
+    "AND NOT jsonb_exists(e.detail, 'adopted_from') "
     "AND EXISTS (SELECT 1 FROM jsonb_object_keys(e.changes) k WHERE k <> 'distance_status')"
 ).bindparams(bindparam("ws", type_=PG_UUID(as_uuid=True)), bindparam("ids", type_=ARRAY(PG_UUID(as_uuid=True))))
 
@@ -383,6 +434,26 @@ async def substantive_edits(session: AsyncSession, worksheet_id: uuid.UUID,
     if not ids:
         return set()
     return set((await session.execute(_SUBSTANTIVE_SQL, {"ws": worksheet_id, "ids": list(ids)})).scalars())
+
+
+# 人動過的「這一句做幾次」與鎖附那一格的重複次數。changes 超過上限時只剩 keys（row_records._bounded）：看不出改了什麼，保守當成動過
+_X4_REPEAT = "coalesce(e.changes -> 'cycle.x4' -> {} ->> 'repeat_count', '1')"
+_QUANTITY_SQL = text(
+    "SELECT e.row_id, bool_or(jsonb_exists(e.changes, 'frequency') OR coalesce(jsonb_exists(e.changes -> 'keys', 'frequency'), false)), "
+    f"bool_or((jsonb_exists(e.changes, 'cycle.x4') AND {_X4_REPEAT.format(0)} <> {_X4_REPEAT.format(1)}) "
+    "OR coalesce(jsonb_exists(e.changes -> 'keys', 'cycle.x4'), false)) "
+    "FROM row_events e WHERE e.worksheet_id = :ws AND e.stage = 'human_edit' AND e.row_id = ANY(:ids) "
+    "AND jsonb_typeof(e.changes) = 'object' GROUP BY e.row_id"
+).bindparams(bindparam("ws", type_=PG_UUID(as_uuid=True)), bindparam("ids", type_=ARRAY(PG_UUID(as_uuid=True))))
+
+
+async def quantity_edits(session: AsyncSession, worksheet_id: uuid.UUID,
+                         ids: Sequence[uuid.UUID]) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """（人動過「這一句做幾次」的列, 人動過鎖附重複次數的列）。看完整歷史，改回原值也算。"""
+    if not ids:
+        return set(), set()
+    rows = (await session.execute(_QUANTITY_SQL, {"ws": worksheet_id, "ids": list(ids)})).all()
+    return {r[0] for r in rows if r[1]}, {r[0] for r in rows if r[2]}
 
 
 async def stages_by_row(session: AsyncSession, worksheet_id: uuid.UUID,
