@@ -1,10 +1,12 @@
 """ADR-049 A3：句中「一次拿 N 個」「用 X 鎖 N 顆」的辨識與 Excel 數量的配合（純函式）。"""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from ddm_v2.nlp.contracts import CycleDraft, ParseRunResult, PlannedAction, RoleValue, SourceRef, WorkInstructionPlan
-from ddm_v2.nlp.quantities import detect_object_count, detect_repeat_screws
+from ddm_v2.nlp.quantities import detect_repeat_screws, lock_counts, object_counts
 from ddm_v2.services.v2.wi_draft_service import apply_excel_quantity, apply_quantity_suggestions, drafts_from_parse
 
 pytestmark = pytest.mark.unit
@@ -14,13 +16,17 @@ CM_FIX = {"seq": "CM", "x4": {"x_code": "x_screw_fix"}}
 CM_OTHER = {"seq": "CM", "x4": {"x_code": "x_press"}}
 
 
+def _first(text):
+    return next(iter(object_counts(text)), None)
+
+
 @pytest.mark.parametrize("text,n", [
     ("Pick up 6 labels at once", 6), ("Grab 3 screws at once", 3), ("Take two screws at a time", 2),
     ("Place 4 screws at once", 4), ("Pick up 5 labels in one go", 5), ("Pick up 4 labels simultaneously", 4),
     ("一次拿 4 個螺絲", 4), ("同時取兩顆螺絲", 2), ("一次拿取12顆", 12), ("6顆一次拿", 6),
 ])
 def test_object_count_hits(text, n):
-    hit = detect_object_count(text)
+    hit = _first(text)
     assert hit is not None and hit.n == n and hit.evidence
 
 
@@ -35,7 +41,62 @@ def test_object_count_hits(text, n):
     "Move 3 seconds at once", "Rotate 4 times at once", "一次拿 2 cm", "2顆一起拿",
 ])
 def test_object_count_misses(text):
-    assert detect_object_count(text) is None
+    assert _first(text) is None
+
+
+@pytest.mark.parametrize("text,ns", [
+    ("不可一次拿 4 個螺絲", []), ("請勿同時取兩顆", []), ("Do not pick up 4 screws at once", []), ("Don't take 4 screws at a time", []),
+    ("禁止一次拿 4 個", []), ("不允許一次拿 4 個", []), ("Never take 4 screws at a time", []), ("must not take 4 screws at a time", []),
+    # 否定只認緊接在前面的明確詞；其他寫法照樣當成數量，由「整句看得懂」擋下採用（test_object_count_plan）
+    ("一次拿 4 個是不允許的", [4]), ("別一次拿 4 個", [4]), ("從禁止區一次拿 4 個", [4]), ("不良品一次拿 4 個", [4]),
+    # 名稱在數量前；讀不出是幾個的是 0
+    ("一次拿螺絲 4 顆", [4]), ("一次拿一打螺絲", [0]), ("一次拿 4~6 個", [0]), ("一次拿三四個", [0]), ("一次拿 120 個", [0]),
+    ("Pick up a pair of screws at once", [0]), ("take a dozen screws at a time", [0]), ("不可一次拿一打", []), ("一次拿一個", []),
+    ("分別一次拿 4 個", [4]), ("從不鏽鋼盒一次拿 4 個", [4]), ("不要掉落，一次拿 4 個", [4]), ("一次拿 4 個，不可掉落", [4]),
+    ("不可一次拿 4 個，一次拿 2 個", [2]), ("一次拿 4 個，一次拿 2 個", [4, 2]), ("4 screws at once, 2 covers at once", [4, 2]),
+])
+def test_negation_and_several_counts(text, ns):
+    assert [h.n for h in object_counts(text)] == ns
+
+
+def test_positions_cover_the_phrase_and_the_number_of_hits_is_capped():
+    text = "拿盤，一次拿 4 個螺絲"
+    (h,) = object_counts(text)
+    assert text[h.start:h.end] == "一次拿 4 個" and text[h.end:] == "螺絲"
+    (h,) = object_counts("Pick up 8 M3 screws at once")
+    assert (h.noun, h.end) == ("M3 screws", 27)
+    assert 1 < len(object_counts("一次拿 4 個，" * 500)) <= 20
+
+
+@pytest.mark.parametrize("text,n,noun", [
+    ("鎖附螺絲 8 顆", 8, "螺絲"), ("鎖附螺絲 x 8", 8, "螺絲"), ("鎖附螺絲於物件上*8次", 8, "螺絲"), ("鎖緊 M3x8 螺絲十二顆", 12, "M3x8 螺絲"),
+    ("鎖上蓋 x 4", 4, "上蓋"),
+])
+def test_lock_count_after_the_name(text, n, noun):
+    (h,) = lock_counts(text)
+    assert (h.n, h.noun, h.end) == (n, noun, len(text))
+
+
+@pytest.mark.parametrize("text", ["鎖附螺絲 M3x8", "鎖附螺絲於 4 個孔", "鎖附螺絲後拿墊片 4 顆", "鎖附螺絲，墊片 4 顆", "鎖附螺絲 x 8 mm", "鎖附螺絲 8 秒"])
+def test_not_a_lock_count(text):
+    assert lock_counts(text) == []
+
+
+def test_long_sentences_are_read_without_quadratic_work():
+    """2000 個中文數字接在「一次拿」後面：每段數字只從頭起算一次（原本每個位置都重掃，時間是長度的平方）。"""
+    from ddm_v2.nlp import quantities as q
+
+    run = "二" * 2000
+    assert [m.start() for m in map(lambda i: q._SOME_ZH.match(run + "個", i), range(2000)) if m] == [0]
+    began = time.perf_counter()
+    for text in ("一次拿" + run, "一次拿" + run + "個螺絲", "一次拿 4 個" * 400, "鎖附螺絲" * 500, "鎖附" + run, "Pick up " + "one " * 500 + "at once"):
+        object_counts(text), lock_counts(text)
+    assert time.perf_counter() - began < 5
+
+
+def test_lock_counts_do_not_need_a_tool_word():
+    assert [h.n for h in lock_counts("拿起子，鎖 8 顆螺絲")] == [8] and [h.n for h in lock_counts("Tighten cover screws x 6")] == [6]
+    assert lock_counts("不可鎖 8 顆") == [] and lock_counts("鎖附螺絲") == []
 
 
 @pytest.mark.parametrize("text,n,tool", [
@@ -91,36 +152,67 @@ def _run(result, qty=None):
     return apply_excel_quantity(parsed, result, qty) if qty is not None else parsed
 
 
-def test_object_count_recorded_on_acquire_row_and_not_prefilled():
-    r = _result("Pick up 6 screws at once", [("move_place", "x"), ("acquire", "screws")], [GM, GM])
-    out = _run(r, 6)
-    assert "object_count" not in out[0].snapshot
-    assert out[1].snapshot["object_count"]["n"] == 6
-    assert [p.item.content.frequency for p in out] == [1, 1]
-    q = out[1].snapshot["quantity"]
-    assert (q["applied"], q["reason"]) == (False, "object_count_not_frequency")
+@pytest.mark.parametrize("text,actions", [
+    ("Pick up 6 screws at once", [("move_place", "x"), ("acquire", "screws")]),
+    ("一次拿 6 個螺絲", [("move_place", "螺絲")]),  # 沒有拿取動作也一樣
+    ("一次拿 6 個螺絲", [("move_place", "螺絲")] * 6 + [("move_place", "治具")]),  # AI 已拆開：再乘就多算
+])
+def test_excel_equal_to_the_at_once_n_is_not_prefilled(text, actions):
+    out = _run(_result(text, actions, [GM] * len(actions)), 6)
+    assert {p.item.content.frequency for p in out} == {1}
+    assert {(p.snapshot["quantity"]["applied"], p.snapshot["quantity"]["reason"]) for p in out} == {(False, "object_count_not_frequency")}
 
 
-def test_object_count_without_excel_only_records():
-    out = _run(_result("一次拿 4 個螺絲", [("acquire", "螺絲")], [GM]))
-    assert out[0].snapshot["object_count"] == {"n": 4, "evidence": "一次拿 4 個"}
-    assert "quantity" not in out[0].snapshot
+def test_a_forbidden_at_once_is_one_at_a_time_so_excel_is_prefilled():
+    out = _run(_result("不可一次拿 4 個螺絲", [("acquire", "螺絲")], [GM]), 4)
+    assert (out[0].item.content.frequency, out[0].snapshot["quantity"]["rule"]) == (4, "1")
 
 
-def test_object_count_without_acquire_row_is_not_recorded():
-    out = _run(_result("一次拿 4 個螺絲", [("move_place", "螺絲")], [GM]))
-    assert all("object_count" not in p.snapshot for p in out)
+def test_a_driver_bit_still_counts_as_a_driver_when_reading_the_sentence():
+    hit = detect_repeat_screws("用起子頭鎖 8 顆")
+    assert hit is not None and hit.n == 8, "用起子頭鎖就是用起子；只有「物件叫起子頭」時才不是工具"
 
 
-def test_object_count_different_excel_is_not_the_rule_5_path():
+def test_excel_that_differs_from_the_at_once_n_is_not_the_rule_5_path():
     """B2：Excel 數量不等於句中 N 時不走規則 5（與 repeat_suggestion 一致）；維持規則 4 或 A2 預填。"""
     out = _run(_result("Pick up 2 screws at once", [("acquire", "screws")], [GM]), 12)
     q = out[0].snapshot["quantity"]
-    assert out[0].snapshot["object_count"]["n"] == 2  # 建議仍記著，只是不擋預填
     assert (out[0].item.content.frequency, q["applied"], q["rule"], q["reason"]) == (1, False, "4", "sentence_quantity_differs")
     out = _run(_result("Grab 2 screws at once, install 12 DIMMs", [("acquire", "screws"), ("move_place", "DIMMs")], [GM, GM]), 12)
     assert all(p.snapshot["quantity"]["rule"] != "5" for p in out)
     assert [p.item.content.frequency for p in out] == [1, 12]  # A2 預填落在放置 DIMMs 那一列
+
+
+# ── 用起子鎖附：Excel 規則 1 不預填整句次數，改成建議（ADR-037 D6、ADR-049）──
+
+@pytest.mark.parametrize("text,objects", [
+    ("拿起子，鎖 8 顆螺絲", ["起子", "螺絲"]), ("用電批安裝 8 顆螺絲", [None, "螺絲"]),
+    ("Pick up the screwdriver, install 8 screws", ["screwdriver", "screws"]),
+])
+def test_excel_is_not_prefilled_on_a_screw_fix_row_driven_by_a_tool(text, objects):
+    out = _run(_result(text, [("acquire", objects[0]), ("process", objects[1])], [GM, CM_FIX]), 8)
+    fix = out[1]
+    assert [p.item.content.frequency for p in out] == [1, 1] and fix.item.content.cycle.x4.repeat_count is None
+    assert fix.snapshot["quantity"] == {"excel": 8, "rule": "1", "applied": False, "reason": "screw_fix_repeat"}
+    assert (fix.snapshot["repeat_suggestion"]["n"], fix.snapshot["repeat_suggestion"]["slot"]) == (8, "x4")
+
+
+def test_excel_on_the_picked_screws_is_still_prefilled_next_to_a_driver_fix():
+    out = _run(_result("拿起子，安裝 8 顆螺絲", [("acquire", "起子"), ("acquire", "螺絲"), ("process", "螺絲")], [GM, GM, CM_FIX]), 8)
+    assert [p.item.content.frequency for p in out] == [1, 8, 1]
+
+
+def test_screw_fix_rows_are_never_prefilled_with_the_whole_sentence_count():
+    """鎖附一律是電動（D3-024）：不看有沒有寫工具；明寫徒手的連建議都不給。"""
+    for text, suggested in (("安裝 8 顆螺絲", True), ("鎖 8 顆螺絲", True), ("徒手鎖 8 顆螺絲", False)):
+        out = _run(_result(text, [("process", "螺絲")], [CM_FIX]), 8)
+        assert (out[0].item.content.frequency, "repeat_suggestion" in out[0].snapshot) == (1, suggested), text
+
+
+def test_two_driver_fix_rows_get_no_single_suggestion():
+    out = _run(_result("拿起子，安裝 8 顆螺絲", [("process", "螺絲")] * 2, [CM_FIX, CM_FIX]), 8)
+    assert [(p.item.content.frequency, p.snapshot["quantity"]["reason"], "repeat_suggestion" in p.snapshot) for p in out] == [
+        (1, "screw_fix_repeat", False)] * 2
 
 
 def test_repeat_suggestion_on_the_screw_fix_row_and_excel_left_blank():
@@ -132,6 +224,28 @@ def test_repeat_suggestion_on_the_screw_fix_row_and_excel_left_blank():
     assert [p.item.content.frequency for p in out] == [1, 1]
     assert out[1].snapshot["quantity"]["reason"] == "repeat_suggested"
     assert out[1].item.content.cycle.x4.repeat_count is None  # 只建議，不套用
+
+
+def test_the_noun_screws_is_not_fastening_again():
+    (out,) = _run(_result("Take the screws, tighten 8 screws with screwdriver", [("process", "螺絲")], [CM_FIX]))
+    assert out.snapshot["repeat_suggestion"]["n"] == 8
+
+
+@pytest.mark.parametrize("text", ["用起子鎖附 12 顆螺絲，鎖緊螺絲", "鎖附 12 顆螺絲，鎖緊螺絲"])
+@pytest.mark.parametrize("excel", [None, 12])
+def test_fastened_again_gets_no_repeat_suggestion(text, excel):
+    """句子又再鎖一次：重複幾次不確定，不記建議（由 `object_count` 請人確認）；Excel 也不預填。"""
+    (out,) = _run(_result(text, [("process", "螺絲")], [CM_FIX]), excel)
+    assert "repeat_suggestion" not in out.snapshot and out.item.content.frequency == 1
+
+
+@pytest.mark.parametrize("text,excel,reason", [
+    ("鎖附螺絲*8", 8, "quantity_target_unclear"), ("鎖附螺絲*8", 4, "sentence_quantity_differs"), ("Tighten screws * 6", 6, "quantity_target_unclear"),
+])
+def test_a_lock_count_written_with_a_star_is_a_quantity_in_the_sentence(text, excel, reason):
+    """句子有寫數量：不是「句子沒寫」的規則 2，不預填到所有列。"""
+    out = _run(_result(text, [("acquire", "螺絲"), ("process", "螺絲")], [GM, CM_FIX]), excel)
+    assert [(p.item.content.frequency, p.snapshot["quantity"]["rule"], p.snapshot["quantity"]["reason"]) for p in out] == [(1, "4", reason)] * 2
 
 
 def test_repeat_suggestion_excel_differs_uses_rule_4():
@@ -157,7 +271,7 @@ def test_no_tool_word_no_suggestion_and_a2_prefill_unchanged():
 def test_install_n_dimms_is_not_object_count_and_prefills_as_before():
     r = _result("Install 12 DIMMs", [("move_place", "DIMMs")], [GM])
     out = _run(r, 12)
-    assert "object_count" not in out[0].snapshot and out[0].item.content.frequency == 12
+    assert out[0].item.content.frequency == 12
 
 
 def test_tool_role_in_plan_enables_suggestion_without_tool_word():

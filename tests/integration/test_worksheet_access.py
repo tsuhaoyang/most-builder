@@ -341,6 +341,25 @@ async def test_unconfirmed_drafts_stay_private_after_approval(client, w):
     assert (await client.get(f"{ws}/drafts", headers=w.a)).json()["items"][0]["id"] == w.draft
 
 
+@pytest.mark.parametrize("path,body", [("dismiss-hint", {"code": "multi_pickup"}),
+                                       ("adopt-object-count", {"expected_row_ids": [str(uuid.uuid4())]})])
+async def test_hint_status_codes_for_people_without_draft_access(client, w, path, body):
+    """「略過」與「採用」：草稿工時表對非擁有者 analyst 與 viewer 是 404；核准後看得到正本，analyst 得 409（凍結）、viewer 得 403，
+    而且都看不出草稿列存不存在。"""
+    def url(row): return f"/api/v2/worksheets/{w.ws}/rows/{row}/{path}"
+    ghost = uuid.uuid4()
+    for h in (w.b, w.v):
+        r = await client.post(url(w.draft), headers=h, json=body)
+        assert r.status_code == 404 and r.json()["error"]["code"] == "NOT_FOUND", r.text
+    assert (await _publish(client, w, w.ap)).status_code == 200
+    for h, status in ((w.b, 409), (w.v, 403)):
+        r, g = [await client.post(url(x), headers=h, json=body) for x in (w.draft, ghost)]
+        assert r.status_code == g.status_code == status and g.json() == r.json(), r.text
+        assert h is w.v or r.json()["error"]["code"] == "CONFLICT", r.text
+    left = (await client.get(f"/api/v2/worksheets/{w.ws}/drafts", headers=w.a)).json()["items"]
+    assert [d["id"] for d in left] == [w.draft] and "dismissed" not in (left[0]["parse_snapshot"] or {})
+
+
 async def test_ai_review_count_is_private_after_approval(client, db_session, w):
     """草稿帶一個 AI 提示、沒有擋下問題：有權者的 `review_rows` 是 1，B（analyst）是 0，`by_code` 也看不到提示代碼。"""
     from ddm_v2.models.v2.wi_draft import WiDraftRow

@@ -38,6 +38,10 @@ export function RowHistory({ worksheetId, rowId }: { worksheetId: string; rowId:
           <span className="text-xs text-slate-500">{t(dynKey(i18n, 'workbench.drawer.outcome', e.outcome))}</span>
           <span className="text-xs text-slate-400">{when(e.occurred_at)}</span>
           <span className="text-xs text-slate-400">{e.actor}</span>
+          {typeof e.detail?.adopted_from === 'string' && (
+            <span className="text-xs text-slate-500" data-testid="row-history-adopted">
+              {t(e.detail.adopted_from === rowId ? 'workbench.drawer.adoptedHere' : 'workbench.drawer.adoptedAlong')}</span>
+          )}
           {e.changes && Object.keys(e.changes).length > 0 && (
             <span className="text-xs text-slate-500">{t('workbench.drawer.changedFields', {
               fields: Object.keys(e.changes).map(f => t(dynKey(i18n, 'workbench.drawer.field', f))).join(', '),

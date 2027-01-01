@@ -255,6 +255,130 @@ async def test_human_set_status_is_kept_and_unassigned_zone_clears_computed_valu
     assert cyc["a0"]["reach_cm"] == 0 and cyc["a0"]["foot_cm"] == 0
 
 
+@pytest.mark.parametrize("touch", ["untouched", "wi_group", "g", "zone_without_recompute"])
+async def test_confirm_blocks_rows_whose_distance_cannot_be_computed(client, db_session, touch):
+    """算過一次、之後改歸區變成算不出來：不管有沒有再動過，確認全部重算後都要擋（之前會寫入缺距離的列）。"""
+    w = await World().build(db_session)
+    gone, fine, na, manual = await _add(client, w.ws_id, [
+        w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj), w.gm(frm=w.v_high, to=w.v_high),
+        {**w.gm(frm=w.v_low, to=w.v_mid), "distance_status": "not_applicable"}, {**w.gm(frm=w.v_low, to=w.v_mid), "distance_status": "manual"}])
+    await _as_parsed(db_session, [gone, fine, na, manual])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    # 「到哪裡」改到最低的區：收回的距離超過門檻，要 IE 決定，系統不標狀態
+    objects = (await client.get(f"/api/v2/worksheets/{w.ws_id}/drafts/objects")).json()["objects"]
+    low = next(o["zone_id"] for o in objects if o["vocab_item_id"] == str(w.v_low.id))
+    r = await client.put(f"/api/v2/worksheets/{w.ws_id}/object-zones",
+                         json={"items": [{"vocab_item_id": str(w.v_mid.id), "zone_id": low}]})
+    assert r.status_code == 200, r.text
+    if touch != "zone_without_recompute":
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        c = (await _drafts(client, w.ws_id))[gone["id"]]["content"]
+        assert c.get("distance_status") is None
+        if touch == "wi_group":
+            c["wi_group"] = "換名稱"
+        elif touch == "g":
+            c["cycle"]["g2"] = {"g_code": "g_pick_collect"}
+        if touch != "untouched":
+            assert (await client.patch(f"/api/v2/worksheet-drafts/{gone['id']}", json={"content": c})).status_code == 200
+    await _confirm_only_blocks(client, w.ws_id, gone["id"])
+    # 補上狀態後可以寫入，其他三列（算得出來、無距離、手動）本來就不受影響
+    c = (await _drafts(client, w.ws_id))[gone["id"]]["content"]
+    assert (await client.patch(f"/api/v2/worksheet-drafts/{gone['id']}", json={"content": {**c, "distance_status": "manual"}})).status_code == 200
+    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1})
+    assert r.status_code == 200, r.text
+
+
+async def _put_zone(client, w, vocab, zone_id):
+    r = await client.put(f"/api/v2/worksheets/{w.ws_id}/object-zones", json={"items": [{"vocab_item_id": str(vocab.id), "zone_id": str(zone_id) if zone_id else None}]})
+    assert r.status_code == 200, r.text
+
+
+async def _edit(client, w, draft_id, **changes):
+    c = (await _drafts(client, w.ws_id))[draft_id]["content"]
+    for k, v in changes.items():
+        if k in ("a3", "a6"):
+            c["cycle"][k] = v
+        else:
+            c[k] = v
+    r = await client.patch(f"/api/v2/worksheet-drafts/{draft_id}", json={"content": c})
+    assert r.status_code == 200, r.text
+
+
+def _lengths(d: dict) -> dict[str, float]:
+    return {k: (d["content"]["cycle"][k].get("reach_cm") or 0) + (d["content"]["cycle"][k].get("foot_cm") or 0) for k in ("a3", "a6")}
+
+
+@pytest.mark.parametrize("parsed", [99, 0], ids=["parsed_99", "parsed_0"])
+@pytest.mark.parametrize("how,after", [
+    ("untouched", "refilled"), ("uncomputable_twice", "refilled"), ("other_field", "refilled"), ("manual_before", "refilled"),
+    ("zero_marked_manual", "kept"), ("zero_marked_no_distance", "kept"), ("typed_5", "typed"),
+])
+async def test_a_slot_the_system_cleared_is_filled_again_once_it_can_be_computed(client, db_session, parsed, how, after):
+    """算得出 → 算不出（系統清成 0）→ 又算得出：系統清的 0 要重新填；人認可的 0、人填的值要留著（再算幾次都一樣）。"""
+    w = await World().build(db_session)
+    content = w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj)
+    for slot in ("a0", "a3", "a6"):
+        content["cycle"][slot] = {"reach_cm": parsed}
+    (d,) = await _add(client, w.ws_id, [content])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    first = (await _drafts(client, w.ws_id))[d["id"]]
+    want = _lengths(first)
+    assert first["content"]["distance_status"] == "confirmed" and min(want.values()) > 0
+    if how == "manual_before":
+        await _edit(client, w, d["id"], distance_status="manual")
+
+    await _put_zone(client, w, w.v_mid, None)  # 「到哪裡」沒有歸區：A3、A6 都算不出來
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert _lengths((await _drafts(client, w.ws_id))[d["id"]]) == {"a3": 0, "a6": 0}
+    if how == "uncomputable_twice":
+        assert (await _compute(client, w.ws_id)).status_code == 200
+    elif how == "other_field":
+        await _edit(client, w, d["id"], wi_group="換名稱")
+    elif how == "zero_marked_manual":
+        await _edit(client, w, d["id"], distance_status="manual")
+        assert (await _compute(client, w.ws_id)).status_code == 200  # 還算不出來時再算一次，也不能忘記是人認可的
+    elif how == "zero_marked_no_distance":
+        await _edit(client, w, d["id"], distance_status="not_applicable")
+    elif how == "typed_5":
+        await _edit(client, w, d["id"], a3={"reach_cm": 5}, a6={"reach_cm": 5})
+
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    for _ in range(3):
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        now = (await _drafts(client, w.ws_id))[d["id"]]
+        assert _lengths(now) == {"refilled": want, "kept": {"a3": 0, "a6": 0}, "typed": {"a3": 5, "a6": 5}}[after]
+    assert now["content"]["distance_status"] == {
+        "manual_before": "manual", "zero_marked_no_distance": "not_applicable"}.get(how, "confirmed" if after == "refilled" else "manual")
+
+
+async def test_saving_another_field_does_not_ask_for_a_recompute(client, db_session):
+    """計算寫 0、存檔讀回 0.0 是同一個值：只改作業名稱不會變成「要重算」；改了輸入才會，重算後消失。"""
+    w = await World().build(db_session)
+    (d,) = await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj)])
+    await _as_parsed(db_session, [d])
+
+    async def stale() -> bool:
+        items = (await client.get(f"/api/v2/worksheets/{w.ws_id}/work-rows")).json()["items"]
+        return "compute_stale" in {i["code"] for i in items[0]["issues"]}
+
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert not await stale()
+    await _edit(client, w, d["id"], wi_group="換名稱")
+    assert not await stale()
+    await _edit(client, w, d["id"], to_vocab_id=str(w.v_low.id))
+    assert await stale()
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert not await stale()
+
+
+async def _confirm_only_blocks(client, ws_id, draft_id):
+    r = await client.post(f"/api/v2/worksheets/{ws_id}/work-rows/confirm", json={"base_revision": 1})
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["detail"]["rows"] == [{"row_id": draft_id, "codes": ["distance_missing"]}]
+    assert {d["status"] for d in (await _drafts(client, ws_id)).values()} == {"pending"}, "整筆不做"
+
+
 async def test_empty_draft_ids_is_rejected(client, db_session):
     w = await World().build(db_session)
     assert (await _compute(client, w.ws_id, draft_ids=[])).status_code == 422

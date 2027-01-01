@@ -208,46 +208,100 @@ def test_ai_hints_ignore_look_alike_codes():
 # ── ADR-049 A3／A4：數量提示（hint，不擋確認）──
 
 def _qty_draft(snapshot, **kw):
-    return _draft(content={"distance_status": "manual"}, parse_snapshot=snapshot, **kw)
+    content = {"distance_status": "manual", "cycle": {"seq": "CM", "x4": {"x_code": "x_screw_fix"}}, **kw.pop("content", {})}
+    return _draft(content=content, parse_snapshot=snapshot, **kw)
+
+
+_NOTE = {"n": 4, "advice": "adopt", "reason": None, "screw_fix": False, "frequency": 1.0, "repeat": 1, "evidence": ["一次拿 4 個"]}
+_REPEAT = {"repeat_suggestion": {"n": 8, "slot": "x4", "evidence": "用起子鎖 8 顆"}}
 
 
 def test_repeat_suggestion_and_object_count_are_hints():
-    snap = {"repeat_suggestion": {"n": 8, "slot": "x4", "evidence": "鎖 8 顆"}, "object_count": {"n": 4, "evidence": "一次拿 4 個"}}
-    issues = rc.checks(_qty_draft(snap), _ctx())
-    assert [(i.code, i.severity) for i in issues] == [("repeat_suggestion", "hint"), ("object_count", "hint")]
-    assert issues[0].detail == {"n": 8, "slot": "x4", "evidence": "鎖 8 顆"}
-    assert issues[1].detail == {"n": 4, "evidence": "一次拿 4 個"}
-    assert rc.blocking(issues) == []
+    issues = rc.checks(_qty_draft(_REPEAT), _ctx())
+    assert [(i.code, i.severity, i.field, i.detail) for i in issues] == [
+        ("repeat_suggestion", "hint", "cycle", {"n": 8, "slot": "x4", "evidence": "用起子鎖 8 顆"})]
+    count = rc.checks(_qty_draft({}, count_note=_NOTE), _ctx())
+    assert [(i.code, i.severity, i.field, i.detail) for i in count] == [("object_count", "hint", None, _NOTE)]
+    assert rc.checks(_qty_draft({}, count_note={**_NOTE, "screw_fix": True}), _ctx())[0].field == "cycle"
+    assert rc.blocking([*issues, *count]) == []
 
 
-def test_quantity_hints_disappear_when_edited_or_dismissed_and_skip_written_rows():
-    snap = {"repeat_suggestion": {"n": 8, "slot": "x4", "evidence": "e"}, "object_count": {"n": 4, "evidence": "e"}}
-    assert codes(_qty_draft(snap, human_edited=True), _ctx()) == []
-    only_repeat = codes(_qty_draft({**snap, "dismissed": ["object_count"]}), _ctx())
-    assert only_repeat == [("repeat_suggestion", "hint")]
-    assert codes(_qty_draft({**snap, "dismissed": ["object_count", "repeat_suggestion"]}), _ctx()) == []
-    written = rc.RowView(id=uuid.uuid4(), kind="row", status="written", content={"distance_status": "manual"}, parse_snapshot=snap)
+def test_repeat_suggestion_only_goes_away_when_the_quantity_itself_was_touched_or_dismissed():
+    hint = [("repeat_suggestion", "hint")]
+    assert codes(_qty_draft(_REPEAT, human_edited=True), _ctx()) == hint, "改了別的欄位不代表看過次數"
+    for gone in ({"frequency_touched": True}, {"fix_repeat_touched": True},
+                 {"content": {"cycle": {"seq": "CM", "x4": {"x_code": "x_press"}}}}):  # 那一格已改選別的動作
+        assert codes(_qty_draft(_REPEAT, **gone), _ctx()) == [], gone
+    assert codes(_qty_draft({**_REPEAT, "dismissed": ["object_count"]}), _ctx()) == hint
+    assert codes(_qty_draft({**_REPEAT, "dismissed": ["repeat_suggestion"]}), _ctx()) == []
+
+
+def test_object_count_does_not_repeat_what_the_repeat_suggestion_says_and_skips_written_rows():
+    assert codes(_qty_draft(_REPEAT, count_note=_NOTE), _ctx()) == [("repeat_suggestion", "hint")]
+    assert codes(_qty_draft(_REPEAT, count_note=_NOTE, frequency_touched=True), _ctx()) == [("object_count", "hint")]
+    written = rc.RowView(id=uuid.uuid4(), kind="row", status="written", content={"distance_status": "manual"}, parse_snapshot=_REPEAT,
+                         count_note=_NOTE)
     assert codes(written, _ctx(required=False)) == []
 
 
-@pytest.mark.parametrize("bad", [{"n": 1}, {"n": "8"}, {"n": True}, {"n": None}, "x", None])
+@pytest.mark.parametrize("bad", [None, "x", 3, {}, {"n": "8"}, {"n": 1}, {"n": True}, {"n": 8}])
 def test_quantity_hints_ignore_malformed_snapshot(bad):
-    assert codes(_qty_draft({"repeat_suggestion": bad, "object_count": bad}), _ctx()) == []
+    assert codes(_qty_draft({"repeat_suggestion": bad}), _ctx()) == []
 
 
-# ── ADR-041 追記 2026-12-30：AI 審核提示算入「待處理」──
+# ── ADR-049 追記 2026-12-31：選了「拿取(收集)」（一次拿多個）──
+
+def _pick(code="g_pick_collect", seq="GM", **kw):
+    return _draft(content={"distance_status": "manual", "cycle": {"seq": seq, "g2": {"g_code": code}}}, **kw)
+
+
+@pytest.mark.parametrize("kw", [
+    {},  # 手動新增：沒有解析快照
+    {"human_edited": True},
+    {"parse_snapshot": {"complete": True, "issues": []}, "human_edited": True},  # AI 列、人改過
+    {"parse_snapshot": {"complete": True, "issues": ["ai_candidate_preview"]}},
+    {"status": "confirmed"},
+    {"seq": "CM"},
+])
+def test_multi_pickup_hint_looks_at_the_current_motion_not_at_who_chose_it(kw):
+    issues = rc.checks(_pick(**kw), _ctx())
+    assert [(i.code, i.severity, i.field) for i in issues] == [("multi_pickup", "hint", "cycle")]
+    assert rc.blocking(issues) == [] and rc.needs_ai_review(issues) is True
+
+
+def test_multi_pickup_goes_away_when_dismissed_or_changed_and_skips_written_rows():
+    assert codes(_pick(parse_snapshot={"dismissed": ["multi_pickup"]}), _ctx()) == []
+    assert codes(_pick(parse_snapshot={"dismissed": ["object_count"]}), _ctx()) == [("multi_pickup", "hint")]
+    for other in ("g_pick_sel", "g_pick_small", "g_grasp", None):
+        assert codes(_pick(other), _ctx()) == [], other
+    written = rc.RowView(id=uuid.uuid4(), kind="row", status="written",
+                         content={"distance_status": "manual", "cycle": {"seq": "GM", "g2": {"g_code": "g_pick_collect"}}})
+    assert codes(written, _ctx(required=False)) == []
+
+
+@pytest.mark.parametrize("cycle", [None, "x", {}, {"g2": None}, {"g2": "g_pick_collect"}, {"g2": {}}])
+def test_multi_pickup_ignores_malformed_cycles(cycle):
+    assert rc.picks_multiple({"cycle": cycle}) is False
+
+
+def test_multi_pickup_and_object_count_can_both_show():
+    row = _pick(count_note=_NOTE)
+    assert codes(row, _ctx()) == [("object_count", "hint"), ("multi_pickup", "hint")]
+
+
+# ── ADR-041 追記 2026-12-30：審核提示算入「待處理」──
 
 _HINT_SNAPSHOTS = {
     "ai_semantic_mismatch": {"issues": ["ai_semantic_mismatch:m_teartape"]},
     "ai_possible_duplicate": {"issues": ["ai_possible_duplicate"]},
     "repeat_suggestion": {"repeat_suggestion": {"n": 8, "slot": "x4", "evidence": "e"}},
-    "object_count": {"object_count": {"n": 4, "evidence": "e"}},
+    "object_count": {},
 }
 
 
 @pytest.mark.parametrize("code", sorted(_HINT_SNAPSHOTS))
 def test_each_ai_hint_alone_needs_review(code):
-    issues = rc.checks(_qty_draft(_HINT_SNAPSHOTS[code]), _ctx())
+    issues = rc.checks(_qty_draft(_HINT_SNAPSHOTS[code], count_note=_NOTE if code == "object_count" else None), _ctx())
     assert [i.code for i in issues] == [code]
     assert rc.needs_ai_review(issues) is True
 

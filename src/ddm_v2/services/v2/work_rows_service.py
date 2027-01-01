@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, get_args
 
@@ -18,9 +20,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ddm_v2.errors.registry import ErrorCode
 from ddm_v2.exceptions import ConflictError
+from ddm_v2.models.v2.vocab import WorkVocabItem
 from ddm_v2.models.v2.wi_draft import WiDraftRow
-from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
+from ddm_v2.models.v2.worksheet import MostCycle, MostWorksheet, ProcessVersion, WiRow
 from ddm_v2.schemas.v2.wi_draft import DismissableHint
+from ddm_v2.services.v2 import object_count_plan as ocp
 from ddm_v2.services.v2 import row_checks as rc
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.wi_draft_service import draft_source_texts
@@ -41,10 +45,17 @@ class NothingToReview(Exception):
 
 
 class NoSuchHint(ConflictError):
-    """這一列沒有這個可略過的數量提示（409，DomainError 家族，由全域處理器轉信封）。"""
+    """這一列沒有這個可略過的提示（409，DomainError 家族，由全域處理器轉信封）。"""
 
     def __init__(self, code: str) -> None:
         super().__init__(f"這一列沒有可略過的提示：{code}", detail={"code": ErrorCode.CONFLICT})
+
+
+class AdoptNotPossible(ConflictError):
+    """不能採用「這一句做 N 次」，或畫面看到的列和現在不同（409）。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, detail={"code": ErrorCode.CONFLICT})
 
 
 # 「已核對」寫進處理紀錄的欄位名：`row_checks.substantive_edits` 把它算成人看過並處理（與改內容同等）
@@ -99,7 +110,7 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID, *, incl
     items: list[dict[str, Any]] = []
     by_code: dict[str, int] = {}
     blocked = 0  # 只數草稿：確認時只檢查未寫入的列
-    review = 0  # 只有 AI 審核提示（不擋確認）、沒有擋下問題的草稿（ADR-041 追記 2026-12-30）
+    review = 0  # 只有審核提示（不擋確認）、沒有擋下問題的草稿（ADR-041 追記 2026-12-30）
 
     def tally(issues: list[rc.Issue], *, draft: bool) -> list[dict[str, Any]]:
         nonlocal blocked, review
@@ -111,6 +122,10 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID, *, incl
             elif rc.needs_ai_review(issues):
                 review += 1
         return [i.as_json() for i in issues]
+
+    written = [(r["source_group_key"], uuid.UUID(r["wi_row_id"]), {**{k: r.get(k) for k in _WRITTEN_FIELDS},
+                                                                  "cycle": (r.get("cycle") or {}).get("slot_inputs")}) for r in read["rows"] if r.get("source_group_key")]
+    sentences = await _load_sentences(session, worksheet_id, drafts, written, {k: s.text for k, s in sources.items()}, ctx)
 
     for r in read["rows"]:
         rid = uuid.UUID(r["wi_row_id"])
@@ -128,8 +143,9 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID, *, incl
         })
     for n, d in enumerate(drafts, start=1):
         c = d.content or {}
-        view = rc.draft_view(d, stages.get(d.id), edited)
+        view = rc.draft_view(d, stages.get(d.id), edited, sentences.facts)
         src = sources[d.id]
+        issues = rc.checks(view, ctx)
         items.append({
             "id": d.id, "kind": "draft", "status": d.status, "position": len(read["rows"]) + n, "hand": c.get("hand"),
             "wi_group": c.get("wi_group"), "narrative": c.get("narrative"), "narrative_en": None,
@@ -140,7 +156,8 @@ async def list_work_rows(session: AsyncSession, worksheet_id: uuid.UUID, *, incl
             # v2_0064：寫入後這三欄原樣進 wi_rows；人工新增沒有原話，也不帶分組鍵
             "source_text": src.text, "source_group_key": d.group_key if src.text else None,
             "source_row_no": src.row_no,
-            "issues": tally(rc.checks(view, ctx), draft=True),
+            "issues": tally(issues, draft=True),
+            "object_count_plan": plan_json(plan) if (plan := sentences.plan_at(d)) is not None else None,
         })
     return {
         "worksheet_id": worksheet_id, "revision_no": int(ws.revision_no or 1),
@@ -178,8 +195,7 @@ async def confirm_all(session: AsyncSession, worksheet_id: uuid.UUID, *, base_re
     if stale:  # 系統自動重算（同一把工時表鎖下）
         await dd.compute_draft_distances(session, worksheet_id, actor=actor, draft_ids=stale)
         drafts = await _open_drafts(session, worksheet_id, lock=True)
-        stages = await rc.stages_by_row(session, worksheet_id, [d.id for d in drafts])
-        ctx = await rc.build_context(session, ws, pv)
+        ctx = replace(await rc.build_context(session, ws, pv), recomputed=True)
     edited = await rc.substantive_edits(session, worksheet_id, [d.id for d in drafts])
     blocked = []
     for d in drafts:
@@ -229,12 +245,14 @@ DISMISSABLE_HINTS: tuple[str, ...] = get_args(DismissableHint)
 
 async def dismiss_hint(session: AsyncSession, worksheet_id: uuid.UUID, row_id: uuid.UUID, code: str, *,
                        actor: str) -> bool:
-    """「略過」數量提示（ADR-049 A4）：把提示代碼記進 `parse_snapshot.dismissed`，之後該列不再顯示這個提示。
+    """「略過」提示（ADR-049 A4、2026-12-31 追記）：把提示代碼記進 `parse_snapshot.dismissed`，之後該列不再顯示這個提示。
 
     與「已核對」（`review_ai_unknown_code`）的差別：略過**不算**人改過內容——不寫 `changes`，所以不會讓
     `ai_unknown_code` 被放行，也不會讓其他提示（`ai_semantic_mismatch` 等）一併消失。處理紀錄只留一筆 detail。
     略過會算「人動過這一列」（`updated_by`）：同一個 Excel 列重新解析時不再取代這一列。
-    回傳 True＝這次新記錄；False＝早已略過（冪等）。只有草稿、且快照真的有這個建議才能略過；沒有該建議 → `NoSuchHint`（409）。
+    回傳 True＝這次新記錄；False＝早已略過（冪等）。只有草稿、且這一列真的有這個提示才能略過；沒有 → `NoSuchHint`（409）。
+    `repeat_suggestion` 看解析快照；`object_count`、`multi_pickup` 看目前內容，所以手動新增的草稿（`parse_snapshot` 為空）也能略過，
+    這時快照只有 `dismissed` 一個鍵（沒有 `cycle_hash`，不會被當成「解析不完整」）。
     """
     from ddm_v2.services.v2 import wi_draft_service as wd
 
@@ -249,11 +267,20 @@ async def dismiss_hint(session: AsyncSession, worksheet_id: uuid.UUID, row_id: u
     if d.status == "committed":
         raise wd.DraftStateConflict("已寫入工時表的列不能略過提示")
     snap = dict(d.parse_snapshot or {})
-    if not isinstance(snap.get(code), dict):
-        raise NoSuchHint(code)
     dismissed = [x for x in (snap.get("dismissed") or []) if isinstance(x, str)]
     if code in dismissed:
         return False
+    if code == rc.MultiPickup.code:
+        present = rc.picks_multiple(d.content)
+    elif code == rc.ObjectCount.code:  # 看同一句所有列目前的次數，不在快照裡
+        ws, pv = await _ws_pv(session, worksheet_id)
+        ctx = await rc.build_context(session, ws, pv)
+        sentences = await _sentences_of(session, worksheet_id, d.group_key, ctx)
+        present = rc.ObjectCount().check(rc.draft_view(d, hints=sentences.facts), ctx) is not None
+    else:
+        present = isinstance(snap.get(code), dict)
+    if not present:
+        raise NoSuchHint(code)
     snap["dismissed"] = [*dismissed, code]
     d.parse_snapshot = snap
     await rr.record(session, row_id=row_id, worksheet_id=worksheet_id, stage="human_edit", outcome="done", actor=actor,
@@ -262,6 +289,155 @@ async def dismiss_hint(session: AsyncSession, worksheet_id: uuid.UUID, row_id: u
     d.updated_by = actor
     d.updated_at = datetime.now(timezone.utc)
     return True
+
+
+_NAMED_FIELDS = ("object_vocab_id", "from_vocab_id", "to_vocab_id", "component_vocab_id")  # 名稱用來看懂句子；第一個是目標物
+_WRITTEN_FIELDS = ("hand", "object_vocab_id", "frequency")
+WrittenRow = tuple[str, uuid.UUID, dict[str, Any]]  # （group_key, id, `ocp.Member.content` 要的欄位）
+
+
+@dataclass(frozen=True)
+class _Sentences:
+    """寫了數量的句子（同一次解析＝同 `group_key`）的判斷結果；沒有數量的句子不在裡面。"""
+
+    plans: dict[str, ocp.Plan]
+    facts: rc.QuantityFacts
+
+    def plan_at(self, d: WiDraftRow) -> ocp.Plan | None:
+        """「採用：這一句做 N 次」會改哪些列；清單預覽與實際採用共用。只有掛採用鈕的那一列有。"""
+        plan = self.plans.get(d.group_key)
+        return plan if plan is not None and plan.origin == d.id else None
+
+
+def plan_json(plan: ocp.Plan) -> dict[str, Any]:
+    return {"n": plan.n, "changed": list(plan.changed),
+            "kept": [{"row_id": i, "reason": why} for i, why in plan.kept.items()]}
+
+
+def _dict(v: Any) -> dict[str, Any]:
+    """快照是 JSONB，型別不可信：不是物件就當空的。"""
+    return v if isinstance(v, dict) else {}
+
+
+async def _load_sentences(session: AsyncSession, worksheet_id: uuid.UUID, drafts: Sequence[WiDraftRow],
+                          written: Iterable[WrittenRow], texts: dict[uuid.UUID, str | None], ctx: rc.CheckContext) -> _Sentences:
+    """先依 `group_key` 建索引，只處理寫了數量的句子；都沒有就不查處理紀錄與詞彙。`drafts`：這些句子未寫入的草稿。"""
+    by_key: dict[str, list[WiDraftRow]] = {}
+    for d in drafts:
+        by_key.setdefault(d.group_key, []).append(d)
+    text_of = {key: next((t for d in ds if (t := texts.get(d.id))), "") for key, ds in by_key.items()}
+    quantity = {d.id: _dict(_dict(d.parse_snapshot).get("quantity")) for d in drafts}
+    withheld = {d.group_key for d in drafts if quantity[d.id].get("reason") == ocp.SCREW_FIX_REPEAT}
+    wordings = {key: ocp.Wording(text) for key, text in text_of.items()}  # 一次清單每句只判讀一次
+    wanted = {key for key, ds in by_key.items()
+              if key in withheld or any(isinstance(_dict(d.parse_snapshot).get(rc.RepeatSuggestion.code), dict) for d in ds)
+              or wordings[key].hits}
+    group = [d for d in drafts if d.group_key in wanted]
+    freq, repeat = await rc.quantity_edits(session, worksheet_id, [d.id for d in group])
+    done: dict[str, list[WrittenRow]] = {}
+    for r in written:
+        if r[0] in wanted:
+            done.setdefault(r[0], []).append(r)
+    names = await _vocab_names(session, [_dict(d.content).get(f) for d in group for f in _NAMED_FIELDS]
+                               + [r[2]["object_vocab_id"] for rs in done.values() for r in rs], ctx)
+
+    def named(content: dict[str, Any], snap: dict[str, Any], f: str) -> tuple[str, ...]:
+        """詞彙的名稱，加上解析時的文字（連到的詞彙沒被人換掉才算；類別放不下而沒連的，文字仍看得出是什麼）。"""
+        oid = str(content.get(f) or "")
+        seen = _dict(_dict(snap.get("objects")).get(f)) if oid else _dict(_dict(snap.get("kind_mismatch")).get(f.removesuffix("_vocab_id")))
+        said = seen.get("text") if not oid or seen.get("vocab_id") == oid else None
+        return ocp.names_of([*names.get(oid, ()), said])
+
+    def of_draft(d: WiDraftRow) -> ocp.Member:
+        c, snap = _dict(d.content), _dict(d.parse_snapshot)
+        # 鎖附的建議（`repeat_suggestion`）說的是同一件事：略過它也算看過
+        skips = {rc.ObjectCount.code, *([rc.RepeatSuggestion.code] if rc.is_screw_fix(c) else [])}
+        dismissed = snap.get("dismissed")
+        return ocp.Member(d.id, c, frequency_touched=d.id in freq, repeat_touched=d.id in repeat,
+                          dismissed=isinstance(dismissed, list) and any(x in skips for x in dismissed if isinstance(x, str)),
+                          names=named(c, snap, "object_vocab_id"),
+                          other_names=tuple(n for f in _NAMED_FIELDS[1:] for n in named(c, snap, f)))
+
+    plans, notes = {}, {}
+    for key in wanted:
+        members = [*(ocp.Member(r[1], r[2], written=True, names=ocp.names_of(names.get(str(r[2]["object_vocab_id"] or ""), ())))
+                     for r in done.get(key, ())), *(of_draft(d) for d in by_key[key])]
+        reading = ocp.read(members, wordings[key], excel=next((q["excel"] for d in by_key[key] if "excel" in (q := quantity[d.id])), None),
+                           withheld=key in withheld, canonical=ctx.locator.canonical if ctx.locator else lambda v: v,
+                           kind_of=ctx.locator.kind_of if ctx.locator else lambda _v: None)
+        notes.update(reading.notes)
+        if reading.plan is not None:
+            plans[key] = reading.plan
+    return _Sentences(plans, rc.QuantityFacts(freq, repeat, notes))
+
+
+async def _vocab_names(session: AsyncSession, ids: Iterable[Any], ctx: rc.CheckContext) -> dict[str, tuple[str, ...]]:
+    """詞彙的中英名稱（合併過的連保留者的名稱一起算）。"""
+    canon = ctx.locator.canonical if ctx.locator is not None else lambda v: v
+    want = {uuid.UUID(str(i)) for i in ids if i}
+    if not want:
+        return {}
+    rows = {r.id: (r.name_zh, r.name_en) for r in (await session.execute(
+        select(WorkVocabItem.id, WorkVocabItem.name_zh, WorkVocabItem.name_en)
+        .where(WorkVocabItem.id.in_(want | {canon(v) for v in want})))).all()}
+    return {str(v): tuple(x for i in (v, canon(v)) for x in rows.get(i, ()) if x) for v in want}
+
+
+async def _sentences_of(session: AsyncSession, worksheet_id: uuid.UUID, group_key: str, ctx: rc.CheckContext) -> _Sentences:
+    """一句：同一份工時表、同 `group_key` 的全部列（含已寫入）。"""
+    group = list((await session.execute(_open_group(worksheet_id, group_key))).scalars())
+    written = [(group_key, r.id, {"hand": r.hand, "object_vocab_id": r.object_vocab_id, "frequency": r.frequency, "cycle": r.slot_inputs})
+               for r in (await session.execute(
+                   select(WiRow.id, WiRow.hand, WiRow.object_vocab_id, WiRow.frequency, MostCycle.slot_inputs)
+                   .outerjoin(MostCycle, MostCycle.wi_row_id == WiRow.id)
+                   .where(WiRow.worksheet_id == worksheet_id, WiRow.source_group_key == group_key).order_by(WiRow.seq_no))).all()]
+    texts = {k: s.text for k, s in (await draft_source_texts(session, group)).items()}
+    return await _load_sentences(session, worksheet_id, group, written, texts, ctx)
+
+
+def _open_group(worksheet_id: uuid.UUID, group_key: str) -> Any:
+    return (select(WiDraftRow).where(WiDraftRow.worksheet_id == worksheet_id, WiDraftRow.group_key == group_key,
+                                     WiDraftRow.status.in_(OPEN_STATUSES))
+            .order_by(WiDraftRow.sort_order, WiDraftRow.order_in_group, WiDraftRow.created_at, WiDraftRow.id))
+
+
+async def adopt_object_count(session: AsyncSession, worksheet_id: uuid.UUID, row_id: uuid.UUID, *,
+                             expected_row_ids: set[uuid.UUID], actor: str) -> ocp.Plan:
+    """採用「這一句做 N 次」：原列與同一次解析中同一個物件的草稿列一起改（規則見 `object_count_plan`）。
+
+    N 由後端從這一句的原話讀出來，不由前端指定。`expected_row_ids`＝畫面上說會改的列；與現在算出來的不同（別人剛改過）→ 409，一列都不改。
+    全部在呼叫端的同一個交易：任何一列失敗就整筆回滾。先鎖工時表、再依固定順序鎖草稿（同 `confirm_all`）；工時表用
+    NO KEY UPDATE：與確認、解析寫入互斥，但不擋單列修改寫處理紀錄時的外鍵檢查，避免互等。
+    """
+    from ddm_v2.services.v2 import wi_draft_service as wd
+
+    ws = (await session.execute(select(MostWorksheet).where(MostWorksheet.id == worksheet_id)
+                                .with_for_update(key_share=True).execution_options(populate_existing=True))
+          ).scalar_one_or_none()
+    if ws is None:
+        raise WorksheetNotFound(str(worksheet_id))
+    await wd.get_editable_worksheet(session, worksheet_id)  # 凍結 → NotEditable
+    origin = await session.get(WiDraftRow, row_id)
+    if origin is None or origin.worksheet_id != worksheet_id:
+        raise RowNotFound(f"{worksheet_id}/{row_id}")
+    group = list((await session.execute(_open_group(worksheet_id, origin.group_key).with_for_update()
+                                        .execution_options(populate_existing=True))).scalars())
+    if row_id not in {d.id for d in group}:
+        raise wd.DraftStateConflict("已寫入工時表的列不能採用建議")
+    _ws, pv = await _ws_pv(session, worksheet_id)
+    await session.refresh(pv)
+    await wd.get_editable_worksheet(session, worksheet_id)  # 拿到列鎖後再看一次：並行核准時前一次檢查可能已過期
+    ctx = await rc.build_context(session, ws, pv)
+    plan = (await _sentences_of(session, worksheet_id, origin.group_key, ctx)).plan_at(origin)
+    if plan is None:
+        raise AdoptNotPossible("這一列現在沒有可以直接採用的次數；請看這一列的說明後自行修改")
+    if set(plan.changed) != expected_row_ids:
+        raise AdoptNotPossible("這一句的列剛有變動，請看過最新內容後再採用")
+    for d in group:
+        if d.id in plan.changed:
+            await wd.set_frequency(session, d, plan.n, actor=actor, adopted_from=row_id)
+    await session.flush()
+    return plan
 
 
 async def row_events(session: AsyncSession, worksheet_id: uuid.UUID, row_id: uuid.UUID, *,

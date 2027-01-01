@@ -4,6 +4,9 @@
 // 這些是模組層級的純函式、拿不到 `useTranslation()`，但呼叫端都是元件的 render
 // 路徑，語言切換時會跟著重繪。
 import i18n from '../../shared/i18n/i18n'
+/** G 格「拿取(收集)」＝一次拿多個；標準 WI 一次只能拿一個，選了要提醒（ADR-049 2026-12-31 追記；後端同名常數在 row_checks.py）。 */
+export const G_COLLECT_CODE = 'g_pick_collect'
+
 export interface ASlot { reach: number; twist: number; foot: number }
 export type CycleSeq = 'GM' | 'CM'
 

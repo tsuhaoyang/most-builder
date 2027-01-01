@@ -2,40 +2,37 @@
 // 內容分頁：動作語句（原文）、交錯句型列（含 MI 語句預覽、使用手、頻率、TMU）、作業名稱、距離狀態。
 // 「處理紀錄」分頁列出這一列的歷史。上一列／下一列直接切換；有未套用的修改時先問。
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { useActiveRuleSet } from '../../../shared/api/useActiveRuleSet'
 import { useRuleSetOptions, useVocab } from '../api'
-import { buildPayload, defaultCycle, payloadToState, type CycleState } from '../cycle'
-import { usePatchDraft, useDrafts, type WiDraft, type WiDraftContent } from '../drafts/api'
+import { buildPayload, defaultCycle, payloadToState } from '../cycle'
+import { useComputingDistances, usePatchDraft, usePatchingDraft, useDrafts, type WiDraft, type WiDraftContent } from '../drafts/api'
 import { useReviewRow, useWorkRows } from '../drafts/workRowsApi'
-import { canMarkNoDistance, contentOf, editorContent, editorWouldSimplify } from '../drafts/logic'
+import { canMarkNoDistance, contentOf, editorContent, editorWouldSimplify, sameCycle } from '../drafts/logic'
 import { CycleEditor } from '../editor/CycleEditor'
 import { RowDrawer } from './RowDrawer'
 import { SourceText } from './SourceText'
 import { RowHistory, rowEventsKey } from './RowHistory'
+import { ConflictNote, useRowForm, type DistanceChoice, type RowForm } from './useRowForm'
 
-type DistanceChoice = '' | 'manual' | 'not_applicable' | 'confirmed'
+const EMPTY = defaultCycle()
 
-function stateOf(d: WiDraft): CycleState {
+/** 草稿 → 抽屜的欄位。 */
+function formOf(d: WiDraft): RowForm {
   const c: WiDraftContent = contentOf(d)
   const loaded = payloadToState((c.cycle ?? {}) as Record<string, unknown>)
   return {
-    ...loaded,
-    handCode: c.hand ?? 'RH',
-    freq: c.frequency ?? 1,
-    nv: { ...loaded.nv, obj: c.object_vocab_id ?? '', from: c.from_vocab_id ?? '', to: c.to_vocab_id ?? '',
-      component: c.component_vocab_id ?? '' },
+    id: d.id, wiGroup: c.wi_group ?? '', distance: (c.distance_status ?? '') as DistanceChoice,
+    cur: {
+      ...loaded,
+      handCode: c.hand ?? 'RH',
+      freq: c.frequency ?? 1,
+      nv: { ...loaded.nv, obj: c.object_vocab_id ?? '', from: c.from_vocab_id ?? '', to: c.to_vocab_id ?? '',
+        component: c.component_vocab_id ?? '' },
+    },
   }
-}
-
-/** 抽屜內容 → 要送出的草稿內容（手填與抽屜同一套轉換；沒動格位就原封保留草稿的 cycle）。 */
-function contentFor(cur: CycleState, wiGroup: string, distance: DistanceChoice, base: WiDraftContent,
-  roundTrip: unknown, ruleSetCode: string): WiDraftContent {
-  const c = editorContent({ cycle: buildPayload(cur, ruleSetCode), handCode: cur.handCode, freq: cur.freq, nv: cur.nv,
-    wiGroup, base, baseRoundTrip: roundTrip })
-  return { ...c, distance_status: (distance || null) as WiDraftContent['distance_status'] }
 }
 
 export interface DraftDrawerProps {
@@ -46,56 +43,59 @@ export interface DraftDrawerProps {
   editable: boolean
   onNavigate: (id: string) => void
   onClose: () => void
-  /** 有沒有未套用的修改（從表上點別列「編輯」時，呼叫端據此先問） */
-  onDirtyChange?: (dirty: boolean) => void
+  /** 離開這一列前要先問的話（沒有未套用的修改就是 null）；從表上點別列「編輯」時由呼叫端問 */
+  onLeaveAskChange?: (ask: string | null) => void
+  /** 送出失敗，但使用者已經換到別列或關掉抽屜：由外層顯示 */
+  onApplyFailed: (failure: { id: string; position: string; reason: string }) => void
 }
 
-export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate, onClose, onDirtyChange }: DraftDrawerProps) {
+export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate, onClose, onLeaveAskChange, onApplyFailed }: DraftDrawerProps) {
   const { t, i18n } = useTranslation()
   const active = useActiveRuleSet()
   const { data: opts } = useRuleSetOptions(active.data?.code)
   const { data: vocab = [] } = useVocab()
-  const { data } = useDrafts(worksheetId, editable)
+  const { data, isRefetchError, refetch } = useDrafts(worksheetId, editable)
   const patch = usePatchDraft(worksheetId)
+  const saving = usePatchingDraft(worksheetId, draftId)
   const review = useReviewRow(worksheetId)
   const { data: workRows } = useWorkRows(worksheetId, editable)
   const qc = useQueryClient()
   const draft = useMemo(() => (data?.items ?? []).find(d => d.id === draftId) ?? null, [data, draftId])
 
-  const [cur, setCur] = useState<CycleState>(defaultCycle())
-  const [roundTrip, setRoundTrip] = useState<unknown>(undefined)
-  const [wiGroup, setWiGroup] = useState('')
-  const [distance, setDistance] = useState<DistanceChoice>('')
+  const latest = useMemo(() => (draft ? formOf(draft) : null), [draft])
+  const { form, dirty, conflicts, load, setCur, edit, resolve } = useRowForm(latest)
+  const cur = form?.cur ?? EMPTY
+  const wiGroup = form?.wiGroup ?? ''
+  const distance = form?.distance ?? ''
+  const computing = useComputingDistances(worksheetId)
   const [tmu, setTmu] = useState<number | null>(null)
   const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
-  const [loadedId, setLoadedId] = useState<string | null>(null)
-  // 剛載入時的內容（同一套轉換算出來）：拿來判斷「有沒有改」，不受欄位順序與空值正規化影響
-  const [baseline, setBaseline] = useState<string | null>(null)
-  const [msgFor, setMsgFor] = useState<string | null>(null)
-
-  // 換列（或第一次拿到資料）時才載入；同一列資料重讀不蓋掉使用者正在改的內容
-  useEffect(() => {
-    if (!draft || !opts || loadedId === draft.id) return
-    const s = stateOf(draft)
-    const c = contentOf(draft)
-    const rt = buildPayload(s, opts.code)
-    const dist = (c.distance_status ?? '') as DistanceChoice
-    setCur(s)
-    setTmu(null)  // 等這一列的試算回來才能套用
-    setRoundTrip(rt)
-    setWiGroup(c.wi_group ?? '')
-    setDistance(dist)
-    setBaseline(JSON.stringify(contentFor(s, c.wi_group ?? '', dist, c, rt, opts.code)))
-    if (msgFor !== draft.id) setMsg(null)  // 換列才清訊息；套用後重新載入同一列時保留「已更新」
-    setLoadedId(draft.id)
-  }, [draft, opts, loadedId, msgFor])
+  // 送出的結果只在還停在那一列時顯示；已經換列或關掉抽屜時，失敗要由外層說（送出期間可以離開）
+  const position = String(workRows?.items.find(r => r.id === draftId)?.position ?? '?')
+  const shown = useRef<string | null>(draftId)
+  useEffect(() => { shown.current = draftId; return () => { shown.current = null } }, [draftId])
+  const say = (id: string, m: { text: string; kind: 'ok' | 'err' }) => {
+    if (shown.current === id) setMsg(m)
+    else if (m.kind === 'err') onApplyFailed({ id, position, reason: m.text })
+  }
+  useEffect(() => { setMsg(null) }, [draftId])
 
   const base = draft ? contentOf(draft) : null
-  const next = useMemo(() => (opts && base ? contentFor(cur, wiGroup, distance, base, roundTrip, opts.code) : null),
-    [opts, base, cur, wiGroup, roundTrip, distance])
   const noDistanceOk = canMarkNoDistance({ seq: cur.seq, to: cur.nv.to })
-  const dirty = !!next && baseline !== null && JSON.stringify(next) !== baseline
-  useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
+  // 沒動格位就不必等試算（內容原封保留）；動了格位要等這一次的結果，不能用上一次的
+  const payload = opts ? buildPayload(cur, opts.code) : null
+  const payloadKey = JSON.stringify(payload)
+  useEffect(() => { setTmu(null) }, [payloadKey])
+  const roundTrip = opts && latest ? buildPayload(latest.cur, opts.code) : undefined
+  const cycleChanged = !!payload && !sameCycle(payload, roundTrip)
+  const ask = dirty ? t(saving ? 'workbench.drawer.leaveSavingConfirm' : 'workbench.drawer.discardConfirm') : null
+  useEffect(() => { onLeaveAskChange?.(ask) }, [ask, onLeaveAskChange])
+
+  const committed = draft?.status === 'committed'
+  const canEdit = editable && !committed
+  // 重算距離時（含清單重讀完成前）手上的內容是舊的，先不能套用；重讀失敗也一樣
+  const waiting = computing || isRefetchError
+  const canApply = canEdit && !saving && (tmu != null || !cycleChanged) && dirty && !conflicts.length && !waiting
 
   // 只在畫面上還在、未寫入的列之間切換（點開後才被刪掉或寫入的跳過）
   const existing = new Set((data?.items ?? []).filter(d => d.status !== 'committed').map(d => d.id))
@@ -103,24 +103,24 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   const idx = live.indexOf(draftId)
   const go = (id: string | undefined) => {
     if (!id) return
-    if (dirty && !window.confirm(t('workbench.drawer.discardConfirm'))) return
+    if (ask && !window.confirm(ask)) return
     onNavigate(id)
   }
   const close = () => {
-    if (dirty && !window.confirm(t('workbench.drawer.discardConfirm'))) return
+    if (ask && !window.confirm(ask)) return
     onClose()
   }
   async function apply() {
-    if (!next || !draft) return
+    if (!canApply || !draft || !payload) return
     setMsg(null)
+    const content = { ...editorContent({ cycle: payload, handCode: cur.handCode, freq: cur.freq, nv: cur.nv, wiGroup, base, baseRoundTrip: roundTrip }),
+      distance_status: (distance || null) as WiDraftContent['distance_status'] }
     try {
-      await patch.mutateAsync({ id: draft.id, content: next })
-      setMsgFor(draft.id)
-      setMsg({ text: t('workbench.drafts.updated'), kind: 'ok' })
+      load(formOf(await patch.mutateAsync({ id: draft.id, content })))  // 以後端回來的內容重新載入（送出期間欄位鎖住，不會丟掉新的輸入）
+      say(draft.id, { text: t('workbench.drafts.updated'), kind: 'ok' })
       qc.invalidateQueries({ queryKey: rowEventsKey(worksheetId, draft.id) })
-      setLoadedId(null)  // 以後端回來的內容重新載入
     } catch (e) {
-      setMsg({ text: resolveErrorMessage(e, i18n), kind: 'err' })
+      say(draft.id, { text: resolveErrorMessage(e, i18n), kind: 'err' })
     }
   }
 
@@ -131,27 +131,24 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
     setMsg(null)
     try {
       await review.mutateAsync(draft.id)
-      setMsgFor(draft.id)
-      setMsg({ text: t('workbench.drawer.reviewed'), kind: 'ok' })
+      say(draft.id, { text: t('workbench.drawer.reviewed'), kind: 'ok' })
     } catch (e) {
-      setMsg({ text: resolveErrorMessage(e, i18n), kind: 'err' })
+      say(draft.id, { text: resolveErrorMessage(e, i18n), kind: 'err' })
     }
   }
 
-  const title = t('workbench.drawer.titleDraft', { n: idx >= 0 ? idx + 1 : '?' })
+  const title = t('workbench.drawer.titleDraft', { n: position })
   if (data && !draft) {
     // 抽屜開著時這列被刪掉或已寫入工時表
     return <RowDrawer title={title} onClose={onClose} tabs={[{ key: 'content', label: t('workbench.drawer.tabContent'),
       content: <p className="text-sm text-slate-500" data-testid="drawer-gone">{t('workbench.drawer.gone')}</p> }]} />
   }
-  if (!draft || !opts) {
+  if (!draft || !opts || !form) {
     return <RowDrawer title={title} onClose={onClose} tabs={[{ key: 'content', label: t('workbench.drawer.tabContent'),
       content: <p className="text-sm text-slate-500">{t('workbench.drawer.loading')}</p> }]} />
   }
-  const committed = draft.status === 'committed'
-  const canApply = editable && !committed && tmu != null && dirty && !patch.isPending
   const content = (
-    <div className="space-y-3">
+    <fieldset className="space-y-3" disabled={saving}>{/* 送出期間鎖住全部欄位，不會丟掉新的輸入 */}
       <SourceText text={draft.source_text} rowNo={draft.source_row_no} />
       <div>
         <div className="text-xs text-slate-500">{t('workbench.drawer.original')}</div>
@@ -168,21 +165,21 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
             disabled={review.isPending} onClick={markReviewed} data-testid="drawer-review">{t('workbench.drawer.reviewButton')}</button>
         </div>
       )}
-      <CycleEditor cur={cur} setCur={setCur} opts={opts} vocab={vocab} editable={editable && !committed}
+      <CycleEditor cur={cur} setCur={setCur} opts={opts} vocab={vocab} editable={canEdit}
         onTmu={v => setTmu(v)} />
       <div className="flex flex-wrap items-center gap-3 border-t pt-2 text-sm">
         <label className="flex items-center gap-1">
           <span className="text-slate-500">{t('workbench.wiEditor.jobLabel')}</span>
-          <input className="w-48 rounded border px-1 py-0.5" value={wiGroup} maxLength={200} disabled={!editable || committed}
-            data-testid="drawer-wi-group" onChange={e => setWiGroup(e.target.value)}
+          <input className="w-48 rounded border px-1 py-0.5" value={wiGroup} maxLength={200} disabled={!canEdit}
+            data-testid="drawer-wi-group" onChange={e => edit({ wiGroup: e.target.value })}
             placeholder={t('workbench.wiEditor.jobPlaceholder')} />
         </label>
         <label className="flex items-center gap-1">
           <span className="text-slate-500">{t('workbench.drawer.distance')}</span>
-          <select className="rounded border px-1 py-0.5" value={distance} disabled={!editable || committed}
-            data-testid="drawer-distance" onChange={e => setDistance(e.target.value as DistanceChoice)}>
+          <select className="rounded border px-1 py-0.5" value={distance} disabled={!canEdit}
+            data-testid="drawer-distance" onChange={e => edit({ distance: e.target.value as DistanceChoice })}>
             <option value="">{t('workbench.drawer.distanceNone')}</option>
-            {distance === 'confirmed' && <option value="confirmed">{t('workbench.drawer.distanceConfirmed')}</option>}
+            {latest?.distance === 'confirmed' && <option value="confirmed">{t('workbench.drawer.distanceConfirmed')}</option>}
             <option value="manual">{t('workbench.drawer.distanceManual')}</option>
             <option value="not_applicable" disabled={!noDistanceOk} title={t('workbench.drawer.distanceNotApplicableTitle')}
               data-testid="drawer-distance-na">{t('workbench.drawer.distanceNotApplicable')}</option>
@@ -193,9 +190,14 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
         {!noDistanceOk && distance !== 'not_applicable'
           && <p className="basis-full text-xs text-amber-800" data-testid="drawer-no-distance-blocked">{t('workbench.drawer.noDistanceBlocked')}</p>}
       </div>
+      <ConflictNote conflicts={conflicts} resolve={resolve} />
+      {waiting && (dirty || !computing) && <p className="text-xs text-amber-700" data-testid="drawer-waiting">
+        {t(computing ? 'workbench.drawer.waitCompute' : 'workbench.drawer.waitFailed')}
+        {!computing && <button type="button" className="ml-2 rounded border border-amber-400 bg-white px-2 py-0.5" data-testid="drawer-reload"
+          onClick={() => void refetch()}>{t('workbench.drafts.reload')}</button>}</p>}
       {msg && <p role="status" data-testid="drawer-msg"
         className={`text-xs ${msg.kind === 'ok' ? 'text-emerald-700' : 'text-red-600'}`}>{msg.text}</p>}
-    </div>
+    </fieldset>
   )
   return (
     <RowDrawer

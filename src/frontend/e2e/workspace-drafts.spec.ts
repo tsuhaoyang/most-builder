@@ -12,6 +12,7 @@
  * - 畫面上不再有「採用到編輯器」
  */
 import { test, expect, type Page, type Route } from '@playwright/test'
+import zhTW from '../src/shared/i18n/resources/zh-TW'
 import { openSection } from './sections'
 
 test.setTimeout(60_000)
@@ -32,7 +33,8 @@ const MOCK_CASES = {
 const MOCK_OPTS = {
   code: 'MINIMOST_FACTORY_V2', multiplier: 1,
   a_bands: { reach: [{ max_value: 5, index: 2 }], twist: [{ max_value: null, index: 0 }], foot: [{ max_value: null, index: 0 }] },
-  b: [], g: [{ code: 'g_simple', label: '簡單抓握', modifier_key: null, requires_modifier: false }],
+  b: [], g: [{ code: 'g_simple', label: '簡單抓握', modifier_key: null, requires_modifier: false },
+    { code: 'g_pick_collect', label: '拿取(收集)', modifier_key: null, requires_modifier: false }],
   p_bases: [{ code: 'p_put', label: '放置', label_en: 'Put' }], p_addons: [],
   m_verbs: [{ code: 'm_push', label: '推', pricing_kind: 'distance_ladder' }],
   x: [{ code: 'x_none', label: '無機器時間', mode: 'none' }],
@@ -53,7 +55,14 @@ interface Draft {
   source_text?: string | null; source_row_no?: number | null
 }
 
+/** 後端契約 ObjectCountPlanOut：按「採用」會改哪些列（changed），同一句哪些列不改（kept） */
+interface CountPlan { n: number; changed: string[]; kept: Array<{ row_id: string; reason: string }> }
+/** object_count 提示的 detail */
+const countNote = (over: Record<string, unknown> = {}) =>
+  ({ n: null, advice: 'ask', reason: null, screw_fix: false, frequency: 1, repeat: 1, evidence: ['一次拿 4 個'], ...over })
+
 class FakeDrafts {
+  cases = MOCK_CASES
   drafts: Draft[] = []
   revision = 1
   rows: Array<Record<string, unknown>> = []
@@ -105,18 +114,35 @@ class FakeDrafts {
     if (mism.length) out.push({ code: 'ai_semantic_mismatch', severity: 'hint', field: 'cycle', detail: { codes: mism } })
     if (snapIssues.includes('ai_possible_duplicate'))
       out.push({ code: 'ai_possible_duplicate', severity: 'hint', field: 'cycle', detail: {} })
-    // ADR-049 A3／A4：數量提示（hint）；人改過（PATCH）或略過後不再顯示，與後端同一個規則
+    // ADR-049 A3／A4：數量提示（hint）；次數被動過或略過後不再顯示，與後端同一個規則（改別的欄位不算）
     const snap = d.parse_snapshot as { repeat_suggestion?: { n: number; slot: string; evidence: string }; object_count?: { n: number; evidence: string }; dismissed?: string[] } | null
-    if (snap && !this.edited.has(d.id)) {
-      if (snap.repeat_suggestion && !snap.dismissed?.includes('repeat_suggestion'))
+    if (snap) {
+      if (snap.repeat_suggestion && !this.touched.has(d.id) && !this.repeatTouched.has(d.id) && !snap.dismissed?.includes('repeat_suggestion'))
         out.push({ code: 'repeat_suggestion', severity: 'hint', field: 'cycle', detail: { ...snap.repeat_suggestion } })
-      if (snap.object_count && !snap.dismissed?.includes('object_count'))
-        out.push({ code: 'object_count', severity: 'hint', field: null, detail: { ...snap.object_count } })
+      if (snap.object_count && !this.touched.has(d.id) && !snap.dismissed?.includes('object_count'))
+        out.push({ code: 'object_count', severity: 'hint', field: null,
+          detail: countNote({ n: snap.object_count.n, advice: 'adopt', frequency: d.content.frequency ?? 1, evidence: [snap.object_count.evidence] }) })
     }
+    // ADR-049 2026-12-31：選了「拿取(收集)」——看目前內容，手動列、人改過的列都提示（與後端同一個規則）
+    const g2 = (d.content.cycle as { g2?: { g_code?: string } } | undefined)?.g2
+    if (g2?.g_code === 'g_pick_collect' && !snap?.dismissed?.includes('multi_pickup'))
+      out.push({ code: 'multi_pickup', severity: 'hint', field: 'cycle', detail: {} })
     return out
   }
 
-  edited = new Set<string>()
+  /** 次數（frequency）、鎖附那一格的重複（x4）被人動過的列 */
+  touched = new Set<string>()
+  repeatTouched = new Set<string>()
+  /** 存檔時不管有沒有改距離輸入，都把沒帶狀態的列退回未標示（模擬後端判定距離過期） */
+  resetAllDistances = false
+  /** 每一列的處理紀錄；沒指定＝固定兩筆 */
+  events: Record<string, Array<Record<string, unknown>>> = {}
+  /** 後端算好的「採用會改哪些列」；沒指定＝只有原列（判斷規則由後端測試鎖，這裡只給結果） */
+  countPlans: Record<string, CountPlan> = {}
+  adoptCalls: Array<{ id: string; expected: string[] }> = []
+  countPlanOf(d: Draft): CountPlan {
+    return this.countPlans[d.id] ?? { n: (d.parse_snapshot as { object_count: { n: number } }).object_count.n, changed: [d.id], kept: [] }
+  }
   dismissCalls: Array<{ id: string; code: string }> = []
 
   workRows() {
@@ -132,12 +158,13 @@ class FakeDrafts {
         stages: this.stages[d.id] ?? { input: { outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-16T01:00:00Z' } },
         stale_reason: d.stale_reason, issues: this.issuesOf(d),
         source_text: d.source_text ?? null, source_group_key: d.source_text ? d.group_key : null,
-        source_row_no: d.source_row_no ?? null })),
+        source_row_no: d.source_row_no ?? null,
+        object_count_plan: this.issuesOf(d).some(i => i.code === 'object_count' && i.detail.advice === 'adopt') ? this.countPlanOf(d) : null })),
     ]
     const blocked = open.filter(d => this.issuesOf(d).some(i => i.severity === 'block')).length
     // 只有 AI 審核提示（hint）、沒有擋下問題的草稿（與後端 summary.review_rows 同一個定義）
     const review = open.filter(d => { const is = this.issuesOf(d); return !is.some(i => i.severity === 'block')
-      && is.some(i => ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count'].includes(i.code)) }).length
+      && is.some(i => ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count', 'multi_pickup'].includes(i.code)) }).length
     return { worksheet_id: WS, revision_no: this.revision, layout_version_id: null, items,
       summary: { total: items.length, written: this.rows.length, unconfirmed: open.length,
         pending: open.filter(d => d.status === 'pending').length, blocked_rows: blocked, review_rows: review, by_code: {} } }
@@ -199,7 +226,9 @@ function install(page: Page, fake: FakeDrafts) {
     if (patch && method === 'PATCH') {
       const d = fake.drafts.find(x => x.id === patch[1])!
       fake.patches.push(body())
-      fake.edited.add(d.id)
+      const x4 = (c: Record<string, unknown>) => JSON.stringify((c.cycle as { x4?: { repeat_count?: number } } | undefined)?.x4?.repeat_count ?? 1)
+      if ((d.content.frequency ?? 1) !== (body().content.frequency ?? 1)) fake.touched.add(d.id)
+      if (x4(d.content) !== x4(body().content)) fake.repeatTouched.add(d.id)
       d.content = body().content; d.status = 'pending'; d.confirmed_by = null; d.confirmed_at = null
       return json(route, d)
     }
@@ -269,6 +298,19 @@ function install(page: Page, fake: FakeDrafts) {
       fake.reviewed.add(d.id)
       return json(route, { row_id: d.id, recorded: true })
     }
+    const adopt = path.match(/^\/api\/v2\/worksheets\/[^/]+\/rows\/([^/]+)\/adopt-object-count$/)
+    if (adopt && method === 'POST') {
+      const d = fake.drafts.find(x => x.id === adopt[1])
+      if (!d) return err(route, 404, 'NOT_FOUND')
+      fake.adoptCalls.push({ id: d.id, expected: body().expected_row_ids as string[] })
+      const plan = fake.countPlanOf(d)
+      for (const id of plan.changed) {
+        const t = fake.drafts.find(x => x.id === id)!
+        t.content = { ...t.content, frequency: plan.n }
+        fake.touched.add(t.id)
+      }
+      return json(route, plan)
+    }
     const dismiss = path.match(/^\/api\/v2\/worksheets\/[^/]+\/rows\/([^/]+)\/dismiss-hint$/)
     if (dismiss && method === 'POST') {
       const d = fake.drafts.find(x => x.id === dismiss[1])
@@ -280,16 +322,30 @@ function install(page: Page, fake: FakeDrafts) {
       return json(route, { row_id: d.id, recorded: true })
     }
     const events = path.match(/^\/api\/v2\/worksheets\/[^/]+\/rows\/([^/]+)\/events$/)
-    if (events) return json(route, { row_id: events[1], items: [
+    if (events) return json(route, { row_id: events[1], items: fake.events[events[1]] ?? [
       { stage: 'human_edit', outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-15T10:00:00Z', detail: {},
         changes: { wi_group: ['a', 'b'] } },
       { stage: 'input', outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-15T09:00:00Z', detail: {}, changes: null },
     ] })
     if (path === `/api/v2/worksheets/${WS}` && method === 'PUT') {
-      // 整份存檔：前端不送 distance_status；後端（這裡模擬）把改了距離輸入的 confirmed 退回 null
+      // 整份存檔（模擬後端）：有帶 distance_status 就照存；沒帶就保留，但改了距離輸入（A／M 距離、從哪裡、到哪裡）的 confirmed 退回 null
       fake.saves.push(body())
       fake.revision += 1
-      fake.rows = fake.rows.map(r => ({ ...r, distance_status: null }))
+      const sent = new Map((body().rows as Array<Record<string, unknown>>).map(r => [r.id, r]))
+      const inputs = (r: Record<string, unknown>, cycle: unknown) => {
+        const c = (cycle ?? {}) as Record<string, { reach_cm?: number; m_components?: Array<{ distance_cm?: number }> } | null>
+        return JSON.stringify([r.from_vocab_id ?? null, r.to_vocab_id ?? null, ...['a0', 'a3', 'a6'].map(k => c[k]?.reach_cm ?? 0),
+          (c.m3?.m_components ?? []).map(m => m.distance_cm ?? 0)])
+      }
+      fake.rows = fake.rows.map(r => {
+        const s = sent.get(r.wi_row_id)
+        if (!s) return r
+        const cyc = r.cycle as { slot_inputs: unknown }
+        const moved = fake.resetAllDistances || inputs(r, cyc.slot_inputs) !== inputs(s, s.cycle)
+        return { ...r, ...Object.fromEntries(['hand', 'wi_group', 'frequency', 'simo_group_id', 'from_vocab_id', 'to_vocab_id'].map(k => [k, s[k]])),
+          distance_status: 'distance_status' in s ? s.distance_status : moved && r.distance_status === 'confirmed' ? null : r.distance_status,
+          cycle: { ...cyc, slot_inputs: s.cycle } }
+      })
       return json(route, { ...fake.worksheet(), total_tmu: 10 })
     }
     if (path === `/api/v2/worksheets/${WS}`) return json(route, fake.worksheet())
@@ -298,7 +354,7 @@ function install(page: Page, fake: FakeDrafts) {
     if (path === '/api/v2/me') return json(route, ADMIN_ME)
     if (path === '/api/v2/rule-sets/active') return json(route, { id: 'rs-1', code: 'MINIMOST_FACTORY_V2', name_zh: 'v2' })
     if (path.startsWith('/api/v2/rule-sets/') && path.endsWith('/options')) return json(route, MOCK_OPTS)
-    if (path === '/api/v2/cases') return json(route, MOCK_CASES)
+    if (path === '/api/v2/cases') return json(route, fake.cases)
     if (path === '/api/v2/audit-log') return json(route, { total: 0, items: [] })
     if (method === 'GET') return json(route, [])
     return json(route, { detail: `unexpected ${method} ${path}` }, 500)
@@ -468,6 +524,7 @@ test('整份存檔不送距離狀態；已確認的距離被後端退回時提�
     simo_group_id: null, wi_group: null, distance_status: 'confirmed', source_module_id: null, source_module_version: null,
     cycle: { seq_kind: 'GM', total_tmu: 10, total_seconds: 0.36, narrative: '既有列', narrative_en: null,
       slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] }, level: null, lb_tags: null })
+  fake.resetAllDistances = true
   await install(page, fake)
   await enterWorkspace(page)
   await page.getByTestId('ws-step-4').click()
@@ -661,7 +718,7 @@ test('AI 回了不認得的代碼：草稿列顯示要逐格核對的提示', as
   await expect(rows.nth(0)).not.toContainText('ai_candidate_preview')
 })
 
-test('AI 拆解提示（ADR-049 D6）：語意不符與疑似重複顯示白話提示與徽章，算待處理但不擋確認，可用「AI 拆解需要確認」篩出', async ({ page }) => {
+test('AI 拆解提示（ADR-049 D6）：語意不符與疑似重複顯示白話提示與徽章，算待處理但不擋確認，可用「建議看一下」篩出', async ({ page }) => {
   const fake = new FakeDrafts()
   const snap = (...issues: string[]) => ({ complete: true, issues: ['ai_candidate_preview', ...issues] }) as never
   // 盲測案例：Tighten screws 被拆成 m_teartape（撕除）
@@ -684,15 +741,15 @@ test('AI 拆解提示（ADR-049 D6）：語意不符與疑似重複顯示白話�
   await expect(rows.nth(0)).not.toContainText('m_teartape')
   // 只提示、不擋確認，但算待處理（ADR-041 追記 2026-12-30）：頁首與篩選都是 2；「被擋下」篩選只看擋下的（沒有）
   await expect(page.getByTestId('draft-counts')).toContainText('待處理 2')
-  await expect(page.getByTestId('draft-counts')).toHaveAttribute('title', '待處理＝有問題、不處理就無法確認的列，或 AI 拆解需要你看一下的列（後者不會擋住確認）')
+  await expect(page.getByTestId('draft-counts')).toHaveAttribute('title', '待處理＝有問題、不處理就無法確認的列，或系統建議你看一下的列（後者不會擋住確認）')
   await expect(page.getByTestId('work-filter-todo')).toContainText('(2)')
   await expect(page.getByTestId('work-filter-blocked')).toHaveCount(0)
-  await expect(page.getByTestId('work-filter-review')).toContainText('AI 拆解需要確認 (2)')
+  await expect(page.getByTestId('work-filter-review')).toContainText('建議看一下 (2)')
   await page.getByTestId('work-filter-review').click()
   await expect(rows).toHaveCount(2)
 })
 
-test('數量提示（ADR-049 A4）：用工具鎖 N 顆顯示三個鈕（採用／改成這一句做 N 次／略過），一次拿 N 個只提示可「知道了」；處理過就不再顯示', async ({ page }) => {
+test('數量提示（ADR-049 A4）：用工具鎖 N 顆顯示三個鈕（採用／改成這一句做 N 次／略過），一次拿 N 個可略過；處理過就不再顯示', async ({ page }) => {
   const fake = new FakeDrafts()
   const CM_FIX = { seq: 'CM', rule_set_code: 'MINIMOST_FACTORY_V2', x4: { x_code: 'x_screw_fix', x_seconds: 0 } }
   const snap = (extra: Record<string, unknown>) => ({ complete: true, issues: ['ai_candidate_preview'], ...extra }) as never
@@ -706,21 +763,22 @@ test('數量提示（ADR-049 A4）：用工具鎖 N 顆顯示三個鈕（採用�
   const rows = page.getByTestId('draft-row')
   const first = rows.nth(0)
   await expect(first.getByTestId('draft-repeat-suggestion')).toContainText('句子寫「用起子鎖 8 顆」，可能是拿一次工具、鎖 8 顆。要把「鎖附」重複 8 次嗎？')
-  await expect(first.getByTestId('repeat-adopt')).toHaveText('採用：「鎖附」重複 8 次')
+  await expect(first.getByTestId('repeat-adopt')).toHaveText('採用：「鎖附」重複 8 次，並把「這一句做幾次」由 12 改成 1')  // 兩者會相乘
+  await expect(rows.nth(1).getByTestId('repeat-adopt')).toHaveText('採用：「鎖附」重複 8 次')
   await expect(first.getByTestId('repeat-as-frequency')).toHaveText('不採用，將目前的 12 次改成 8 次')  // 已有不同值：顯示目前值
   await expect(rows.nth(1).getByTestId('repeat-as-frequency')).toHaveText('不採用，改成這一句做 8 次')
   await expect(first.getByTestId('repeat-skip')).toHaveText('略過')
   await expect(first.getByTestId('work-issue-repeat_suggestion')).toBeVisible()
-  await expect(rows.nth(3).getByTestId('draft-object-count')).toContainText('這一句是一次拿 4 個（物件數量')
+  await expect(rows.nth(3).getByTestId('draft-object-count')).toContainText('句子寫「一次拿 4 個」，但標準 WI 一次只能拿一個')
   await expect(rows.nth(3).getByTestId('repeat-adopt')).toHaveCount(0)
-  // 只提示、不擋確認，但算待處理；也進「AI 拆解需要確認」篩選
+  // 只提示、不擋確認，但算待處理；也進「建議看一下」篩選
   await expect(page.getByTestId('draft-counts')).toContainText('待處理 4')
   await expect(page.getByTestId('work-filter-todo')).toContainText('(4)')
-  await expect(page.getByTestId('work-filter-review')).toContainText('AI 拆解需要確認 (4)')
-  // 採用：只把 X 格的 repeat_count 設成 N，其他不動；提示消失
+  await expect(page.getByTestId('work-filter-review')).toContainText('建議看一下 (4)')
+  // 採用：把 X 格的 repeat_count 設成 N、這一句做幾次設回 1；提示消失
   await first.getByTestId('repeat-adopt').click()
   await expect.poll(() => fake.patches.length).toBe(1)
-  expect(fake.patches[0]).toMatchObject({ content: { cycle: { seq: 'CM', x4: { x_code: 'x_screw_fix', repeat_count: 8 } } } })
+  expect(fake.patches[0]).toMatchObject({ content: { frequency: 1, cycle: { seq: 'CM', x4: { x_code: 'x_screw_fix', repeat_count: 8 } } } })
   await expect(rows.nth(0).getByTestId('draft-repeat-suggestion')).toHaveCount(0)
   // 不採用，改成這一句做 N 次：只改 frequency
   await rows.nth(1).getByTestId('repeat-as-frequency').click()
@@ -732,13 +790,86 @@ test('數量提示（ADR-049 A4）：用工具鎖 N 顆顯示三個鈕（採用�
   await expect.poll(() => fake.dismissCalls).toEqual([{ id: 'd3', code: 'repeat_suggestion' }])
   expect(fake.patches.length).toBe(2)
   await expect(page.getByTestId('draft-repeat-suggestion')).toHaveCount(0)
-  // 知道了
-  await page.getByTestId('object-count-ack').click()
+  // 一次拿 N 個：略過
+  await page.getByTestId('object-count-skip').click()
   await expect.poll(() => fake.dismissCalls.at(-1)).toEqual({ id: 'd4', code: 'object_count' })
   await expect(page.getByTestId('draft-object-count')).toHaveCount(0)
-  await expect(page.getByTestId('work-filter-review')).toContainText('AI 拆解需要確認 (0)')
+  await expect(page.getByTestId('work-filter-review')).toContainText('建議看一下 (0)')
   await expect(page.getByTestId('draft-counts')).toContainText('待處理 0')  // 處理完提示，待處理跟著歸零
   await expect(page.getByTestId('work-filter-todo')).toContainText('(0)')
+})
+
+test('一次只能拿一個（ADR-049 2026-12-31）：「一次拿 N 個」採用＝只改「這一句做幾次」（同句沒有別的列時只改這一列）；選了「拿取(收集)」的手動列與改過的列也提示、可略過、不擋確認', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const COLLECT = { ...GM, g2: { g_code: 'g_pick_collect' } }
+  const ai = (extra: Record<string, unknown> = {}) => ({ source: 'ai_service', parse_snapshot: { complete: true, issues: [], ...extra } }) as never
+  const four = { object_count: { n: 4, evidence: '一次拿 4 個' } }
+  fake.add({ cycle: GM, narrative: '甲', frequency: 1 }, ai(four))
+  fake.add({ cycle: GM, narrative: '乙', frequency: 1 }, ai(four))
+  fake.add({ cycle: COLLECT, narrative: '丙', frequency: 1 }, ai(four))  // 兩個提示都有
+  fake.add({ cycle: COLLECT, narrative: '丁' })  // 手動新增：沒有解析快照
+  await install(page, fake)
+  await enterWorkspace(page)
+  const rows = page.getByTestId('draft-row')
+  await expect(rows.nth(0).getByTestId('draft-object-count')).toContainText('建議把「這一句做幾次」設成 4')
+  await expect(rows.nth(0).getByTestId('object-count-adopt')).toHaveText('採用：這一句做 4 次')
+  await expect(rows.nth(0).getByTestId('draft-multi-pickup')).toHaveCount(0)
+  // 次數只由第一個提示說，第二個只說改選動作
+  await expect(rows.nth(2).getByTestId('draft-object-count')).toContainText('設成 4')
+  await expect(rows.nth(2).getByTestId('draft-multi-pickup')).toContainText(zhTW.workbench.drafts.multiPickup)
+  await expect(rows.nth(2).getByTestId('draft-multi-pickup')).not.toContainText('這一句做幾次')
+  await expect(rows.nth(3).getByTestId('draft-multi-pickup')).toContainText('標準 WI 一次只能拿一個')
+  await expect(rows.nth(3).getByTestId('work-issue-multi_pickup')).toHaveText('選了一次拿多個')
+  await expect(rows.nth(3).getByTestId('draft-object-count')).toHaveCount(0)
+  await expect(page.getByTestId('draft-counts')).toContainText('待處理 4')
+  await expect(page.getByTestId('work-filter-review')).toContainText('建議看一下 (4)')
+  await page.screenshot({ path: test.info().outputPath('one-object-hints.png'), fullPage: true })
+  // 採用：只改 frequency，cycle 不動；「拿取(收集)」的提示不因為改過內容而消失
+  await expect(rows.nth(2).getByTestId('object-count-plan')).toHaveCount(0)
+  await rows.nth(2).getByTestId('object-count-adopt').click()
+  await expect.poll(() => fake.adoptCalls).toEqual([{ id: 'd3', expected: ['d3'] }])
+  await expect(page.getByTestId('draft-msg')).toHaveText('已改 1 列（第 3 列），都改成做 4 次。')
+  expect(fake.drafts[2].content).toMatchObject({ frequency: 4, narrative: '丙', cycle: COLLECT })
+  await expect(rows.nth(2).getByTestId('draft-object-count')).toHaveCount(0)
+  await expect(rows.nth(2).getByTestId('draft-multi-pickup')).toContainText('標準 WI 一次只能拿一個')
+  // 略過手動列：記下來、不改內容；標籤與說明都消失
+  await rows.nth(3).getByTestId('multi-pickup-skip').click()
+  await expect.poll(() => fake.dismissCalls).toEqual([{ id: 'd4', code: 'multi_pickup' }])
+  await expect(rows.nth(3).getByTestId('draft-multi-pickup')).toHaveCount(0)
+  await expect(rows.nth(3).getByTestId('work-issue-multi_pickup')).toHaveCount(0)
+  expect(fake.patches.length).toBe(0)
+  await expect(page.getByTestId('draft-counts')).toContainText('待處理 3')
+  // 還有提示也不擋確認
+  const confirmed = page.waitForResponse(r => r.url().endsWith('/work-rows/confirm'))
+  await page.getByTestId('draft-confirm-all').click()
+  expect((await confirmed).status()).toBe(200)
+  await expect(page.getByTestId('draft-msg')).toContainText('已寫入 4 列')
+})
+
+test('抽屜：G 格選「拿取(收集)」時在該欄旁顯示同一句提醒，改選別的就消失，不擋套用', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.add({ cycle: GM, narrative: '甲' })
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('draft-edit').click()
+  const drawer = page.getByTestId('row-drawer')
+  await drawer.getByTestId('flow-item-G').getByRole('button').first().click()
+  const modal = page.locator('[data-slot-modal]')
+  await expect(modal).toBeVisible()
+  await expect(modal.getByTestId('g-multi-pickup')).toHaveCount(0)
+  const pick = modal.locator('select').first()
+  await pick.selectOption('g_pick_collect')
+  const note = modal.getByTestId('g-multi-pickup')
+  await expect(note).toHaveText(zhTW.workbench.drafts.multiPickup)
+  await page.screenshot({ path: test.info().outputPath('drawer-multi-pickup.png') })
+  await pick.selectOption('g_simple')
+  await expect(note).toHaveCount(0)
+  await pick.selectOption('g_pick_collect')
+  await modal.getByRole('button', { name: '✕' }).click()
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('草稿已更新')
+  expect(fake.patches[0]).toMatchObject({ content: { cycle: { g2: { g_code: 'g_pick_collect' } } } })
+  await expect(page.getByTestId('draft-multi-pickup')).toContainText('標準 WI 一次只能拿一個')  // 表上也提示（人改過的列）
 })
 
 test('拆解備註：已知代碼轉白話（帶位置尾巴也認得），不認得的歸「其他備註」，不顯示代碼', async ({ page }) => {
@@ -776,7 +907,7 @@ test('「還沒算過」不掛藍標；只有算過又改了的才標「資料�
   // 自動重算的（compute_stale）不算「待處理」：這裡沒有 AI 提示、被退回的草稿或有問題的已寫入列，所以頁首與篩選都是 1
   await expect(page.getByTestId('draft-counts')).toContainText('待處理 1')
   await expect(page.getByTestId('work-filter-todo')).toContainText('(1)')
-  await expect(page.getByTestId('work-filter-todo')).toHaveAttribute('title', '有問題要處理的列，或 AI 拆解需要你看一下的列（只需要看一下的列不會擋住確認）')
+  await expect(page.getByTestId('work-filter-todo')).toHaveAttribute('title', '有問題要處理的列，或系統建議你看一下的列（只需要看一下的列不會擋住確認）')
 })
 
 test('確認全部被擋：依原因分組列出幾列與處理方式；去處理：跳步驟 3／只篩出該組；無距離鈕只在勾到缺距離的列時突顯', async ({ page }) => {
@@ -1217,7 +1348,7 @@ test('一句話拆成多個動作：依原話分組，組標題有原話、列�
   await expect(heads).toHaveCount(2)
   const scan = page.locator('[data-testid="work-group"][data-group-key="g-scan"]')
   await expect(scan.getByTestId('work-group-source')).toHaveText('原話：Scan Sled SN*6')
-  await expect(scan.getByTestId('work-group-rowno')).toHaveText('第 3 列')
+  await expect(scan.getByTestId('work-group-rowno')).toHaveText('Excel 第 3 列')
   await expect(scan.getByTestId('work-group-count')).toHaveText('3 個動作')
   await expect(scan.getByTestId('work-group-total')).toHaveText('合計 —')  // 草稿還沒算 TMU
   const written = page.locator('[data-testid="work-group"][data-group-key="g-w"]')
@@ -1227,7 +1358,7 @@ test('一句話拆成多個動作：依原話分組，組標題有原話、列�
   // 單列的組：原話在列下方；人工新增標沒有原話
   const single = page.getByTestId('draft-row').filter({ hasText: '蓋上上蓋' })
   await expect(single.getByTestId('work-row-source')).toContainText('原話：Top cover')
-  await expect(single.getByTestId('work-row-rowno')).toHaveText('第 24 列')
+  await expect(single.getByTestId('work-row-rowno')).toHaveText('Excel 第 24 列')
   await expect(page.getByTestId('draft-row').filter({ hasText: '手動加的動作' }).getByTestId('work-row-source'))
     .toHaveText('（人工新增，沒有原話）')
 
@@ -1330,7 +1461,7 @@ test('抽屜最上方唯讀顯示原話與列號（草稿與已寫入的列）�
 
   await page.getByTestId('draft-row').filter({ hasText: '拿起掃描槍' }).getByTestId('draft-edit').click()
   await expect(page.getByTestId('drawer-source-text')).toHaveText('Scan Sled SN*6')
-  await expect(page.getByTestId('drawer-source-rowno')).toHaveText('第 3 列')
+  await expect(page.getByTestId('drawer-source-rowno')).toHaveText('Excel 第 3 列')
   await expect(page.getByTestId('drawer-source').locator('input, textarea')).toHaveCount(0)  // 唯讀
   await page.getByTestId('row-drawer-close').click()
 
@@ -1341,7 +1472,7 @@ test('抽屜最上方唯讀顯示原話與列號（草稿與已寫入的列）�
 
   await page.getByTestId('work-row').getByTestId('work-edit').click()
   await expect(page.getByTestId('drawer-source-text')).toHaveText('Pick up Rear Backplane')
-  await expect(page.getByTestId('drawer-source-rowno')).toHaveText('第 41 列')
+  await expect(page.getByTestId('drawer-source-rowno')).toHaveText('Excel 第 41 列')
 })
 
 async function openImport(page: Page, fake: FakeDrafts) {
@@ -1395,4 +1526,857 @@ test('匯入欄位自動辨識：套用匯入設定檔以設定檔為準，不�
   await expect(colSel(page, '次數')).toHaveValue('-1')  // 設定檔沒指定 → 清空，不保留自動猜的
   await expect(page.locator('[data-testid^="auto-guess-"]')).toHaveCount(0)
   await expect(page.locator('label', { hasText: '工時單位' }).locator('select')).toHaveValue('min')
+})
+
+// ── 已寫入列的抽屜：沒動格位就原封保留（ADR-049 追記 2026-12-31 審查修正）──
+
+/** 後端 CycleIn 完整 dump 的形狀（每格都帶 repeat_count／manual_override 預設鍵）。 */
+const slot = (x: Record<string, unknown> = {}) => ({ ...x, repeat_count: null, manual_override: null })
+const A0 = slot({ reach_cm: 0, twist_deg: 0, foot_cm: 0 })
+const M1 = (cm: number) => ({ verb_code: 'm_push', distance_cm: cm, angle_deg: 0, revolutions: 1, diameter_cm: 0 })
+const CM_FULL = {
+  seq: 'CM', rule_set_code: 'MINIMOST_FACTORY_V2',
+  a0: { ...A0, reach_cm: 5 }, b1: slot({ b_code: null }), g2: slot({ g_code: 'g_simple', modifiers: {} }),
+  a3: null, b4: null, p5: null,
+  m3: { ...slot({ m_components: [M1(12), M1(30)] }), repeat_count: 3 },
+  x4: slot({ x_code: 'x_none', x_seconds: 0 }), i5: slot({ i_code: 'i_none' }), a6: A0,
+  frequency: 1, simo_group_id: null,
+}
+const NARR_CM = '右手推治具兩段'
+const cmRow = (over: Record<string, unknown> = {}) => writtenRow('w1', 1, NARR_CM, {
+  wi_group: '上料', to_vocab_id: 'v-place', distance_status: 'confirmed',
+  cycle: { seq_kind: 'CM', total_tmu: 48, total_seconds: 1.728, narrative: NARR_CM, narrative_en: null,
+    slot_inputs: CM_FULL, rule_set_id: 'rs-1', breakdown: [] }, ...over })
+/** CM（被測的列）的試算改成由測試決定何時回、回多少；其他編輯器（預設 GM）的照常立刻回。 */
+async function controlCalc(page: Page) {
+  const held: Array<(tmu: number) => Promise<void>> = []
+  await page.route('**/api/v2/minimost/calculate', route => {
+    if ((route.request().postDataJSON() as { seq: string }).seq !== 'CM') return route.fallback()
+    held.push(tmu => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ seq: 'CM',
+      rule_set_code: 'MINIMOST_FACTORY_V2', total_tmu: tmu, total_seconds: tmu * 0.036, tech_line: 'x', breakdown: [] }) }))
+  })
+  return held
+}
+async function saveSheet(page: Page, fake: FakeDrafts) {
+  await page.getByTestId('row-drawer-close').click()
+  await page.getByRole('button', { name: '儲存', exact: true }).click()
+  await expect.poll(() => fake.saves.length).toBe(1)
+  return (fake.saves[0].rows as Array<Record<string, unknown>>)[0]
+}
+
+test('已寫入的列只改作業名稱：格位（兩個 M 分量＋M 重複 3 次）、TMU、敘述、距離狀態都原封不動', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push(cmRow())
+  await install(page, fake)
+  const held = await controlCalc(page)
+  await enterWorkspace(page)
+  const row = page.getByTestId('work-row').first()
+  await expect(row).toContainText('48 TMU')
+  await row.getByTestId('work-edit').click()
+  const drawer = page.getByTestId('row-drawer')
+  await expect.poll(() => held.length).toBe(1)
+  await held[0](7)  // 編輯器放不下全部內容，試算出來是簡化後的值：不得寫回這一列
+  await expect(drawer).toContainText('7')
+  await drawer.getByTestId('drawer-wi-group').fill('上料與檢查')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('還沒存檔')
+  await expect.soft(row).toContainText('48 TMU')
+  const sent = await saveSheet(page, fake)
+  expect.soft(sent.wi_group).toBe('上料與檢查')
+  expect.soft(sent.cycle).toEqual(CM_FULL)
+  expect.soft(sent.narrative).toBe(NARR_CM)
+  expect.soft('distance_status' in sent).toBe(false)
+})
+
+test('已寫入的列改頻率：格位與每次 TMU 原封不動，敘述交給後端重建', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push(cmRow())
+  await install(page, fake)
+  const held = await controlCalc(page)
+  await enterWorkspace(page)
+  const row = page.getByTestId('work-row').first()
+  await row.getByTestId('work-edit').click()
+  const drawer = page.getByTestId('row-drawer')
+  await expect.poll(() => held.length).toBe(1)
+  await held[0](7)
+  await drawer.getByTestId('summary-freq').fill('3')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect.soft(row).toContainText('48 TMU')
+  const sent = await saveSheet(page, fake)
+  expect(sent).toMatchObject({ frequency: 3, cycle: CM_FULL, narrative: null })
+})
+
+test('已寫入的列改格位：這次的試算回來前不能套用（上一次的試算晚到也不算），回來後送出新格位', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push(cmRow())
+  await install(page, fake)
+  const held = await controlCalc(page)
+  await enterWorkspace(page)
+  const row = page.getByTestId('work-row').first()
+  await row.getByTestId('work-edit').click()
+  const drawer = page.getByTestId('row-drawer')
+  await expect.soft(drawer.getByTestId('drawer-simplify')).toBeVisible()
+  await expect.poll(() => held.length).toBe(1)  // 載入時的試算還沒回
+  await drawer.getByTestId('flow-item-G').getByRole('button').first().click()
+  const modal = page.locator('[data-slot-modal]')
+  await modal.locator('select').first().selectOption('g_pick_collect')
+  await held[0](7)  // 舊格位的試算這時才到
+  await modal.getByRole('button', { name: '✕' }).click()
+  await expect.poll(() => held.length).toBe(2)
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+  await held[1](21)
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(row).toContainText('21 TMU')
+  const sent = await saveSheet(page, fake)
+  expect(sent).toMatchObject({ narrative: null, cycle: { seq: 'CM', g2: { g_code: 'g_pick_collect' }, m3: { m_components: [M1(12)] } } })
+})
+
+test('數量未預填的說明：人改過次數（含按採用）就不再顯示；次數還是 1、或只按略過都保留', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const quantity = { excel: 4, rule: '5', applied: false, reason: 'object_count_not_frequency' }
+  const object_count = { n: 4, evidence: '一次拿 4 個' }
+  fake.add({ cycle: GM, narrative: '甲' }, { source: 'imported', parse_snapshot: { complete: true, quantity, object_count } } as never)
+  fake.add({ cycle: GM, narrative: '乙' }, { source: 'imported', parse_snapshot: { complete: true, quantity, object_count } } as never)
+  await install(page, fake)
+  await enterWorkspace(page)
+  const rows = page.getByTestId('draft-row')
+  await expect(rows.nth(0).getByTestId('draft-quantity')).toContainText('未預填')
+  await rows.nth(1).getByTestId('object-count-skip').click()
+  await expect(rows.nth(1).getByTestId('draft-object-count')).toHaveCount(0)
+  await expect(rows.nth(1).getByTestId('draft-quantity')).toBeVisible()
+  await rows.nth(0).getByTestId('object-count-adopt').click()
+  await expect(rows.nth(0).getByTestId('draft-object-count')).toHaveCount(0)
+  await expect(rows.nth(0).getByTestId('draft-quantity')).toHaveCount(0)
+})
+
+test('採用「這一句做 N 次」：按之前說明會改哪幾列、哪些不改；按之後說明改了哪些、沒改的原因（Howard 2026-12-31 裁決）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const FIX = { seq: 'CM', rule_set_code: 'MINIMOST_FACTORY_V2', x4: { x_code: 'x_screw_fix', x_seconds: 0 } }
+  const src = { source: 'ai_service', group_key: 'g8', source_text: '拿起子，一次拿 8 顆螺絲到機殼鎖附', source_row_no: 5 }
+  const snap = { complete: true, issues: [] }
+  fake.rows.push(writtenRow('w1', 1, '已寫甲'))
+  const add = (narrative: string, cycle: unknown, extra: Record<string, unknown> = {}) =>
+    fake.add({ cycle, narrative, frequency: 1 } as never, { ...src, parse_snapshot: { ...snap, ...extra } } as never)
+  const driver = add('從工具台拿起螺絲起子', GM)
+  const pick = add('從料盒拿起螺絲', GM, { object_count: { n: 8, evidence: '一次拿 8 顆' } })
+  const place = add('把螺絲放到機殼', GM)
+  const fix = add('鎖附螺絲於機殼', FIX)
+  const other = add('按壓上蓋', GM)
+  fake.extraIssues[fix.id] = [{ code: 'object_count', severity: 'hint', field: 'cycle',
+    detail: countNote({ n: 8, advice: 'repeat', screw_fix: true, evidence: ['一次拿 8 顆'] }) }]
+  fake.events[place.id] = [{ stage: 'human_edit', outcome: 'done', actor: 'IEC141289', occurred_at: '2026-12-31T10:00:00Z',
+    detail: { fields: ['frequency'], adopted_from: pick.id }, changes: { frequency: [1, 8] } }]
+  fake.countPlans[pick.id] = { n: 8, changed: [pick.id, place.id], kept: [
+    { row_id: driver.id, reason: 'tool' }, { row_id: fix.id, reason: 'screw_fix' }, { row_id: other.id, reason: 'unknown_object' }] }
+  await page.setViewportSize({ width: 1280, height: 1000 })
+  await install(page, fake)
+  await enterWorkspace(page)
+  const row = page.getByTestId('draft-row').filter({ hasText: '從料盒拿起螺絲' })
+  await expect(row.getByTestId('object-count-adopt')).toHaveText('採用：這一句做 8 次（共 2 列）')
+  await expect(row.getByTestId('object-count-plan')).toContainText('按「採用」會改 2 列（第 3、4 列），都改成做 8 次。')
+  const keep = '第 2 列（拿的是工具，不跟著改）；第 5 列（鎖附，次數要另外確認）；第 6 列（認不出是不是同一個物件，請自行檢查）。'
+  await expect(row.getByTestId('object-count-keep')).toHaveText(`同一句的其他列不會改：${keep}`)
+  await page.screenshot({ path: test.info().outputPath('adopt-before.png'), fullPage: true })
+
+  // 其中一列正在抽屜編輯：先擋，不送出
+  await page.getByTestId('draft-row').filter({ hasText: '把螺絲放到機殼' }).getByTestId('draft-edit').click()
+  await expect(page.getByTestId('row-drawer')).toBeVisible()
+  await row.getByTestId('object-count-adopt').dispatchEvent('click')
+  await expect(page.getByTestId('draft-msg')).toContainText('第 4 列正在編輯')
+  expect(fake.adoptCalls).toEqual([])
+  await page.getByTestId('row-drawer-close').click()
+
+  await row.getByTestId('object-count-adopt').click()
+  await expect(page.getByTestId('draft-msg')).toHaveText(`已改 2 列（第 3、4 列），都改成做 8 次。 同一句的其他列沒有改：${keep}`)
+  expect(fake.adoptCalls).toEqual([{ id: pick.id, expected: [pick.id, place.id] }])
+  expect(fake.patches).toEqual([])  // 不再由前端逐列改
+  await expect(row.getByTestId('draft-object-count')).toHaveCount(0)
+  await page.screenshot({ path: test.info().outputPath('adopt-after.png'), fullPage: true })
+  // 採用後鎖附列一直提醒，直到次數對了或按略過；不擋確認
+  const fixRow = page.getByTestId('draft-row').filter({ hasText: '鎖附螺絲於機殼' })
+  await expect(fixRow.getByTestId('draft-object-count')).toContainText(
+    '句子寫「一次拿 8 顆」。連續鎖 8 顆時只乘鎖附這個動作：請按「編輯」，把 X「同一次拿住，動作重複幾次」設成 8（目前 1），「這一句做幾次」設成 1（目前 1）。')
+  await expect(fixRow.getByTestId('work-issue-object_count')).toHaveText('次數請確認')
+  await expect(page.getByTestId('draft-counts')).toContainText('待處理 1')
+  await expect(page.getByTestId('work-filter-review')).toContainText('(1)')
+  await enterWorkspace(page)  // 重新整理後訊息已不在，提醒還在
+  await expect(page.getByTestId('draft-msg')).toHaveCount(0)
+  await expect(fixRow.getByTestId('draft-object-count')).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('fix-reminder.png'), fullPage: true })
+  // 跟著改的列：處理紀錄說明是跟著別列一起改的
+  await page.getByTestId('draft-row').filter({ hasText: '把螺絲放到機殼' }).getByTestId('draft-edit').click()
+  const drawer = page.getByTestId('row-drawer')
+  await expect(drawer.getByTestId('row-drawer-title')).toContainText('第 4 列（草稿）')  // 與表上、訊息裡的列號相同
+  await expect(drawer.getByTestId('drawer-source-rowno')).toHaveText('Excel 第 5 列')
+  await drawer.getByTestId('row-drawer-tab-history').click()
+  await expect(drawer.getByTestId('row-history-adopted')).toHaveText('同一句另一列採用建議時一起改')
+  await page.getByTestId('row-drawer-close').click()
+  await fixRow.getByTestId('object-count-skip').click()
+  await expect.poll(() => fake.dismissCalls).toEqual([{ id: fix.id, code: 'object_count' }])
+})
+
+test('採用「這一句做 N 次」：後端說列剛有變動（409）時顯示失敗、提示還在；不能採用時說明原因、沒有「採用」鈕', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const snap = { source: 'ai_service', parse_snapshot: { complete: true, issues: [], object_count: { n: 4, evidence: '一次拿 4 個' } } } as never
+  const a = fake.add({ cycle: GM, narrative: '甲', frequency: 1 }, snap)
+  const plain = { source: 'ai_service', parse_snapshot: { complete: true, issues: [] } } as never
+  const blocked = (narrative: string, frequency: number, reason: string, over: Record<string, unknown> = {}) => {
+    const d = fake.add({ cycle: GM, narrative, frequency }, plain)
+    fake.extraIssues[d.id] = [{ code: 'object_count', severity: 'hint', field: null, detail: countNote({ reason, frequency, ...over }) }]
+  }
+  blocked('乙', 1, 'sentence', { evidence: ['一次拿 4 個', '共 8 個'] })
+  blocked('丙', 2.3000000000000003, 'excel_differs')
+  blocked('丁', 1, 'sentence', { screw_fix: true, evidence: [] })
+  await install(page, fake)
+  await page.route(`**/rows/${a.id}/adopt-object-count`, route => route.fulfill({ status: 409, contentType: 'application/json',
+    body: JSON.stringify({ error: { code: 'CONFLICT', message: 'x', detail: { code: 'CONFLICT' } } }) }))
+  await enterWorkspace(page)
+  const rows = page.getByTestId('draft-row')
+  // 不能採用時：第一行只說現況與請確認，不建議一個數字；原因另起一行
+  const note = (i: number) => rows.nth(i).getByTestId('draft-object-count')
+  await expect(note(1)).toContainText('句子寫「一次拿 4 個、共 8 個」')
+  await expect(note(1)).toContainText('目前「這一句做幾次」是 1，請確認')
+  await expect(note(1)).not.toContainText('設成')
+  await expect(rows.nth(1).getByTestId('object-count-no-adopt')).toHaveText(zhTW.workbench.drafts.countBlocked.sentence)
+  await expect(rows.nth(1).getByTestId('work-issue-object_count')).toHaveAttribute('title', /次數可能不對/)
+  await expect(note(2)).toContainText('目前「這一句做幾次」是 2.3，')  // 不顯示浮點誤差
+  await expect(rows.nth(2).getByTestId('object-count-no-adopt')).toHaveText(zhTW.workbench.drafts.countBlocked.excel_differs)
+  await expect(note(3)).toContainText('Excel 的數量還沒有算進鎖附')
+  await expect(rows.nth(1).getByTestId('object-count-adopt')).toHaveCount(0)
+  await expect(rows.nth(1).getByTestId('object-count-skip')).toBeVisible()
+  await rows.nth(0).getByTestId('object-count-adopt').click()
+  await expect(page.getByTestId('draft-msg')).toContainText('沒有採用，一列都沒改')
+  await expect(rows.nth(0).getByTestId('draft-object-count')).toBeVisible()
+  await page.route(`**/rows/${a.id}/dismiss-hint`, route => route.fulfill({ status: 409, contentType: 'application/json',
+    body: JSON.stringify({ error: { code: 'CONFLICT', message: 'x', detail: { code: 'CONFLICT' } } }) }))
+  await rows.nth(0).getByTestId('object-count-skip').click()
+  await expect(page.getByTestId('draft-msg')).toHaveText(zhTW.workbench.drafts.hintGone)
+})
+
+// ── 抽屜開著不關、連續改（ADR-049 追記 2027-01-01 審查修正）──
+
+const ONE_M = { ...CM_FULL, m3: slot({ m_components: [M1(12)] }) }
+const oneM = (status: string | null) => cmRow({ distance_status: status, cycle: { ...(cmRow().cycle as object), slot_inputs: ONE_M } })
+const saveNow = async (page: Page, fake: FakeDrafts, nth: number) => {
+  await page.getByRole('button', { name: '儲存', exact: true }).click()
+  await expect.poll(() => fake.saves.length).toBe(nth)
+  return (fake.saves[nth - 1].rows as Array<Record<string, unknown>>)[0]
+}
+
+test('已寫入的列：改 M 距離存檔後距離狀態被退回，抽屜不關再改別欄，不可以把「已確認」送回去', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push(oneM('confirmed'))
+  await install(page, fake)
+  const held = await controlCalc(page)
+  await enterWorkspace(page)
+  await page.getByTestId('work-row').first().getByTestId('work-edit').click()
+  const drawer = page.getByTestId('row-drawer')
+  await expect(drawer.getByTestId('drawer-distance')).toHaveValue('confirmed')
+  await expect.poll(() => held.length).toBe(1)
+  await held[0](48)
+  await drawer.getByTestId('flow-item-M').getByRole('button').first().click()
+  const modal = page.locator('[data-slot-modal]')
+  await modal.locator('select').nth(1).selectOption('45')
+  await modal.getByRole('button', { name: '✕' }).click()
+  await expect.poll(() => held.length).toBe(2)
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()  // 上一次的 TMU（48）不能拿來套用
+  await held[1](60)
+  await drawer.getByTestId('drawer-apply').click()
+  const first = await saveNow(page, fake, 1)
+  expect(first).toMatchObject({ cycle: { m3: { m_components: [{ distance_cm: 45 }] } } })
+  expect('distance_status' in first).toBe(false)
+  expect(fake.rows[0].distance_status).toBeNull()
+  await expect(drawer.getByTestId('drawer-distance')).toHaveValue('')  // 抽屜跟著顯示未標示
+  await drawer.getByTestId('drawer-wi-group').fill('換個名稱')
+  await drawer.getByTestId('drawer-apply').click()
+  const second = await saveNow(page, fake, 2)
+  expect(second.wi_group).toBe('換個名稱')
+  expect('distance_status' in second).toBe(false)
+  expect(fake.rows[0].distance_status).toBeNull()
+})
+
+test('已寫入的列：抽屜開著時在距離表標「手動」，抽屜跟著變；之後改別欄不會把它改掉。自己選的狀態照樣送出', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push(oneM(null))
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId('work-row').first().getByTestId('work-edit').click()
+  const drawer = page.getByTestId('row-drawer')
+  await expect(drawer.getByTestId('drawer-distance')).toHaveValue('')
+  await openSection(page, 'distance')
+  await page.getByTestId('distance-toggle').click()
+  await page.getByTestId('distance-mark-manual').first().click()
+  await expect(drawer.getByTestId('drawer-distance')).toHaveValue('manual')
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()  // 不是在抽屜裡改的，不算未套用的修改
+  await drawer.getByTestId('drawer-wi-group').fill('換個名稱')
+  await drawer.getByTestId('drawer-apply').click()
+  expect(await saveNow(page, fake, 1)).toMatchObject({ wi_group: '換個名稱', distance_status: 'manual' })
+  await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+  await drawer.getByTestId('drawer-apply').click()
+  expect(await saveNow(page, fake, 2)).toMatchObject({ distance_status: 'not_applicable' })
+  await drawer.getByTestId('drawer-wi-group').fill('再換')
+  await drawer.getByTestId('drawer-apply').click()
+  expect('distance_status' in (await saveNow(page, fake, 3))).toBe(false)  // 送過一次就不再送
+})
+
+test('草稿抽屜：重讀還沒回來時連續套用，不可以把剛改的次數改回去；沒動格位隨時可以再套用；採用後馬上開抽屜也是新次數', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const snap = { source: 'ai_service', group_key: 'g1', parse_snapshot: { complete: true, issues: [], object_count: { n: 4, evidence: '一次拿 4 個' } } } as never
+  fake.add({ cycle: GM, narrative: '甲', frequency: 1 })
+  const b = fake.add({ cycle: GM, narrative: '乙', frequency: 1 }, snap)
+  await install(page, fake)
+  await enterWorkspace(page)
+  let release = () => {}
+  const gate = new Promise<void>(res => { release = res })
+  await page.route(`**/api/v2/worksheets/${WS}/drafts`, async route => {
+    if (route.request().method() === 'GET') await gate
+    return route.fallback()
+  })
+  await page.getByTestId('draft-edit').first().click()
+  const drawer = page.getByTestId('row-drawer')
+  await drawer.getByTestId('summary-freq').fill('3')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('草稿已更新')
+  await expect(drawer.getByTestId('summary-freq')).toHaveValue('3')
+  await drawer.getByTestId('drawer-wi-group').fill('換個名稱')
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  await drawer.getByTestId('drawer-apply').click()
+  await expect.poll(() => fake.patches.length).toBe(2)
+  expect(fake.patches[1]).toMatchObject({ content: { frequency: 3, wi_group: '換個名稱' } })
+  await page.getByTestId('row-drawer-close').click()
+  await page.getByTestId('object-count-adopt').click()
+  await expect(page.getByTestId('draft-msg')).toContainText('都改成做 4 次')
+  await page.getByTestId('draft-edit').nth(1).click()
+  await expect(drawer.getByTestId('summary-freq')).toHaveValue('4')
+  release()
+  await expect(drawer.getByTestId('summary-freq')).toHaveValue('4')
+  expect(b.content.frequency).toBe(4)
+})
+
+// ── 抽屜只送使用者改過的欄位（2027-01-01 複查：舊的「已確認」被送回、重算後用舊內容覆蓋）──
+const drawerOf = (p: Page) => p.getByTestId('row-drawer')
+async function openDrawer(page: Page, fake: FakeDrafts, edit: 'work-edit' | 'draft-edit') {
+  await install(page, fake)
+  await enterWorkspace(page)
+  await page.getByTestId(edit).first().click()
+  await expect(drawerOf(page).getByTestId('drawer-distance')).toBeVisible()
+}
+async function pickM(page: Page, cm: string) {
+  await drawerOf(page).getByTestId('flow-item-M').getByRole('button').first().click()
+  const modal = page.locator('[data-slot-modal]')
+  await modal.locator('select').nth(1).selectOption(cm)
+  await modal.getByRole('button', { name: '✕' }).click()
+}
+const oneDraft = (fake: FakeDrafts, status: string | null) =>
+  fake.add({ cycle: ONE_M, narrative: '推', to_vocab_id: 'v', frequency: 1, distance_status: status })
+/** 步驟 3 的重算：把第一列改成 status、a6=5、M=mCm；回應前先等 gate。 */
+async function onCompute(page: Page, fake: FakeDrafts, status: string | null, mCm = 12, gate: Promise<void> = Promise.resolve()) {
+  await page.route('**/drafts/compute-distances', async route => {
+    await gate
+    const d = fake.drafts[0]
+    d.content = { ...d.content, distance_status: status, cycle: { ...ONE_M, a6: { ...A0, reach_cm: 5 }, m3: slot({ m_components: [M1(mCm)] }) } }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ worksheet_id: WS,
+      rows: [{ draft_id: d.id, status: 'computed', distance_status: status, slots: [], b: [] }] }) })
+  })
+}
+// 抽屜蓋在步驟列上；重算可能來自別的分頁或背景，所以直接觸發
+async function recompute(page: Page) {
+  await page.getByTestId('ws-step-3').dispatchEvent('click')
+  await page.getByTestId('compute-run').dispatchEvent('click')
+}
+type Sent = { distance_status: string | null; frequency: number; wi_group: string | null
+  cycle: { a6: { reach_cm: number }; m3: { m_components: Array<{ distance_cm: number }> } } }
+const sent = (fake: FakeDrafts, i = 0) => (fake.patches[i] as { content: Sent }).content
+
+for (const when of ['套用前', '套用後、存檔前']) {
+  test(`已寫入的列：距離狀態切走再切回「已確認」（${when}）＝沒改，不送回去`, async ({ page }) => {
+    const fake = new FakeDrafts()
+    fake.rows.push(oneM('confirmed'))
+    await openDrawer(page, fake, 'work-edit')
+    const drawer = drawerOf(page)
+    const toggle = async () => {
+      await drawer.getByTestId('drawer-distance').selectOption('manual')
+      await drawer.getByTestId('drawer-distance').selectOption('confirmed')
+    }
+    if (when === '套用前') { await toggle(); await expect(drawer.getByTestId('drawer-apply')).toBeDisabled() }
+    await pickM(page, '30')
+    await drawer.getByTestId('drawer-apply').click()
+    if (when !== '套用前') { await toggle(); await expect(drawer.getByTestId('drawer-apply')).toBeDisabled() }
+    expect('distance_status' in (await saveNow(page, fake, 1))).toBe(false)
+    await expect(drawer.getByTestId('drawer-distance')).toHaveValue('')
+    await expect(drawer.getByTestId('drawer-distance').locator('option[value=confirmed]')).toHaveCount(0)  // 不能再標回已確認
+    await drawer.getByTestId('summary-freq').fill('3')
+    await drawer.getByTestId('drawer-apply').click()
+    expect('distance_status' in (await saveNow(page, fake, 2))).toBe(false)
+    expect(fake.rows[0].distance_status).toBeNull()
+  })
+}
+
+test('已寫入的列：改了距離狀態沒套用就換列，下一列不會帶著上一列的選擇', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push(oneM(null), { ...oneM(null), wi_row_id: 'w2', seq_no: 2 })
+  await openDrawer(page, fake, 'work-edit')
+  const drawer = drawerOf(page)
+  await drawer.getByTestId('drawer-distance').selectOption('manual')
+  page.once('dialog', d => void d.accept())
+  await drawer.getByRole('button', { name: '下一列' }).click()
+  await expect(drawer.getByTestId('row-drawer-title')).toContainText('第 2 列')
+  await expect(drawer.getByTestId('drawer-distance')).toHaveValue('')
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+})
+
+for (const [from, to] of [[null, 'confirmed'], ['confirmed', null]] as const) {
+  test(`草稿抽屜：有未套用的修改時重算（${from}→${to}），正在改的保留、沒改的用重算後的值`, async ({ page }) => {
+    const fake = new FakeDrafts()
+    oneDraft(fake, from)
+    await openDrawer(page, fake, 'draft-edit')
+    await onCompute(page, fake, to, 45)
+    const drawer = drawerOf(page)
+    await drawer.getByTestId('drawer-wi-group').fill('換名稱')
+    await recompute(page)
+    await expect(drawer.getByTestId('drawer-distance')).toHaveValue(to ?? '')
+    await expect(drawer.getByTestId('drawer-wi-group')).toHaveValue('換名稱')
+    await expect(drawer.getByTestId('drawer-conflict')).toHaveCount(0)
+    await drawer.getByTestId('drawer-apply').click()
+    await expect.poll(() => fake.patches.length).toBe(1)
+    expect(sent(fake)).toMatchObject({ wi_group: '換名稱', distance_status: to, cycle: { a6: { reach_cm: 5 }, m3: { m_components: [{ distance_cm: 45 }] } } })
+  })
+}
+
+test('草稿抽屜：沒有未套用的修改時重算，欄位直接換成新值', async ({ page }) => {
+  const fake = new FakeDrafts()
+  oneDraft(fake, 'confirmed')
+  await openDrawer(page, fake, 'draft-edit')
+  await onCompute(page, fake, null)
+  await recompute(page)
+  await expect(drawerOf(page).getByTestId('drawer-distance')).toHaveValue('')
+  await expect(drawerOf(page).getByTestId('drawer-apply')).toBeDisabled()
+})
+
+for (const useNew of [true, false]) {
+  test(`草稿抽屜：正在改的格位被重算改掉時先問，選「${useNew ? '用更新後的值' : '用我改的'}」才能套用`, async ({ page }) => {
+    const fake = new FakeDrafts()
+    oneDraft(fake, null)
+    await openDrawer(page, fake, 'draft-edit')
+    await onCompute(page, fake, 'confirmed', 45)
+    const drawer = drawerOf(page)
+    await pickM(page, '30')
+    await drawer.getByTestId('summary-freq').fill('3')
+    await recompute(page)
+    await expect(drawer.getByTestId('drawer-conflict')).toContainText('「格位」')
+    await expect(drawer.getByTestId('drawer-waiting')).toHaveCount(0)
+    await page.waitForTimeout(800)  // 重算完了、試算也回來了：這時還不能套用只因為衝突
+    await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+    await drawer.getByTestId(useNew ? 'drawer-conflict-new' : 'drawer-conflict-mine').click()
+    await expect(drawer.getByTestId('drawer-conflict')).toHaveCount(0)
+    await drawer.getByTestId('drawer-apply').click()
+    await expect.poll(() => fake.patches.length).toBe(1)
+    expect(sent(fake)).toMatchObject({ frequency: 3, cycle: { a6: { reach_cm: 5 }, m3: { m_components: [{ distance_cm: useNew ? 45 : 30 }] } } })
+  })
+}
+
+test('草稿抽屜：重算到清單重讀完成前不能套用，之後送出的是新距離', async ({ page }) => {
+  const fake = new FakeDrafts()
+  oneDraft(fake, null)
+  let compute = () => {}, reread = () => {}
+  const computeGate = new Promise<void>(r => { compute = r }), rereadGate = new Promise<void>(r => { reread = r })
+  await openDrawer(page, fake, 'draft-edit')
+  await onCompute(page, fake, 'confirmed', 45, computeGate)
+  const drawer = drawerOf(page)
+  await page.route(`**/api/v2/worksheets/${WS}/drafts`, async route => {
+    if (route.request().method() === 'GET') await rereadGate
+    return route.fallback()
+  })
+  const done = page.waitForResponse('**/drafts/compute-distances')
+  await recompute(page)
+  await drawer.getByTestId('summary-freq').fill('3')
+  await expect(drawer.getByTestId('drawer-waiting')).toBeVisible()
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+  compute()
+  await done
+  await page.waitForTimeout(300)
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()  // 算完了但清單還沒重讀回來
+  reread()
+  await expect(drawer.getByTestId('drawer-waiting')).toHaveCount(0)
+  await drawer.getByTestId('drawer-apply').click()
+  await expect.poll(() => fake.patches.length).toBe(1)
+  expect(sent(fake)).toMatchObject({ frequency: 3, distance_status: 'confirmed', cycle: { a6: { reach_cm: 5 }, m3: { m_components: [{ distance_cm: 45 }] } } })
+})
+
+test('草稿抽屜：送出期間欄位鎖住，不會丟掉新的輸入；改格位後要等這一次的試算才能套用', async ({ page }) => {
+  const fake = new FakeDrafts()
+  oneDraft(fake, null)
+  await install(page, fake)
+  const held = await controlCalc(page)
+  await enterWorkspace(page)
+  await page.getByTestId('draft-edit').first().click()
+  const drawer = drawerOf(page)
+  await expect.poll(() => held.length).toBe(1)
+  await held[0](4848)
+  await expect(drawer).toContainText('4848')  // 打開時的試算已經回來
+  await pickM(page, '30')
+  await expect.poll(() => held.length).toBe(2)
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()  // 上一次的試算不能拿來套用
+  await held[1](60)
+  let release = () => {}
+  const gate = new Promise<void>(r => { release = r })
+  await page.route('**/api/v2/worksheet-drafts/*', async route => { await gate; return route.fallback() })
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-wi-group')).toBeDisabled()
+  await expect(drawer.getByTestId('summary-freq')).toBeDisabled()
+  release()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('草稿已更新')
+  await expect(drawer.getByTestId('drawer-wi-group')).toBeEnabled()
+})
+
+test('草稿抽屜：衝突的兩邊改成一樣就不再算衝突，之後再改也不會又跳出來', async ({ page }) => {
+  const fake = new FakeDrafts()
+  oneDraft(fake, null)
+  await openDrawer(page, fake, 'draft-edit')
+  await onCompute(page, fake, 'confirmed', 45)
+  const drawer = drawerOf(page)
+  await pickM(page, '30')
+  await recompute(page)
+  await expect(drawer.getByTestId('drawer-conflict')).toBeVisible()
+  await pickM(page, '45')
+  await expect(drawer.getByTestId('drawer-conflict')).toHaveCount(0)
+  await pickM(page, '30')
+  await expect(drawer.getByTestId('drawer-conflict')).toHaveCount(0)
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+})
+
+test('已寫入的列：抽屜裡改的距離狀態，在距離表也被改成別的：先選一個才能套用', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push(oneM(null))
+  await openDrawer(page, fake, 'work-edit')
+  const drawer = drawerOf(page)
+  await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  await openSection(page, 'distance')
+  await page.getByTestId('distance-toggle').click()
+  await page.getByTestId('distance-mark-manual').first().click()
+  await expect(drawer.getByTestId('drawer-conflict')).toBeVisible()
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+  await drawer.getByTestId('drawer-conflict-mine').click()
+  await drawer.getByTestId('drawer-apply').click()
+  expect(await saveNow(page, fake, 1)).toMatchObject({ distance_status: 'not_applicable' })
+})
+
+for (const ok of [true, false]) {
+  test(`草稿抽屜：送出途中換到別列，${ok ? '成功' : '失敗'}的結果不可以影響新的那一列`, async ({ page }) => {
+    const fake = new FakeDrafts()
+    oneDraft(fake, null)
+    fake.add({ cycle: ONE_M, narrative: '第二列', to_vocab_id: 'v', frequency: 7 })
+    await openDrawer(page, fake, 'draft-edit')
+    const drawer = drawerOf(page)
+    let release = () => {}
+    const gate = new Promise<void>(r => { release = r })
+    await page.route('**/api/v2/worksheet-drafts/*', async route => {
+      await gate
+      return ok ? route.fallback() : route.fulfill({ status: 409, contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'CONFLICT', message: 'x', detail: { code: 'CONFLICT' } } }) })
+    })
+    await drawer.getByTestId('summary-freq').fill('3')
+    await drawer.getByTestId('drawer-apply').click()
+    let asked = ''
+    page.once('dialog', d => { asked = d.message(); void d.accept() })
+    await drawer.getByRole('button', { name: '下一列' }).click()
+    await expect(drawer.getByTestId('summary-freq')).toHaveValue('7')
+    expect(asked).toBe('這一列的修改正在儲存，離開不會取消；如果沒有存到，會在畫面下方通知。要離開嗎？')
+    const done = page.waitForResponse('**/api/v2/worksheet-drafts/*')
+    release()
+    await done
+    await expect(drawer.getByTestId('summary-freq')).toBeEnabled()
+    await expect(drawer.getByTestId('summary-freq')).toHaveValue('7')
+    await expect(drawer.getByTestId('drawer-msg')).toHaveCount(0)
+    const failed = page.getByTestId('ws-apply-failed')
+    if (ok) await expect(failed).toHaveCount(0)
+    else {  // 失敗要說是哪一列；換步驟也還在，按了才關
+      await expect(failed).toContainText(/第 1 列（草稿）剛才的操作沒有完成：.+/)
+      await expect(failed).toHaveAttribute('role', 'alert')
+      await page.getByTestId('ws-step-3').dispatchEvent('click')
+      await expect(failed).toBeVisible()
+      await page.getByTestId('ws-apply-failed-close').click()
+      await expect(failed).toHaveCount(0)
+    }
+    await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+    await drawer.getByTestId('drawer-wi-group').fill('換名稱')  // 還能繼續改這一列
+    await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  })
+}
+
+for (const how of ['關閉', '關閉後再打開同一列', '從表上編輯別列', '停在原列'] as const) {
+  test(`草稿抽屜：存檔失敗時一定有訊息（${how}）`, async ({ page }) => {
+    const fake = new FakeDrafts()
+    oneDraft(fake, null)
+    fake.add({ cycle: ONE_M, narrative: '第二列', to_vocab_id: 'v', frequency: 7 })
+    await openDrawer(page, fake, 'draft-edit')
+    const drawer = drawerOf(page)
+    let release = () => {}
+    const gate = new Promise<void>(r => { release = r })
+    await page.route('**/api/v2/worksheet-drafts/*', async route => {
+      await gate
+      return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'CONFLICT', message: 'x', detail: { code: 'CONFLICT' } } }) })
+    })
+    await drawer.getByTestId('summary-freq').fill('3')
+    await drawer.getByTestId('drawer-apply').click()
+    let asked = ''
+    page.on('dialog', d => { asked = d.message(); void d.accept() })
+    if (how.startsWith('關閉')) {
+      await drawer.getByTestId('drawer-cancel').dispatchEvent('click')
+      await expect(drawer).toHaveCount(0)
+    }
+    if (how === '關閉後再打開同一列') await page.getByTestId('draft-edit').first().click()
+    if (how === '從表上編輯別列') {
+      await page.getByTestId('draft-edit').nth(1).dispatchEvent('click')
+      await expect(drawer.getByTestId('summary-freq')).toHaveValue('7')
+    }
+    release()
+    if (how === '停在原列') {
+      await expect(drawer.getByTestId('drawer-msg')).toBeVisible()
+      await expect(page.getByTestId('ws-apply-failed')).toHaveCount(0)
+      await expect(drawer.getByTestId('summary-freq')).toHaveValue('3')  // 沒存到：輸入還在，可以再送
+    } else {
+      expect(asked).toContain('正在儲存')
+      await expect(page.getByTestId('ws-apply-failed')).toContainText('第 1 列（草稿）剛才的操作沒有完成')
+      await expect(page.getByTestId('drawer-msg')).toHaveCount(0)
+    }
+  })
+}
+
+/** 送出第 1 列的修改（回應先扣住）；`release()` 之後回 409（`fails` 次；之後照常存）。 */
+async function heldApply(page: Page, fails = Infinity, fake = new FakeDrafts()) {
+  oneDraft(fake, null)
+  for (let i = 2; i <= 30; i++) fake.add({ cycle: ONE_M, narrative: `第 ${i} 列`, to_vocab_id: 'v', frequency: 7 })
+  await openDrawer(page, fake, 'draft-edit')
+  let release = () => {}
+  const gate = new Promise<void>(r => { release = r })
+  await page.route('**/api/v2/worksheet-drafts/*', async route => {
+    await gate
+    if (fails-- <= 0) return route.fallback()
+    return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'CONFLICT', message: 'x', detail: { code: 'CONFLICT' } } }) })
+  })
+  const drawer = drawerOf(page)
+  await drawer.getByTestId('summary-freq').fill('3')
+  await drawer.getByTestId('drawer-apply').click()
+  page.on('dialog', d => void d.accept())
+  return { drawer, release }
+}
+/** 元素中心點最上層的東西是不是它自己（或裡面的東西）：被蓋住就是 false。 */
+const onTop = (page: Page, testId: string) => page.getByTestId(testId).evaluate(el => {
+  const r = el.getBoundingClientRect()
+  return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+})
+
+for (const [width, height] of [[1920, 900], [1100, 800], [390, 800]] as const) {
+  test(`離開後存檔失敗的通知：捲動後仍在最上層、按得到，不蓋住抽屜的按鈕（寬 ${width}）`, async ({ page }, info) => {
+    const { drawer, release } = await heldApply(page)
+    await page.setViewportSize({ width, height })
+    await drawer.getByRole('button', { name: '下一列' }).click()
+    release()
+    await expect(page.getByTestId('ws-apply-failed')).toBeVisible()
+    await page.getByTestId('draft-row').last().scrollIntoViewIfNeeded()
+    await expect.poll(() => page.evaluate(() => [document.scrollingElement!, ...document.querySelectorAll('main')].some(e => e.scrollTop > 100))).toBe(true)
+    await page.screenshot({ path: info.outputPath('apply-failed.png') })
+    for (const id of ['ws-apply-failed', 'ws-apply-failed-close', 'drawer-cancel', 'drawer-apply', 'row-drawer-prev', 'row-drawer-next', 'row-drawer-close'])
+      expect(await onTop(page, id), id).toBe(true)
+    await page.getByTestId('ws-apply-failed-close').click()
+    await expect(page.getByTestId('ws-apply-failed')).toHaveCount(0)
+  })
+}
+
+test('離開整個工時表頁之後才失敗：回到同一份工時表仍看得到', async ({ page }) => {
+  const { drawer, release } = await heldApply(page)
+  await drawer.getByTestId('drawer-cancel').dispatchEvent('click')
+  await page.getByRole('button', { name: '← 返回工時表清單' }).click()
+  const done = page.waitForResponse('**/api/v2/worksheet-drafts/*')
+  release()
+  await done
+  await page.getByTestId('case-row-sku').filter({ hasText: '工作區測試' }).click()
+  await page.getByRole('button', { name: '編輯工時表' }).click()
+  await expect(page.getByTestId('ws-apply-failed')).toContainText('第 1 列（草稿）剛才的操作沒有完成')
+})
+
+test('存檔還沒回來時關掉再打開同一列：不能再送一次；回來後才解鎖', async ({ page }) => {
+  const { drawer, release } = await heldApply(page)
+  await drawer.getByTestId('drawer-cancel').dispatchEvent('click')
+  await page.getByTestId('draft-edit').first().click()
+  await expect(drawer.getByTestId('summary-freq')).toBeVisible()
+  await expect(drawer.getByTestId('summary-freq')).toBeDisabled()
+  release()
+  await expect(drawer.getByTestId('summary-freq')).toBeEnabled()
+})
+
+test('同一列再點一次「編輯」：未套用的修改還在，換到別列時還是會先問', async ({ page }) => {
+  const fake = new FakeDrafts()
+  oneDraft(fake, null)
+  fake.add({ cycle: ONE_M, narrative: '第二列', to_vocab_id: 'v', frequency: 7 })
+  await openDrawer(page, fake, 'draft-edit')
+  const drawer = drawerOf(page)
+  await drawer.getByTestId('summary-freq').fill('3')
+  let asked = ''
+  const sameRow = (d: { message: () => string; dismiss: () => Promise<void> }) => { asked = d.message(); void d.dismiss() }
+  page.on('dialog', sameRow)
+  await page.getByTestId('draft-edit').first().dispatchEvent('click')
+  expect(asked).toBe('')  // 點同一列不必問
+  page.off('dialog', sameRow)
+  page.once('dialog', d => { asked = d.message(); void d.dismiss() })
+  await page.getByTestId('draft-edit').nth(1).dispatchEvent('click')
+  expect(asked).toContain('要放棄嗎')
+  await expect(drawer.getByTestId('summary-freq')).toHaveValue('3')
+})
+
+test('抽屜儲存中關掉：回來之前表上的採用、批次、確認全部都不能按；別列照樣可以改', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.extraIssues.d2 = [{ code: 'object_count', severity: 'hint', field: null, detail: countNote({ n: 4, advice: 'adopt' }) }]
+  fake.countPlans.d2 = { n: 4, changed: ['d2'], kept: [] }
+  const { drawer, release } = await heldApply(page, 0, fake)
+  await drawer.getByTestId('drawer-cancel').dispatchEvent('click')
+  await expect(drawer).toHaveCount(0)
+  await page.getByTestId('draft-row').nth(2).getByRole('checkbox').check()
+  const locked = [page.getByTestId('object-count-adopt'), page.getByTestId('object-count-skip'), page.getByTestId('work-batch-delete')]
+  for (const b of [...locked, page.getByTestId('draft-confirm-all')]) await expect(b).toBeDisabled()
+  await page.getByTestId('draft-edit').nth(1).click()  // 第 2 列：不受第 1 列影響
+  await expect(drawer.getByTestId('summary-freq')).toBeEnabled()
+  await drawer.getByTestId('summary-freq').fill('5')
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  release()
+  for (const b of locked) await expect(b).toBeEnabled()
+})
+
+test('同一列後來存成功：舊的失敗通知自己消失；別列存成功不影響', async ({ page }) => {
+  const { drawer, release } = await heldApply(page, 1)
+  await drawer.getByRole('button', { name: '下一列' }).click()
+  release()
+  await expect(page.getByTestId('ws-apply-failed')).toBeVisible()
+  await drawer.getByTestId('summary-freq').fill('9')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toBeVisible()
+  await expect(page.getByTestId('ws-apply-failed')).toBeVisible()
+  await drawer.getByRole('button', { name: '上一列' }).click()
+  await drawer.getByTestId('summary-freq').fill('3')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toBeVisible()
+  await expect(page.getByTestId('ws-apply-failed')).toHaveCount(0)
+})
+
+test('打開別份工時表：畫面不顯示這一份的失敗通知，回來才看得到', async ({ page }) => {
+  const OTHER = 'ws-other'
+  const [mine] = MOCK_CASES.items
+  const { drawer, release } = await heldApply(page, Infinity, Object.assign(new FakeDrafts(), { cases: { total: 2, items: [mine,
+    { ...mine, process_version_id: 'pv-o', worksheet_id: OTHER, process_name: '另一份', sku_id: 'sk2', sku_name: 'SKU 002',
+      versions: [{ ...mine.versions[0], process_version_id: 'pv-o', worksheet_id: OTHER }] }] } }))
+  await page.route(`**/worksheets/${OTHER}**`, route => route.fallback({ url: route.request().url().replace(OTHER, WS) }))
+  await drawer.getByRole('button', { name: '下一列' }).click()
+  release()
+  const note = page.getByTestId('ws-apply-failed')
+  await expect(note).toBeVisible()
+  const open = async (name: string) => {
+    await page.getByRole('button', { name: '← 返回工時表清單' }).click()
+    await page.getByTestId('case-row-sku').filter({ hasText: name }).click()
+    await page.getByRole('button', { name: '編輯工時表' }).click()
+    await page.getByTestId('ws-step-4').click()
+    await expect(page.getByTestId('draft-area')).toBeVisible()
+  }
+  await open('另一份')
+  await expect(page.getByTestId('case-context-bar')).toContainText('另一份')
+  await expect(note).toHaveCount(0)
+  await open('工作區測試')
+  await expect(note).toBeVisible()
+})
+
+test('句子沒寫「一次」、列數剛好等於 Excel 數量：每一列都看得到 Excel 數量的說明，不叫人把每一列設成 N', async ({ page }) => {
+  // 「拿 2 顆螺絲放到治具，然後放到上蓋」拆成拿、放、拿、放：同動作合計也是 2，但其實每一列都要做 2 次
+  const fake = new FakeDrafts()
+  const place = { ...GM, p5: { p_base_code: 'p_simple' } }
+  for (const [i, cycle] of [GM, place, GM, place].entries())
+    fake.add({ cycle, narrative: `第 ${i + 1} 步`, object_vocab_id: 'v', frequency: 1 }, { group_key: 'g', order_in_group: i, source: 'ai_service',
+      parse_snapshot: { complete: true, issues: [], quantity: { excel: 2, rule: '3', applied: false, reason: 'ai_expanded' } } } as never)
+  await install(page, fake)
+  await enterWorkspace(page)
+  const notes = page.getByTestId('draft-quantity')
+  await expect(notes).toHaveCount(4)
+  for (const n of await notes.all()) {
+    await expect(n).toContainText('AI 已展開成相同物件的多個動作')
+    await expect(n).not.toContainText(/設成 ?2|改成 ?2|每一?列/)
+  }
+})
+
+test('AI 拆成好幾列的提醒：說明請確認每一列，不出現數字建議與「採用」', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const say = (screw_fix: boolean) => [{ code: 'object_count', severity: 'hint', field: null, detail: countNote({ advice: 'ask_rows', reason: screw_fix ? null : 'several_rows', screw_fix }) }]
+  for (const fix of [false, true]) fake.extraIssues[fake.add({ cycle: GM, narrative: '拿' }).id] = say(fix)
+  await install(page, fake)
+  await enterWorkspace(page)
+  const hint = page.getByTestId('draft-object-count')
+  await expect(hint.first()).toContainText('AI 把同一個動作拆成好幾列')
+  await expect(hint.nth(1)).toContainText('AI 把鎖附拆成好幾列')
+  await expect(page.getByTestId('object-count-adopt')).toHaveCount(0)
+  await expect(page.getByTestId('object-count-skip')).toHaveCount(2)
+})
+
+test('已寫入的列：清掉 M 動作後套用，不可以說「剛在別處更新過」', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push(oneM(null))
+  await openDrawer(page, fake, 'work-edit')
+  const drawer = drawerOf(page)
+  await drawer.getByTestId('flow-item-M').getByRole('button').first().click()
+  const modal = page.locator('[data-slot-modal]')
+  await modal.locator('select').first().selectOption('')
+  await modal.getByRole('button', { name: '✕' }).click()
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('還沒存檔')
+  await drawer.getByTestId('drawer-wi-group').fill('換名稱')  // 有衝突時「套用」不能按
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  await expect(drawer.getByTestId('drawer-conflict')).toHaveCount(0)
+})
+
+test('清單重新讀取失敗：抽屜與表上的採用、批次、確認都鎖住，按「重新讀取」成功後恢復', async ({ page }) => {
+  const fake = new FakeDrafts()
+  oneDraft(fake, null)
+  fake.add({ cycle: GM, narrative: '乙', frequency: 1 }, { source: 'ai_service', parse_snapshot: { complete: true, issues: [], object_count: { n: 4, evidence: '一次拿 4 個' } } } as never)
+  await openDrawer(page, fake, 'draft-edit')
+  await onCompute(page, fake, 'confirmed', 45)
+  let broken = true
+  await page.route(`**/api/v2/worksheets/${WS}/drafts`, route => (broken && route.request().method() === 'GET'
+    ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'INTERNAL', message: 'x' } }) }) : route.fallback()))
+  const drawer = drawerOf(page)
+  await drawer.getByTestId('summary-freq').fill('3')
+  await recompute(page)
+  await expect(drawer.getByTestId('drawer-reload')).toBeVisible({ timeout: 15_000 })
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+  await page.getByTestId('ws-step-4').dispatchEvent('click')
+  await expect(page.getByTestId('work-reread-failed')).toBeVisible()
+  for (const id of ['object-count-adopt', 'draft-confirm-all', 'object-count-skip']) await expect(page.getByTestId(id)).toBeDisabled()
+  broken = false
+  await drawer.getByTestId('drawer-reload').click()
+  await expect(page.getByTestId('work-reread-failed')).toHaveCount(0)
+  await expect(page.getByTestId('object-count-adopt')).toBeEnabled()
+  await drawer.getByTestId('drawer-apply').click()
+  await expect.poll(() => fake.patches.length).toBe(1)
+  expect(sent(fake)).toMatchObject({ frequency: 3, distance_status: 'confirmed', cycle: { m3: { m_components: [{ distance_cm: 45 }] } } })
+})
+
+test('確認時重算後仍缺距離（清單上只看得到「要重算」）：被擋的列與原因留在畫面上', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const d = fake.add({ cycle: GM, narrative: '甲', to_vocab_id: 'v', distance_status: 'confirmed' })
+  fake.extraIssues[d.id] = [{ code: 'compute_stale', severity: 'auto', field: null, detail: {} }]
+  await install(page, fake)
+  await page.route('**/work-rows/confirm', route => route.fulfill({ status: 409, contentType: 'application/json',
+    body: JSON.stringify({ error: { code: 'ROWS_BLOCKED', message: 'x', detail: { code: 'ROWS_BLOCKED', blocked_count: 1,
+      rows: [{ row_id: d.id, codes: ['distance_missing'] }] } } }) }))
+  await enterWorkspace(page)
+  const reread = page.waitForResponse('**/work-rows')
+  await page.getByTestId('draft-confirm-all').click()
+  await reread
+  await expect(page.getByTestId('blocked-group-distance_missing')).toBeVisible()
+  await expect(page.getByTestId('draft-row')).toHaveAttribute('data-flagged', 'true')
+  await expect(page.getByTestId('blocked-group-distance_missing')).toContainText('先到步驟 3 按「計算」，再看缺哪一格')
+  // 人標了「手動」：算處理了，不必等重算，從摘要拿掉
+  await page.getByTestId('draft-edit').click()
+  await drawerOf(page).getByTestId('drawer-distance').selectOption('manual')
+  await drawerOf(page).getByTestId('drawer-apply').click()
+  await expect(page.getByTestId('blocked-group-distance_missing')).toHaveCount(0)
 })

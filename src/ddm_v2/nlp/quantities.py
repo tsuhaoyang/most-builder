@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 UNIT_TO_CM: dict[str, float] = {
@@ -175,8 +176,10 @@ def extract_item_counts(norm: str) -> list[ExtractedQuantity]:
 
 
 # ════════ 句中的「一次拿 N 個」「用 X 鎖 N 顆」（ADR-049 A3）════════
-# 三分法裡 (c) 物件數量、(b) 同一次拿住動作重複，都不是「這一句做幾次」。這裡只**辨識句型**，不判斷怎麼套用：
-# - `detect_object_count`：句子明確寫「一次拿 N 個」→ 物件數量（不乘工時、不是 frequency）；
+# 這裡只**辨識句型**，不判斷怎麼套用（判斷在 `services/v2/object_count_plan.py`）：
+# - `object_counts`：句子明確寫「一次拿 N 個」→ 標準 WI 一次只能拿一個，這一句可能要做 N 次（2026-12-31 裁決）；
+#   寫「不可一次拿 N 個」的不算；寫了數量但讀不出是幾個的（一打、4~6 個、超過 99）n＝0；
+# - `lock_counts`：「鎖 N 顆」；
 # - `detect_repeat_screws`：句子寫「用起子鎖 N 顆」且句中有工具詞 → 可能是「拿一次工具、鎖附重複 N 次」（只是建議）。
 # 寧可漏不可誤：只認明確句型；「Install 12 DIMMs」「Tighten K2X screws」（沒寫數量或沒有工具詞）都不算。
 
@@ -190,6 +193,8 @@ _NOT_OBJECT = frozenset({
     "minutes", "min", "hour", "hours", "degree", "degrees", "turn", "turns", "rotation", "rotations", "x",
 })
 MIN_HINT_COUNT, MAX_HINT_COUNT = 2, 99
+_NOT_A_COUNT = r"(?!\s*(?:cm|mm|inch|sec|step|deg|公分|毫米|吋|秒|度|[號号]))"  # 數字後面不是單位或「號」
+MAX_HITS = 20  # 一句最多看幾個命中；不只一個就當作不確定，再多沒有意義
 
 _EN_W = r"[A-Za-z][\w.-]*"
 # 只認句子明確寫「一次」的標記（at once／at a time／in one go／一次／同時）；單純「Pick up 6 labels」不算
@@ -205,12 +210,20 @@ _OBJ_EN_SIMUL = re.compile(
 _PICK_EN_VERB = re.compile(r"(?<![\w-])(?:pick(?:s|ing|ed)?(?:\s+up)?|take|takes|taking|grab|grabs|grabbing|grasp|get|gets)(?![\w-])",
                            re.IGNORECASE)
 _ZH_PICK = r"(?:拿取|拿起|拿|取出|取起|取|抓取|抓起|抓|夾取|夾起|夾|吸取|吸起)"
+PICK_VERB = rf"(?:{_ZH_PICK}用?|{_PICK_EN_VERB.pattern})"  # 拿取動詞（樣式字串；給別的模組組句型用）
 _ZH_ONCE = r"(?:一次|同時|同时)"
 _OBJ_ZH_A = re.compile(rf"{_ZH_ONCE}\s*(?:先)?{_ZH_PICK}\s*(?P<n>{_ZH_N})\s*(?P<noun>{_ZH_PIECE})", re.IGNORECASE)
 _OBJ_ZH_B = re.compile(rf"(?P<n>{_ZH_N})\s*(?P<noun>{_ZH_PIECE})\s*{_ZH_ONCE}\s*{_ZH_PICK}", re.IGNORECASE)
+# 「一次拿螺絲 4 顆」：名稱在數量前。名稱裡不能有放、到、從…，否則數到的是別的東西（孔、治具）
+_OBJ_ZH_C = re.compile(
+    rf"{_ZH_ONCE}\s*(?:先)?{_ZH_PICK}\s*(?P<name>(?:M\d+(?:\.\d+)?\s*)?(?![起取出一二兩两三四五六七八九十])[^\s\d,，。．.；;、放到至從从並并後后]{{1,12}}?)"
+    rf"\s*(?P<n>{_ZH_N})\s*(?P<noun>{_ZH_PIECE})", re.IGNORECASE)
+_ONCE_EN = re.compile(r"\b(?:at once|at a time|in one go|in one grasp|simultaneously)\b", re.IGNORECASE)
 _CLAUSE_SPLIT = re.compile(r"\.(?!\d)|[;,，。；]")
 
 _LOCK_EN_VERB = r"(?:tighten(?:ing)?|fasten(?:ing)?|secure|screw(?:ing)?|lock(?:ing)?|drive|torque)"
+# 鎖附動詞（樣式字串；同上）。單獨的 screw 多半是名詞（the screws），不算
+LOCK_VERB = (r"(?:鎖|拴緊|旋緊|(?<![\w-])(?:tighten(?:ing)?|fasten(?:ing)?|secure|screwing|screw (?:in|on|down)|lock(?:ing)?|drive|torque)\b)")
 _REPEAT_EN_A = re.compile(  # 動詞到數字、數字到 screws 之間各最多 2 個詞
     rf"(?<![\w-]){_LOCK_EN_VERB}\b(?:\s+[\w.-]+){{0,2}}?\s+(?<![\w.-])(?P<n>{_EN_NUM})\s+(?:[\w.-]+\s+){{0,2}}?"
     r"(?:screws?|bolts?|nuts?|fasteners?)\b",
@@ -223,6 +236,14 @@ _REPEAT_EN_B = re.compile(
 _REPEAT_ZH = re.compile(
     rf"(?:鎖附|鎖緊|鎖上|鎖|拴緊|旋緊)\s*(?P<n>{_ZH_N})\s*(?:顆|个|個|支|粒|根|pcs|pc)", re.IGNORECASE
 )
+# 「鎖附螺絲 8 顆」「鎖附螺絲 x 8」「鎖附螺絲於物件上*8次」：名稱在數量前（只給 `lock_counts` 用）。
+# 寫了位置就要有 x、*：「鎖附螺絲於治具 4 個孔」數的是孔
+_LOCK_UNIT = r"(?:次|顆|个|個|支|粒|根|pcs|pc)"
+_REPEAT_ZH_C = re.compile(
+    r"(?:鎖附|鎖緊|鎖上(?!蓋)|鎖|拴緊|旋緊)\s*(?P<name>(?:M\d+(?:\.\d+)?(?:[x×*]\d+)?\s*)?"
+    r"(?![附緊])[^\s\d,，。．.;；、:：!！?？*×於在到至拿取抓夾放並并後后]{1,12}?)\s*"
+    r"(?:(?:[於在到至][^\d,，。．.;；、*×]{1,12})?(?P<star>[x×*])\s*)?"
+    rf"(?P<n>{_ZH_N})(?(star)(?![\d.x×*]){_NOT_A_COUNT}(?:\s*{_LOCK_UNIT})?|\s*{_LOCK_UNIT})", re.IGNORECASE)
 _TOOL_EN = re.compile(
     r"(?<![\w-])(?:screw ?drivers?|electric (?:screw)?drivers?|power (?:screw)?drivers?|nut ?drivers?|"
     r"torque (?:screw)?drivers?|(?:electric |power )?drill)(?![\w-])",
@@ -238,6 +259,11 @@ class CountHint:
     n: int
     evidence: str
     tool: str | None = None
+    # `object_counts`、`lock_counts` 專用：片段在文字裡的位置，與片段裡的名詞（「8 screws at once」的 screws、「一次拿螺絲 4 顆」的螺絲）
+    start: int = 0
+    end: int = 0
+    noun: str = ""
+    between: str = ""  # 動詞和數量中間的文字（「鎖附螺絲於物件上*8次」的「螺絲於物件上」）：片段裡還要另外看懂的部分
 
 
 def _hint_n(raw: str) -> int | None:
@@ -252,31 +278,97 @@ def _norm_text(text: str) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text or "")).strip()
 
 
-def detect_object_count(text: str) -> CountHint | None:
+# 否定只認明確的詞，而且要緊接在數量片語前（英文中間可以隔拿取動詞）；「禁止區」「不良品」「不同」不是否定
+_NEGATED = re.compile(
+    r"(?:不可以?|不能|不得|不要|不[應应][該该]?|不宜|不准|不[許许]|不允[許许]|勿|[嚴严]?禁止|[嚴严]禁)\s*$"
+    rf"|\b(?:(?:do|does|must|should|can|may) ?not|(?:do|does|must|should|ca)n['’]t|never)\s+(?:{_PICK_EN_VERB.pattern}\s+(?:the\s+)?)?$",
+    re.IGNORECASE)
+_CLAUSE = re.compile(r"(?:[^，,。．；;、\n.]|\.(?=\d))+")
+
+# 句子寫了「一次拿」和某個數量，但上面的句型讀不出是幾個：只用來提醒，不猜數字。明寫「一次拿一個」的不算
+_PICK_ONCE_ZH = re.compile(rf"{_ZH_ONCE}\s*(?:先)?{_ZH_PICK}(?!\s*[起取出]?\s*(?:1|一)\s*{_ZH_PIECE})", re.IGNORECASE)
+_SOME_ZH = re.compile(  # 中文數字前不能緊接中文數字：每段只從頭起算一次，否則長句是平方級
+    rf"(?<![A-Za-z\d.第])(?:[2-9](?!\d)|\d{{2,}}){_NOT_A_COUNT}|(?<![第二兩两三四五六七八九十百千])[二兩两三四五六七八九十百千]+\s*(?:{_ZH_PIECE}|[~～至到打對对雙双把排串])"
+    rf"|一\s*[打對对雙双把些排串]|[幾几數数多]\s*{_ZH_PIECE}|半打|全部|所有", re.IGNORECASE)
+_ONE_EN = re.compile(rf"\b(?:one|1)\b(?!\s+(?:pair|dozen|couple))(?:\s+[\w-]+){{0,3}}\s+(?:{_ONCE_EN.pattern})", re.IGNORECASE)
+_SOME_EN = re.compile(
+    rf"(?<![\w.-])(?:[2-9]|\d{{2,}})(?!\w){_NOT_A_COUNT}|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|pair|couple|"
+    r"dozen|several|few|multiple|many|both|all)\b", re.IGNORECASE)
+
+
+# 名稱說的是好幾個（數量、範圍、全部、其餘），或看不出是一個。DIMM2、M3x8、DDR5、第一治具、十字起子、六角螺絲不算
+_ORDINARY_NUMERAL = re.compile(r"第[一二三四五六七八九十]+(?![一二三四五六七八九十\d、~～\-到至])|[十一]字|六角(?=螺|起子|扳|頭|套)")
+_MANY_ZH = re.compile(
+    rf"[{_ZH_NUM_CHARS.replace('一', '')}两千每各共再雙双多幾几~～、和與与及跟至到&+/,，]|(?<!安)全|若干|複數|陣列|群|逐|重[複覆]|總|其[餘他它]|剩[餘下]|左右|上下|前後|半[數打排盒箱]|整[排組列盤箱盒批套]")
+_MANY_EN = re.compile(
+    r"(?<![a-z\d.])\d|(?<![a-z\d])[x×*]\s*\d|[a-z]\d+\s*-\s*[a-z]\d|\b(?:and|or|to|each|every|total|again|repeat|remaining|remainder|others?|rest|"
+    r"half|dual|double|twin|triple|quad|another|various?|through|thru|rows? of|hundred|\w+teen)\b", re.IGNORECASE)
+
+
+def says_how_many(name: str) -> bool:
+    """名稱裡有數量、範圍、全部或其餘這類字：和句子用同一套數量詞，另加名稱才會遇到的寫法。"""
+    name = _ORDINARY_NUMERAL.sub(" ", _norm_text(name))
+    return any(rx.search(name) for rx in (_SOME_ZH, _SOME_EN, _MANY_ZH, _MANY_EN))
+
+
+def _unreadable(clause: str) -> bool:
+    if (m := _PICK_ONCE_ZH.search(clause)) is not None:
+        return _NEGATED.search(clause[: m.start()]) is None and _SOME_ZH.search(clause) is not None
+    verb = _PICK_EN_VERB.search(clause)
+    return (verb is not None and _ONCE_EN.search(clause) is not None and _NEGATED.search(clause[: verb.start()]) is None
+            and _ONE_EN.search(clause) is None and _SOME_EN.search(clause) is not None)
+
+
+def _noun(m: re.Match[str]) -> str:
+    if "name" in m.re.groupindex:
+        return m.group("name").strip()
+    if m.re in (_OBJ_EN_ONCE, _OBJ_EN_SIMUL, _REPEAT_EN_A):
+        return _ONCE_EN.split(m.string[m.end("n"): m.end()])[0].strip()
+    return ""
+
+
+def _count_hits(norm: str, matches: Iterable[tuple[re.Match[str], int]]) -> tuple[list[CountHint], list[int]]:
+    """（比對結果, 位移）→（沒被否定的命中，依出現順序, 被否定的位置）；同一個數字只算一次。"""
+    hits: dict[int, CountHint] = {}
+    denied = []
+    for m, at in matches:
+        if len(hits) >= MAX_HITS:
+            break
+        n, start = _hint_n(m.group("n")), at + m.start()
+        if n is None or (m.groupdict().get("noun") or "").lower() in _NOT_OBJECT:
+            continue
+        if _NEGATED.search(norm[:start]):
+            denied.append(start)
+            continue
+        hits.setdefault(at + m.start("n"), CountHint(n, m.group(0), start=start, end=at + m.end(), noun=_noun(m),
+                                                      between=m.string[m.start("name"): m.start("star" if m.group("star") else "n")] if m.re is _REPEAT_ZH_C else ""))
+    return [hits[k] for k in sorted(hits)], denied
+
+
+def object_counts(text: str) -> list[CountHint]:
     """「一次拿 N 個」：只認句子明確寫「一次」的標記（N … at once／at a time／in one go、一次拿 N 個、同時取 N 顆、
-    N 顆一次拿）；「simultaneously」同句要有拿取動詞。單純「Pick up 6 labels」不算。N 為 2–99；
-    數字後面是距離、時間、動作次數（cm、seconds、steps、times）的不算（所有句型）。多個命中時取最前面的一個。"""
+    N 顆一次拿、一次拿螺絲 N 顆）；「simultaneously」同句要有拿取動詞。單純「Pick up 6 labels」不算。N 為 2–99；
+    數字後面是距離、時間、動作次數（cm、seconds、steps、times）的不算（所有句型）；否定句（不可一次拿 N 個）不算。
+    寫了數量但讀不出是幾個（一打、a pair of、4~6 個、100 個…）：n＝0，片段是那個子句。"""
     norm = _norm_text(text)
-    hits: list[tuple[int, CountHint]] = []
-
-    def add(m: re.Match[str]) -> None:
-        n = _hint_n(m.group("n"))
-        noun = (m.groupdict().get("noun") or "").lower()
-        if n is not None and noun not in _NOT_OBJECT:
-            hits.append((m.start(), CountHint(n, m.group(0))))
-
-    for rx in (_OBJ_EN_ONCE, _OBJ_ZH_A, _OBJ_ZH_B):
-        for m in rx.finditer(norm):
-            add(m)
+    found = [(m, 0) for rx in (_OBJ_EN_ONCE, _OBJ_ZH_A, _OBJ_ZH_B, _OBJ_ZH_C) for m in rx.finditer(norm)]
     offset = 0
     for sentence in re.split(r"([.;。；](?!\d))", norm):  # 保留分隔符，才算得出原位置
         if _PICK_EN_VERB.search(sentence):
-            for m in _OBJ_EN_SIMUL.finditer(sentence):
-                n = _hint_n(m.group("n"))
-                if n is not None and (m.group("noun") or "").lower() not in _NOT_OBJECT:
-                    hits.append((offset + m.start(), CountHint(n, m.group(0))))
+            found += [(m, offset) for m in _OBJ_EN_SIMUL.finditer(sentence)]
         offset += len(sentence)
-    return min(hits, key=lambda h: h[0])[1] if hits else None
+    hits, denied = _count_hits(norm, found)
+    read = [h.start for h in hits] + denied
+    vague = [CountHint(0, c.group(0).strip()[:40], start=c.start(), end=c.end()) for c in _CLAUSE.finditer(norm)
+             if not any(c.start() <= at < c.end() for at in read) and _unreadable(c.group(0))]
+    return sorted([*hits, *vague], key=lambda h: h.start)[:MAX_HITS]
+
+
+def lock_counts(text: str) -> list[CountHint]:
+    """「鎖 N 顆」（tighten N screws、screws x N、鎖附螺絲 N 顆／x N／*N 次）：不管句子有沒有寫工具；要工具的版本是 `detect_repeat_screws`。"""
+    norm = _norm_text(text)
+    return _count_hits(norm, [(m, 0) for rx in (_REPEAT_EN_A, _REPEAT_EN_B, _REPEAT_ZH, _REPEAT_ZH_C)
+                              for m in rx.finditer(norm)])[0]
 
 
 def tool_word(text: str) -> str | None:

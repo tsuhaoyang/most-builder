@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from ddm_v2.schemas.v2.most import CycleIn
 from ddm_v2.schemas.v2.vocab import VocabKindOut
 from ddm_v2.schemas.v2.worksheet import DistanceStatus
+from ddm_v2.services.v2.object_count_plan import KeepReason
 
 DraftSource = Literal["manual", "ai_service", "rule_based", "imported"]
 DraftStatus = Literal["pending", "confirmed", "committed"]
@@ -128,7 +129,7 @@ class WiDraftOut(BaseModel):
     committed_wi_row_id: uuid.UUID | None = None
     # W3（v2_0053）
     source_rule_set_id: uuid.UUID | None = None
-    parse_snapshot: dict[str, Any] | None = None  # 解析當下的 complete／issues 等；人工草稿為 null
+    parse_snapshot: dict[str, Any] | None = None  # 解析當下的 complete／issues 等；人工草稿沒有解析紀錄：null，或只有事後寫入的鍵（distance、dismissed）
     stale_reason: StaleReason | None = None
     # v2_0064：原話與上傳檔列號（讀取時由匯入列／parse_snapshot 帶出，不是草稿的欄位）
     source_text: str | None = None
@@ -294,7 +295,8 @@ class DraftComputeOut(BaseModel):
 
 IssueSeverity = Literal["block", "auto", "hint"]
 IssueCode = Literal["object_not_zoned", "parse_incomplete", "ai_unknown_code", "distance_missing", "compute_stale",
-                    "ai_semantic_mismatch", "ai_possible_duplicate", "repeat_suggestion", "object_count"]
+                    "ai_semantic_mismatch", "ai_possible_duplicate", "repeat_suggestion", "object_count",
+                    "multi_pickup"]
 WorkRowKind = Literal["draft", "row"]
 WorkRowStatus = Literal["pending", "confirmed", "written"]
 
@@ -312,6 +314,19 @@ class RowStageOut(BaseModel):
     outcome: str
     actor: str
     occurred_at: datetime
+
+
+class ObjectCountKeptOut(BaseModel):
+    row_id: uuid.UUID
+    reason: KeepReason
+
+
+class ObjectCountPlanOut(BaseModel):
+    """按「採用：這一句做 N 次」會改哪些列（清單預覽），或剛剛改了哪些列（採用的回應）。`kept`：同一句不改的列與原因。"""
+
+    n: int
+    changed: list[uuid.UUID]
+    kept: list[ObjectCountKeptOut]
 
 
 class WorkRowOut(BaseModel):
@@ -336,6 +351,7 @@ class WorkRowOut(BaseModel):
     source_group_key: str | None = None
     source_row_no: int | None = None  # 上傳檔的列號
     issues: list[RowIssueOut]
+    object_count_plan: ObjectCountPlanOut | None = None  # 可以按「採用」時才有（ADR-049 2027-01-01 追記）
 
 
 class WorkRowsSummaryOut(BaseModel):
@@ -344,7 +360,7 @@ class WorkRowsSummaryOut(BaseModel):
     unconfirmed: int  # 還沒寫入的草稿（待確認＋已確認）
     pending: int  # 其中待確認的
     blocked_rows: int  # 有「擋下」問題的草稿數（已寫入的列不算：確認只檢查草稿）
-    review_rows: int  # 沒有擋下問題、但有未處理的 AI 審核提示的草稿數；前端「待處理」＝blocked_rows＋review_rows
+    review_rows: int  # 沒有擋下問題、但有未處理的審核提示（hint）的草稿數；前端「待處理」＝blocked_rows＋review_rows
     by_code: dict[str, int]
 
 
@@ -379,15 +395,23 @@ class RowReviewOut(BaseModel):
     recorded: bool
 
 
-DismissableHint = Literal["repeat_suggestion", "object_count"]  # 可略過的數量提示（單一來源；服務層由此取清單）
+DismissableHint = Literal["repeat_suggestion", "object_count", "multi_pickup"]  # 可略過的提示（單一來源；服務層由此取清單）
 
 
 class RowDismissIn(BaseModel):
-    """「略過」數量提示（ADR-049 A4）。`code`：要略過的提示。"""
+    """「略過」提示（ADR-049 A4、2026-12-31 追記）。`code`：要略過的提示。"""
 
     model_config = ConfigDict(extra="forbid")
 
     code: DismissableHint
+
+
+class ObjectCountAdoptIn(BaseModel):
+    """採用「這一句做 N 次」。`expected_row_ids`：畫面上說會改的列（含原列）；和現在不同就 409，不改任何一列。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_row_ids: list[uuid.UUID] = Field(min_length=1, max_length=1000)
 
 
 class RowEventsOut(BaseModel):
