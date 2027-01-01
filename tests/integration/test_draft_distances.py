@@ -15,6 +15,7 @@ import pytest
 from _layout_builders import assign, make_layout
 from sqlalchemy import text
 
+from ddm_v2.models.v2.row_record import RowEvent
 from ddm_v2.models.v2.wi_draft import WiDraftRow
 
 pytestmark = pytest.mark.integration
@@ -62,7 +63,7 @@ class World:
         for v, z in ((self.v_low, z_low), (self.v_mid, z_mid), (self.v_high, z_high), (self.v_obj, z_mid)):
             assign(db_session, layout.id, v.id, z.id)
         await db_session.commit()
-        self.ws_id, self.sku_id, self.z_mid_id = ws.id, sku.id, z_mid.id
+        self.ws_id, self.sku_id, self.z_mid_id, self.z_low_id = ws.id, sku.id, z_mid.id, z_low.id
         return self
 
     def gm(self, *, frm=None, to=None, obj=None, b1="b_none") -> dict:
@@ -257,7 +258,8 @@ async def test_human_set_status_is_kept_and_unassigned_zone_clears_computed_valu
 
 @pytest.mark.parametrize("touch", ["untouched", "wi_group", "g", "zone_without_recompute"])
 async def test_confirm_blocks_rows_whose_distance_cannot_be_computed(client, db_session, touch):
-    """算過一次、之後改歸區變成算不出來：不管有沒有再動過，確認全部重算後都要擋（之前會寫入缺距離的列）。"""
+    """算過一次、之後改歸區變成算不出來：不管有沒有再動過，確認全部重算後都要擋（之前會寫入缺距離的列）。
+    先標「手動」的列也一樣（Q4＝A，Howard 2027-01-01：取消距離狀態並擋下）；「此動作無距離」與算得出來的列不受影響。"""
     w = await World().build(db_session)
     gone, fine, na, manual = await _add(client, w.ws_id, [
         w.gm(frm=w.v_low, to=w.v_mid, obj=w.v_obj), w.gm(frm=w.v_high, to=w.v_high),
@@ -272,18 +274,24 @@ async def test_confirm_blocks_rows_whose_distance_cannot_be_computed(client, db_
     assert r.status_code == 200, r.text
     if touch != "zone_without_recompute":
         assert (await _compute(client, w.ws_id)).status_code == 200
-        c = (await _drafts(client, w.ws_id))[gone["id"]]["content"]
-        assert c.get("distance_status") is None
+        now = await _drafts(client, w.ws_id)
+        c = now[gone["id"]]["content"]
+        assert c.get("distance_status") is None and now[manual["id"]]["content"].get("distance_status") is None
         if touch == "wi_group":
             c["wi_group"] = "換名稱"
         elif touch == "g":
             c["cycle"]["g2"] = {"g_code": "g_pick_collect"}
         if touch != "untouched":
             assert (await client.patch(f"/api/v2/worksheet-drafts/{gone['id']}", json={"content": c})).status_code == 200
-    await _confirm_only_blocks(client, w.ws_id, gone["id"])
-    # 補上狀態後可以寫入，其他三列（算得出來、無距離、手動）本來就不受影響
-    c = (await _drafts(client, w.ws_id))[gone["id"]]["content"]
-    assert (await client.patch(f"/api/v2/worksheet-drafts/{gone['id']}", json={"content": {**c, "distance_status": "manual"}})).status_code == 200
+    await _confirm_only_blocks(client, w.ws_id, gone["id"], manual["id"])
+    if touch == "zone_without_recompute":
+        # 被擋時整筆復原，畫面上還是舊的距離：這時標「手動」不算看過清空的 0，仍要擋
+        await _edit(client, w, gone["id"], distance_status="manual")
+        await _confirm_only_blocks(client, w.ws_id, gone["id"], manual["id"])
+        assert (await _compute(client, w.ws_id)).status_code == 200
+    # 看過之後補上狀態就可以寫入，其他兩列（算得出來、無距離）本來就不受影響
+    for d in (gone, manual):
+        await _edit(client, w, d["id"], distance_status="manual")
     r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1})
     assert r.status_code == 200, r.text
 
@@ -330,7 +338,8 @@ async def test_a_slot_the_system_cleared_is_filled_again_once_it_can_be_computed
 
     await _put_zone(client, w, w.v_mid, None)  # 「到哪裡」沒有歸區：A3、A6 都算不出來
     assert (await _compute(client, w.ws_id)).status_code == 200
-    assert _lengths((await _drafts(client, w.ws_id))[d["id"]]) == {"a3": 0, "a6": 0}
+    emptied = (await _drafts(client, w.ws_id))[d["id"]]
+    assert _lengths(emptied) == {"a3": 0, "a6": 0} and emptied["content"]["distance_status"] is None
     if how == "uncomputable_twice":
         assert (await _compute(client, w.ws_id)).status_code == 200
     elif how == "other_field":
@@ -349,7 +358,7 @@ async def test_a_slot_the_system_cleared_is_filled_again_once_it_can_be_computed
         now = (await _drafts(client, w.ws_id))[d["id"]]
         assert _lengths(now) == {"refilled": want, "kept": {"a3": 0, "a6": 0}, "typed": {"a3": 5, "a6": 5}}[after]
     assert now["content"]["distance_status"] == {
-        "manual_before": "manual", "zero_marked_no_distance": "not_applicable"}.get(how, "confirmed" if after == "refilled" else "manual")
+        "zero_marked_no_distance": "not_applicable"}.get(how, "confirmed" if after == "refilled" else "manual")
 
 
 async def test_saving_another_field_does_not_ask_for_a_recompute(client, db_session):
@@ -372,10 +381,814 @@ async def test_saving_another_field_does_not_ask_for_a_recompute(client, db_sess
     assert not await stale()
 
 
-async def _confirm_only_blocks(client, ws_id, draft_id):
+async def _status(client, w, draft_id):
+    return (await _drafts(client, w.ws_id))[draft_id]["content"]["distance_status"]
+
+
+async def _parsed_row(client, db_session, **vocab) -> tuple[World, dict]:
+    w = await World().build(db_session)
+    (d,) = await _add(client, w.ws_id, [w.gm(**{k: getattr(w, v) for k, v in vocab.items()})])
+    await _as_parsed(db_session, [d])
+    return w, d
+
+
+async def test_manual_distances_typed_by_a_person_survive_a_zone_change(client, db_session):
+    """Q4：人自己填的 A 值不可清掉；算不出來的格位都是人填的，「手動」也不取消。只要有一格是系統清掉的就取消，人填的那格照樣留著。"""
+    w, d = await _parsed_row(client, db_session, frm="v_low", to="v_mid", obj="v_obj")
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    await _edit(client, w, d["id"], a3={"reach_cm": 12}, distance_status="manual")
+    await _put_zone(client, w, w.v_mid, None)
+    for _ in range(2):
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert _lengths((await _drafts(client, w.ws_id))[d["id"]]) == {"a3": 12, "a6": 0}
+        assert await _status(client, w, d["id"]) is None
+    # 補上自己的距離並重新標示：之後怎麼重算都不動
+    await _edit(client, w, d["id"], a6={"reach_cm": 7}, distance_status="manual")
+    for _ in range(3):
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert _lengths((await _drafts(client, w.ws_id))[d["id"]]) == {"a3": 12, "a6": 7}
+        assert await _status(client, w, d["id"]) == "manual"
+
+
+@pytest.mark.parametrize("parsed", [99, 0], ids=["parsed_99", "parsed_0"])
+async def test_manual_is_cancelled_once_and_never_again_after_a_person_accepts(client, db_session, parsed):
+    """從沒算出來過的格位（系統沒有清，值還是解析的）：「手動」第一次重算取消，人看過再標就算認可，不會永遠擋住。"""
+    w = await World().build(db_session)
+    content = {**w.gm(frm=w.v_low, to=w.v_loose), "distance_status": "manual"}
+    for slot in ("a0", "a3", "a6"):
+        content["cycle"][slot] = {"reach_cm": parsed}
+    (d,) = await _add(client, w.ws_id, [content])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert await _status(client, w, d["id"]) is None
+    await _edit(client, w, d["id"], distance_status="manual")
+    for n in range(3):
+        if n == 1:  # 中間改了會讓計算過期的欄位
+            await _edit(client, w, d["id"], object_vocab_id=str(w.v_obj.id))
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _status(client, w, d["id"]) == "manual", n
+    # 歸區後系統填進去，之後又算不出來：這是新的變動，要再看一次
+    await _put_zone(client, w, w.v_loose, w.z_mid_id)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert _lengths((await _drafts(client, w.ws_id))[d["id"]])["a6"] > 0
+    await _put_zone(client, w, w.v_loose, None)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert await _status(client, w, d["id"]) is None
+
+
+async def test_manual_cancelled_then_zoned_again_is_confirmed_by_the_system(client, db_session):
+    """人補歸區：又算得出來，系統重新填並標「已確認」，可以寫入。"""
+    w, d = await _parsed_row(client, db_session, frm="v_low", to="v_mid", obj="v_obj")
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    await _edit(client, w, d["id"], distance_status="manual")
+    await _put_zone(client, w, w.v_mid, None)
+    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1})
+    assert r.status_code == 409 and await _status(client, w, d["id"]) == "manual", "被擋時整筆復原"
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1})
+    assert r.status_code == 200, r.text
+
+
+async def test_a_hand_entered_draft_marked_manual_keeps_its_status(client, db_session):
+    """手動新增、沒有解析值的草稿：系統沒給過任何值，留空也是人決定的，「手動」不取消；系統算出來過、又算不出來才取消。"""
+    w = await World().build(db_session)
+    content = {**w.gm(frm=w.v_low, to=w.v_loose), "distance_status": "manual"}
+    content["cycle"].update({slot: {"reach_cm": 0} for slot in ("a0", "a3", "a6")})
+    (d,) = await _add(client, w.ws_id, [content])
+    for zone, want in ((None, "manual"), (w.z_mid_id, "manual"), (None, None)):
+        await _put_zone(client, w, w.v_loose, zone)
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _status(client, w, d["id"]) == want, zone
+
+
+def _cm(w, parsed: float) -> dict:
+    return {"hand": "RH", "frequency": 1, "narrative": "n", "from_vocab_id": str(w.v_low.id), "to_vocab_id": str(w.v_mid.id), "cycle": {
+        "seq": "CM", "rule_set_code": w.rs_code, "a0": {"reach_cm": parsed}, "b1": {"b_code": "b_none"}, "g2": {"g_code": "g_grasp"},
+        "m3": {"m_components": [{"verb_code": "m_push", "distance_cm": parsed}]}, "x4": {"x_code": "x_none"}, "i5": {"i_code": "i_none"},
+        "a6": {"reach_cm": parsed}}}
+
+
+async def _kept(client, w, draft_id, slot) -> float:
+    from ddm_v2.services.v2.wi_draft_service import slot_values
+
+    return sum(slot_values((await _drafts(client, w.ws_id))[draft_id]["content"]["cycle"])[slot])
+
+
+async def _typed(client, db_session, seq: str, parsed: float, typed: float, slot: str) -> tuple[World, dict]:
+    """系統先算出一個值，人改成 `typed`（等於解析值）並標「手動」。"""
+    w = await World().build(db_session)
+    content = _cm(w, parsed)
+    if seq == "GM":
+        content = w.gm(frm=w.v_low, to=w.v_mid)
+        content["cycle"].update({s: {"reach_cm": parsed} for s in ("a0", "a3", "a6")})
+    (d,) = await _add(client, w.ws_id, [content])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert await _kept(client, w, d["id"], slot) not in (typed, 0)
+    c = (await _drafts(client, w.ws_id))[d["id"]]["content"]
+    if slot == "m3":
+        c["cycle"]["m3"]["m_components"][0]["distance_cm"] = typed
+    else:
+        c["cycle"][slot] = {"reach_cm": typed}
+    await client.patch(f"/api/v2/worksheet-drafts/{d['id']}", json={"content": {**c, "distance_status": "manual"}})
+    return w, d
+
+
+@pytest.mark.parametrize("value", [0, 33], ids=["zero", "same_as_parsed"])
+@pytest.mark.parametrize("seq,slot", [("GM", "a6"), ("GM", "a3"), ("CM", "m3"), ("CM", "a6")])
+@pytest.mark.parametrize("computable", [True, False])
+async def test_a_value_typed_by_a_person_is_never_taken_back(client, db_session, seq, slot, value, computable):
+    """人填的值剛好等於解析值（常見的是 0）：重算幾次都是人填的，不蓋掉、不取消「手動」。"""
+    w, d = await _typed(client, db_session, seq, value, value, slot)
+    if not computable:
+        await _put_zone(client, w, w.v_mid, None)
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        now = (await _drafts(client, w.ws_id))[d["id"]]["content"]["cycle"]  # 其他算不出來的格位也由人填，才只看這一格
+        for other in ("a3", "a6", "m3"):
+            if other == slot or other not in now or (seq, other) in (("GM", "m3"), ("CM", "a3")):
+                continue
+            if other == "m3":
+                now["m3"]["m_components"][0]["distance_cm"] = 7
+            else:
+                now[other] = {"reach_cm": 7}
+        c = (await _drafts(client, w.ws_id))[d["id"]]["content"]
+        await client.patch(f"/api/v2/worksheet-drafts/{d['id']}", json={"content": {**c, "cycle": now, "distance_status": "manual"}})
+    for n in range(3):
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert (await _kept(client, w, d["id"], slot), await _status(client, w, d["id"])) == (value, "manual"), n
+    if computable:
+        r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1})
+        assert r.status_code == 200, r.text
+    else:  # 之後又算得出來，也不蓋掉
+        await _put_zone(client, w, w.v_mid, w.z_mid_id)
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _kept(client, w, d["id"], slot) == value
+
+
+async def _old_snapshot(db_session, draft_id, *, drop=(), **distance) -> None:
+    """把快照改成舊版留下的樣子，並讓計算過期（規則版本不同）。"""
+    row = await db_session.get(WiDraftRow, uuid.UUID(draft_id), populate_existing=True)
+    dist = {k: v for k, v in {**row.parse_snapshot["distance"], **distance}.items() if k not in drop}
+    row.parse_snapshot = {**row.parse_snapshot, "distance": dist}
+    await db_session.execute(text("UPDATE row_stages SET fingerprint = 'older-rules' WHERE row_id = :r AND stage = 'compute'"), {"r": draft_id})
+    await db_session.commit()
+
+
+@pytest.mark.parametrize("seq,slot", [("GM", "a6"), ("CM", "m3")])
+async def test_a_typed_zero_recomputed_once_by_an_older_version_is_written_as_is(client, db_session, seq, slot):
+    """舊版重算一次後，快照不再記那一格上次算出的值，只剩「保留人填的值」：升級後直接確認，寫入的還是人填的 0。"""
+    w, d = await _typed(client, db_session, seq, 0, 0, slot)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]), populate_existing=True)
+    applied = {k: v for k, v in row.parse_snapshot["distance"]["applied"].items() if k != slot}
+    await _old_snapshot(db_session, d["id"], drop=("acknowledged",), applied=applied)
+    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1})
+    assert r.status_code == 200, r.text
+    (written,) = (await client.get(f"/api/v2/worksheets/{w.ws_id}")).json()["rows"]
+    from ddm_v2.services.v2.wi_draft_service import slot_values
+
+    assert sum(slot_values(written["cycle"]["slot_inputs"])[slot]) == 0
+
+
+async def test_a_move_distance_that_can_no_longer_be_computed_stays_a_system_value(client, db_session):
+    """M 算不出來時不清空，留著上次算的值：再算幾次都不能變成「人填的」而自動標成手動。"""
+    w = await World().build(db_session)
+    (d,) = await _add(client, w.ws_id, [_cm(w, 33)])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    c = (await _drafts(client, w.ws_id))[d["id"]]["content"]
+    await _put_zone(client, w, w.v_mid, None)
+    await _edit(client, w, d["id"], a6={"reach_cm": 5})
+    for n in range(3):
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _status(client, w, d["id"]) is None, n
+    assert c["distance_status"] == "confirmed"
+
+
+async def test_a_typed_distance_over_the_threshold_keeps_manual(client, db_session):
+    """算得出但超過門檻（要 IE 決定）、值是人填的：不取消「手動」。"""
+    w, d = await _parsed_row(client, db_session, frm="v_low", to="v_mid")
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    await _edit(client, w, d["id"], a6={"reach_cm": 60}, distance_status="manual")
+    await _put_zone(client, w, w.v_mid, w.z_low_id)
+    for _ in range(3):
+        row = (await _compute(client, w.ws_id)).json()["rows"][0]
+        assert next(s for s in row["slots"] if s["slot"] == "a6")["reason"] == "a6_over_threshold"
+        assert (row["distance_status"], _lengths((await _drafts(client, w.ws_id))[d["id"]])["a6"]) == ("manual", 60)
+
+
+async def test_an_old_snapshot_without_a_status_asks_once_and_then_accepts(client, db_session):
+    w = await World().build(db_session)
+    (d,) = await _add(client, w.ws_id, [{**w.gm(frm=w.v_low, to=w.v_loose), "distance_status": "manual"}])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    await _edit(client, w, d["id"], distance_status="manual")
+    await _old_snapshot(db_session, d["id"], drop=("status", "cleared", "accepted", "acknowledged"))
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert await _status(client, w, d["id"]) is None
+    await _edit(client, w, d["id"], distance_status="manual")
+    for _ in range(2):
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _status(client, w, d["id"]) == "manual"
+
+
+def _slots_len(d: dict) -> dict[str, float]:
+    from ddm_v2.services.v2.wi_draft_service import slot_values
+
+    return {k: sum(v) for k, v in slot_values(d["content"]["cycle"]).items() if k in ("a3", "a6")}
+
+
+def _lose(monkeypatch, stage: str, *, clip: bool = False) -> None:
+    """處理紀錄只能追加、不能刪：要測「查不到紀錄」，就讓那個階段的事件一開始就沒寫進去（`clip`：太大，只剩欄位名）。"""
+    from ddm_v2.services.v2 import row_records as rr
+
+    record = rr.record
+
+    async def without_event(session, **kw):
+        await record(session, **kw)
+        for o in list(session.new):
+            if isinstance(o, RowEvent) and o.stage == stage and clip:
+                o.changes = {"truncated": True, "keys": sorted(o.changes or {})}
+            elif isinstance(o, RowEvent) and o.stage == stage:
+                session.expunge(o)
+
+    monkeypatch.setattr(rr, "record", without_event)
+
+
+async def _old_manual(client, db_session, seq: str, parsed: float, *, seen: bool, status: str = "manual", **edit) -> tuple[World, dict, dict]:
+    """PR #129 之前的草稿：系統算過、取消歸區後清成 0。`seen`：看過 0 才標狀態；False＝先標、後來才被清成 0。回傳系統算出的值。"""
+    w = await World().build(db_session)
+    content = _cm(w, parsed)
+    if seq == "GM":
+        content = w.gm(frm=w.v_low, to=w.v_mid)
+        content["cycle"].update({s: {"reach_cm": parsed} for s in ("a0", "a3", "a6")})
+    (d,) = await _add(client, w.ws_id, [content])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    want = _slots_len((await _drafts(client, w.ws_id))[d["id"]])
+    if not seen:  # 舊版不看狀態就清成 0、也不取消狀態：清空時先拿掉，再照舊版的樣子放回去（不留編輯紀錄）
+        await _edit(client, w, d["id"], distance_status=status)
+        await _put_status(db_session, d["id"], None)
+    await _put_zone(client, w, w.v_mid, None)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    if not seen:
+        await _put_status(db_session, d["id"], status)
+    else:
+        await _edit(client, w, d["id"], distance_status=status, **edit)
+    await _make_old(db_session, d["id"])
+    return w, d, want
+
+
+async def _put_status(db_session, draft_id, status: str | None) -> None:
+    row = await db_session.get(WiDraftRow, uuid.UUID(draft_id), populate_existing=True)
+    row.content = {**row.content, "distance_status": status}
+    await db_session.commit()
+
+
+async def _make_old(db_session, draft_id) -> None:
+    row = await db_session.get(WiDraftRow, uuid.UUID(draft_id), populate_existing=True)
+    dist = row.parse_snapshot["distance"]
+    await _old_snapshot(db_session, draft_id, drop=("status", "cleared", "accepted", "acknowledged"), set_status="confirmed",
+                        applied={k: v for k, v in dist["applied"].items() if k not in dist.get("cleared", [])})
+
+
+async def _confirm(client, w):
+    return await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1})
+
+
+OLD_ROWS = [pytest.mark.parametrize("seq", ["GM", "CM"]), pytest.mark.parametrize("parsed", [0, 99])]
+
+
+def old_rows(f):
+    for mark in OLD_ROWS:
+        f = mark(f)
+    return f
+
+
+@old_rows
+@pytest.mark.parametrize("status", ["manual", "not_applicable"])
+@pytest.mark.parametrize("recomputed", [False, True], ids=["upgraded_directly", "recomputed_by_the_old_version"])
+async def test_an_old_zero_a_person_saw_before_marking_is_written_as_is(client, db_session, seq, parsed, status, recomputed):
+    """看過系統清成的 0 才標狀態＝認可：升級後歸區、直接「確認全部」，寫入的還是 0，不會悄悄換成系統值。"""
+    from ddm_v2.services.v2.wi_draft_service import slot_values
+
+    w, d, want = await _old_manual(client, db_session, seq, parsed, seen=True, status=status)
+    assert want["a6"] > 0
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    if recomputed:
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        await _make_old(db_session, d["id"])
+    r = await _confirm(client, w)
+    assert r.status_code == 200, r.text
+    (written,) = (await client.get(f"/api/v2/worksheets/{w.ws_id}")).json()["rows"]
+    assert (sum(slot_values(written["cycle"]["slot_inputs"])["a6"]), written["distance_status"]) == (0, status)
+
+
+@old_rows
+async def test_an_old_zero_emptied_after_marking_is_filled_again(client, db_session, seq, parsed):
+    """先標「手動」、後來才被系統清成 0：人沒看過那個 0，由系統重新填。"""
+    w, d, want = await _old_manual(client, db_session, seq, parsed, seen=False)
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    now = (await _drafts(client, w.ws_id))[d["id"]]
+    assert (_slots_len(now), now["content"]["distance_status"]) == (want, "manual")
+
+
+@old_rows
+@pytest.mark.parametrize("lost", ["compute", "human_edit", "clipped"])
+async def test_an_old_zero_without_records_blocks_once_instead_of_being_replaced_silently(client, db_session, monkeypatch, seq, parsed, lost):
+    """查不到是先看過還是先標的：要把 0 換成系統值時取消「手動」並擋下一次，人看過再確認。"""
+    _lose(monkeypatch, "human_edit" if lost == "clipped" else lost, clip=lost == "clipped")
+    w, d, want = await _old_manual(client, db_session, seq, parsed, seen=True)
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    r = await _confirm(client, w)
+    assert r.status_code == 409 and "distance_missing" in r.text
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    now = (await _drafts(client, w.ws_id))[d["id"]]
+    assert (_slots_len(now), now["content"]["distance_status"]) == (want, None)
+    await _edit(client, w, d["id"], distance_status="manual")
+    assert (await _confirm(client, w)).status_code == 200
+
+
+@old_rows
+async def test_an_old_typed_length_without_records_blocks_once_instead_of_being_replaced_silently(client, db_session, monkeypatch, seq, parsed):
+    """人填的 30 沒有紀錄，看不出是人填的：要換成系統值時取消「手動」並擋下一次。"""
+    _lose(monkeypatch, "human_edit")
+    w, d, want = await _old_manual(client, db_session, seq, parsed, seen=True, a6={"reach_cm": 30})
+    assert want["a6"] != 30
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    r = await _confirm(client, w)
+    assert r.status_code == 409 and "distance_missing" in r.text
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    now = (await _drafts(client, w.ws_id))[d["id"]]
+    assert (_slots_len(now), now["content"]["distance_status"]) == (want, None)
+
+
+async def test_an_old_row_whose_values_do_not_change_is_not_blocked(client, db_session, monkeypatch):
+    """查不到紀錄，但系統值和現值一樣（含算出來就是 0 的 A3）：沒有東西被換掉，不取消「手動」。"""
+    _lose(monkeypatch, "human_edit")
+    w = await World().build(db_session)
+    (d,) = await _add(client, w.ws_id, [w.gm(frm=w.v_mid, to=w.v_mid)])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert _lengths((await _drafts(client, w.ws_id))[d["id"]])["a3"] == 0
+    await _edit(client, w, d["id"], distance_status="manual")
+    await _make_old(db_session, d["id"])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert await _status(client, w, d["id"]) == "manual"
+
+
+async def test_an_old_move_distance_is_still_filled_by_the_system(client, db_session):
+    """看過 0 才標「手動」只認可 A 格：CM 的移動距離（M）照舊由系統重新填。"""
+    w = await World().build(db_session)
+    await _put_zone(client, w, w.v_mid, None)
+    (d,) = await _add(client, w.ws_id, [_cm(w, 0)])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    await _edit(client, w, d["id"], distance_status="manual")
+    await _make_old(db_session, d["id"])
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    got = _a_and_m((await _drafts(client, w.ws_id))[d["id"]])
+    assert got["a6"] == [0, 0] and sum(got["m3"]) > 0
+
+
+async def test_only_edits_by_people_count_as_marking(client, db_session):
+    """先標「手動」、後來才清成 0，之後別的階段也記了距離狀態：那不是人標的，0 仍由系統重新填。"""
+    w, d, want = await _old_manual(client, db_session, "GM", 99, seen=False)
+    db_session.add(RowEvent(worksheet_id=w.ws_id, row_id=uuid.UUID(d["id"]), stage="parse", outcome="done", actor="IEC141289",
+                            changes={"distance_status": [None, "manual"]}))
+    await db_session.commit()
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert _slots_len((await _drafts(client, w.ws_id))[d["id"]]) == want
+
+
+def _a_and_m(d: dict) -> dict[str, list[float]]:
+    from ddm_v2.services.v2.wi_draft_service import slot_values
+
+    return {k: v for k, v in slot_values(d["content"]["cycle"]).items() if k in ("a0", "a3", "m3", "a6")}
+
+
+@old_rows
+@pytest.mark.parametrize("snapshot", ["new", "old"])
+@pytest.mark.parametrize("how", ["before_any_compute", "marked_then_emptied", "emptied_then_marked", "no_records"])
+async def test_no_distance_keeps_every_length_as_it_is(client, db_session, monkeypatch, seq, parsed, snapshot, how):
+    """標「此動作無距離」：計算不改任何 A、M 的值，也不改狀態；B 照舊。取消後再計算，照一般規則填。"""
+    from ddm_v2.services.v2.wi_draft_service import slot_values
+
+    w = await World().build(db_session)
+    content = _cm(w, parsed)
+    if seq == "GM":
+        content = w.gm(frm=w.v_low, to=w.v_mid)
+        content["cycle"].update({s: {"reach_cm": parsed} for s in ("a0", "a3", "a6")})
+    other, d = await _add(client, w.ws_id, [content, content])
+    await _as_parsed(db_session, [other, d])
+    if how != "before_any_compute":
+        assert (await _compute(client, w.ws_id)).status_code == 200
+    if how == "no_records":
+        _lose(monkeypatch, "human_edit")
+    if how != "emptied_then_marked":
+        await _edit(client, w, d["id"], distance_status="not_applicable")
+    if how == "marked_then_emptied" and snapshot == "old":
+        await _put_status(db_session, d["id"], None)  # 舊版標了仍會清成 0
+    await _put_zone(client, w, w.v_mid, None)
+    if how != "before_any_compute" and (how, snapshot) != ("marked_then_emptied", "new"):  # 新版：第一次重算就不可清空
+        assert (await _compute(client, w.ws_id)).status_code == 200
+    if how == "emptied_then_marked":
+        await _edit(client, w, d["id"], distance_status="not_applicable")
+    elif how == "marked_then_emptied" and snapshot == "old":
+        await _put_status(db_session, d["id"], "not_applicable")
+    if snapshot == "old" and how != "before_any_compute":
+        await _make_old(db_session, d["id"])
+    before = _a_and_m((await _drafts(client, w.ws_id))[d["id"]])
+
+    async def unchanged() -> None:
+        now = (await _drafts(client, w.ws_id))[d["id"]]
+        assert (_a_and_m(now), now["content"]["distance_status"]) == (before, "not_applicable")
+
+    assert (await _compute(client, w.ws_id)).status_code == 200  # 還算不出來
+    await unchanged()
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    for _ in range(2):  # 又算得出來
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        await unchanged()
+    now = await _drafts(client, w.ws_id)
+    assert now[d["id"]]["content"]["cycle"]["b1"]["b_code"] == now[other["id"]]["content"]["cycle"]["b1"]["b_code"] == "b_bend"
+    await _edit(client, w, d["id"], distance_status=None)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    now = await _drafts(client, w.ws_id)
+    assert _a_and_m(now[d["id"]]) == _a_and_m(now[other["id"]]) and now[d["id"]]["content"]["distance_status"] == "confirmed"
+    await _edit(client, w, d["id"], distance_status="not_applicable")
+    r = await _confirm(client, w)
+    assert r.status_code == 200, r.text
+    rows = (await client.get(f"/api/v2/worksheets/{w.ws_id}")).json()["rows"]
+    assert [sum(slot_values(x["cycle"]["slot_inputs"])["a6"]) for x in rows] == [44.7, 44.7]
+
+
+@old_rows
+@pytest.mark.parametrize("path", ["compute_again", "edit_g_then_confirm"])
+@pytest.mark.parametrize("typed", [None, 33])
+async def test_a_length_seen_before_marking_manual_is_not_emptied_silently(client, db_session, seq, parsed, path, typed):
+    """標「無距離」時留著系統值，換區變成算不出後改標「手動」：認可的是當時看到的值，計算要清成 0 就取消狀態、擋一次。人填的不受影響。"""
+    from ddm_v2.services.v2.wi_draft_service import slot_values
+
+    w = await World().build(db_session)
+    content = _cm(w, parsed)
+    if seq == "GM":
+        content = w.gm(frm=w.v_low, to=w.v_mid)
+        content["cycle"].update({s: {"reach_cm": parsed} for s in ("a0", "a3", "a6")})
+    (d,) = await _add(client, w.ws_id, [content])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    await _edit(client, w, d["id"], distance_status="not_applicable")
+    await _put_zone(client, w, w.v_mid, w.z_low_id)  # 收回的距離超過門檻：A6 要 IE 決定，物件仍有歸區
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    seen = _a_and_m((await _drafts(client, w.ws_id))[d["id"]])
+    assert seen["a6"] == [44.7, 0]
+    changes = {"a6": {"reach_cm": typed}} if typed else {}
+    await _edit(client, w, d["id"], distance_status="manual", **changes)
+    want = typed or 0
+    if path == "edit_g_then_confirm":
+        c = (await _drafts(client, w.ws_id))[d["id"]]["content"]
+        c["cycle"]["g2"] = {"g_code": "g_pick_collect"}
+        assert (await client.patch(f"/api/v2/worksheet-drafts/{d['id']}", json={"content": c})).status_code == 200
+        if typed is None:
+            r = await _confirm(client, w)
+            assert r.status_code == 409 and "distance_missing" in r.text
+    if typed is None:
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        now = (await _drafts(client, w.ws_id))[d["id"]]
+        assert (_slots_len(now)["a6"], now["content"]["distance_status"]) == (0, None)
+        await _edit(client, w, d["id"], distance_status="manual")  # 看過 0 再標一次
+    for _ in range(2 if path == "compute_again" else 0):
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        now = (await _drafts(client, w.ws_id))[d["id"]]
+        assert (_slots_len(now)["a6"], now["content"]["distance_status"]) == (want, "manual")
+    r = await _confirm(client, w)
+    assert r.status_code == 200, r.text
+    (row,) = (await client.get(f"/api/v2/worksheets/{w.ws_id}")).json()["rows"]
+    assert (sum(slot_values(row["cycle"]["slot_inputs"])["a6"]), row["distance_status"]) == (want, "manual")
+
+
+async def test_a_clipped_record_is_not_replaced_by_an_older_one(client, db_session, monkeypatch):
+    """最後一次標狀態的紀錄太大、只剩欄位名：當成查不到，不拿更早那次標的來判斷。"""
+    w = await World().build(db_session)
+    (d,) = await _add(client, w.ws_id, [w.gm(frm=w.v_low, to=w.v_mid)])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    await _edit(client, w, d["id"], distance_status="manual")
+    await _put_zone(client, w, w.v_mid, None)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    _lose(monkeypatch, "human_edit", clip=True)
+    await _edit(client, w, d["id"], distance_status="manual")
+    await _make_old(db_session, d["id"])
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    r = await _confirm(client, w)
+    assert r.status_code == 409 and "distance_missing" in r.text
+
+
+async def test_old_records_are_read_per_row_and_in_one_query(client, db_session):
+    """一列看過才標、一列先標後清：各看各的紀錄；查詢次數不隨列數增加。"""
+    from sqlalchemy import event
+
+    w = await World().build(db_session)
+    content = w.gm(frm=w.v_low, to=w.v_mid)
+    rows = [r["id"] for r in await _add(client, w.ws_id, [content] * 4)]
+    await _as_parsed(db_session, [{"id": r} for r in rows])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    for r in rows[1::2]:
+        await _edit(client, w, r, distance_status="manual")
+    await _put_zone(client, w, w.v_mid, None)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    for r in rows[::2]:
+        await _edit(client, w, r, distance_status="manual")
+    for r in rows[1::2]:
+        row = await db_session.get(WiDraftRow, uuid.UUID(r), populate_existing=True)
+        row.content = {**row.content, "distance_status": "manual"}
+    await db_session.commit()
+    for r in rows:
+        await _make_old(db_session, r)
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    seen: list[str] = []
+    bind = db_session.get_bind()
+    event.listen(getattr(bind, "sync_engine", bind), "before_cursor_execute", lambda *a: seen.append(a[2]))
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    now = await _drafts(client, w.ws_id)
+    assert [_lengths(now[r])["a6"] > 0 for r in rows] == [False, True, False, True]
+    assert sum("FROM row_events" in q for q in seen) <= 2
+
+
+@pytest.mark.parametrize("then", ["zone", "accept", "typed"])
+@pytest.mark.parametrize("records", [True, False])
+async def test_a_distance_emptied_before_the_snapshot_recorded_it_is_asked_once(client, db_session, monkeypatch, then, records):
+    """PR #129 之前的快照、升級時還算不出來：看過 0 才標的照樣認可；查不到紀錄的取消「手動」一次，再標一次就認可。"""
+    typed = {"a3": {"reach_cm": 5}, "a6": {"reach_cm": 5}} if then == "typed" else {}
+    if not records:
+        _lose(monkeypatch, "compute")
+    w, d, want = await _old_manual(client, db_session, "GM", 99, seen=True, **typed)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    if then == "typed":  # 人填的值不受影響
+        assert await _status(client, w, d["id"]) == "manual" and _lengths((await _drafts(client, w.ws_id))[d["id"]]) == {"a3": 5, "a6": 5}
+        return
+    assert await _status(client, w, d["id"]) == ("manual" if records else None)
+    if then == "accept" and not records:
+        await _edit(client, w, d["id"], distance_status="manual")
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _status(client, w, d["id"]) == "manual"
+    await _put_zone(client, w, w.v_mid, w.z_mid_id)
+    for _ in range(2):
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert _lengths((await _drafts(client, w.ws_id))[d["id"]]) == (want if then == "zone" and not records else {"a3": 0, "a6": 0})
+
+
+async def test_an_old_estimate_that_was_never_emptied_is_not_taken_as_emptied(client, db_session):
+    """舊快照、還算不出來、格位仍是解析的估計值（不是 0）：不是系統清的，重算不把它清掉。"""
+    w, d = await _parsed_row(client, db_session, frm="v_low", to="v_loose")
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    await _old_snapshot(db_session, d["id"], drop=("status", "cleared", "accepted", "acknowledged"))
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert _lengths((await _drafts(client, w.ws_id))[d["id"]])["a6"] == 99
+
+
+async def test_no_distance_is_never_cancelled(client, db_session):
+    w, d = await _parsed_row(client, db_session, frm="v_low", to="v_mid", obj="v_obj")
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    await _edit(client, w, d["id"], distance_status="not_applicable")
+    await _put_zone(client, w, w.v_mid, None)
+    for _ in range(2):
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _status(client, w, d["id"]) == "not_applicable"
+    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1})
+    assert r.status_code == 200, r.text
+
+
+async def test_a_draft_left_manual_with_an_emptied_distance_by_an_older_version_is_checked_again(client, db_session):
+    """舊版重算後停在「手動」＋系統清的 0：計算規則版本不同，確認時自動重算、取消狀態並擋下。"""
+    w, d = await _parsed_row(client, db_session, frm="v_low", to="v_mid", obj="v_obj")
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    await _put_zone(client, w, w.v_mid, w.z_low_id)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]), populate_existing=True)
+    row.content = {**row.content, "distance_status": "manual"}
+    row.parse_snapshot = {**row.parse_snapshot, "distance": {**row.parse_snapshot["distance"], "status": "manual", "set_status": "confirmed"}}
+    await db_session.execute(text("UPDATE row_stages SET fingerprint = 'older-rules' WHERE row_id = :r AND stage = 'compute'"), {"r": d["id"]})
+    await db_session.commit()
+    await _confirm_only_blocks(client, w.ws_id, d["id"])
+
+
+async def _b_row(client, db_session, seq: str, slot: str, parsed: str, *, low: bool) -> tuple[World, dict]:
+    """解析出 `parsed` 的列，`slot` 看的那一端在低處（彎腰）或中間；已算過一次。"""
+    w = await World().build(db_session)
+    w.end = w.v_low if slot == "b1" else w.v_loose  # 之後會換高度的那一端
+    content = w.gm(frm=w.v_mid, to=w.end) if slot == "b4" else w.gm(frm=w.end, to=w.v_mid) if seq == "GM" else _cm(w, 33)
+    content["cycle"][slot] = {"b_code": parsed}
+    await _put_zone(client, w, w.end, w.z_low_id if low else w.z_mid_id)
+    (d,) = await _add(client, w.ws_id, [content])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    return w, d
+
+
+async def _b(client, w, draft_id, slot) -> str:
+    return (await _drafts(client, w.ws_id))[draft_id]["content"]["cycle"][slot]["b_code"]
+
+
+async def _set_b(client, w, draft_id, slot, code) -> None:
+    c = (await _drafts(client, w.ws_id))[draft_id]["content"]
+    c["cycle"][slot] = {"b_code": code}
+    r = await client.patch(f"/api/v2/worksheet-drafts/{draft_id}", json={"content": c})
+    assert r.status_code == 200, r.text
+
+
+B_SLOTS = pytest.mark.parametrize("seq,slot", [("GM", "b1"), ("GM", "b4"), ("CM", "b1")])
+
+
+@B_SLOTS
+@pytest.mark.parametrize("parsed,low,system,human", [
+    ("b_none", True, "b_bend", "b_none"), ("b_bend", False, "b_none", "b_bend"), ("b_none", False, "b_none", "b_bend"),
+    ("b_none", True, "b_bend", "b_eye"), ("b_eye", True, "b_bend", "b_eye"),
+])
+async def test_a_body_motion_chosen_by_a_person_is_never_taken_back(client, db_session, seq, slot, parsed, low, system, human):
+    """人改過的 B（剛好等於解析值也是）：重算幾次、高度再怎麼變都保留。"""
+    w, d = await _b_row(client, db_session, seq, slot, parsed, low=low)
+    assert await _b(client, w, d["id"], slot) == system
+    await _set_b(client, w, d["id"], slot, human)
+    low_id, mid_id = w.z_low_id, w.z_mid_id
+    for zone in (None, None, None, mid_id, mid_id, low_id, low_id, "unplaced", "unplaced", low_id, mid_id):
+        if zone is not None:
+            await _put_zone(client, w, w.end, None if zone == "unplaced" else zone)
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _b(client, w, d["id"], slot) == human, zone
+
+
+@B_SLOTS
+async def test_a_body_motion_filled_by_the_system_follows_the_height(client, db_session, seq, slot):
+    w, d = await _b_row(client, db_session, seq, slot, "b_none", low=True)
+    # 中途算不出高度：留著上次的值，之後仍是系統給的
+    for zone, want in ((w.z_low_id, "b_bend"), (w.z_mid_id, "b_none"), (w.z_mid_id, "b_none"), (w.z_low_id, "b_bend"),
+                       (None, "b_bend"), (None, "b_bend"), (w.z_mid_id, "b_none"), (w.z_low_id, "b_bend")):
+        await _put_zone(client, w, w.end, zone)
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _b(client, w, d["id"], slot) == want, zone
+
+
+@B_SLOTS
+@pytest.mark.parametrize("moved", [False, True], ids=["same_height", "height_changed_and_back"])
+async def test_a_body_motion_recomputed_once_by_an_older_version_is_written_as_is(client, db_session, seq, slot, moved):
+    """舊版重算一次後，快照只剩「有建議、沒寫入」，或（當時高度不需要彎腰）連這個都沒有：升級後直接確認，寫入的還是人選的。"""
+    w, d = await _b_row(client, db_session, seq, slot, "b_none", low=True)
+    await _set_b(client, w, d["id"], slot, "b_none")
+    if slot == "b4":  # 放到低處時 A3 超過門檻，要人填距離才能確認；與 B 無關
+        await _edit(client, w, d["id"], a6={"reach_cm": 5}, distance_status="manual")
+    if moved:
+        await _put_zone(client, w, w.end, w.z_mid_id)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]), populate_existing=True)
+    applied = {k: v for k, v in row.parse_snapshot["distance"]["applied"].items() if k != slot}
+    await _old_snapshot(db_session, d["id"], drop=("status", "cleared", "accepted", "acknowledged"), applied=applied)
+    await _put_zone(client, w, w.end, w.z_low_id)
+    r = await client.post(f"/api/v2/worksheets/{w.ws_id}/work-rows/confirm", json={"base_revision": 1})
+    assert r.status_code == 200, r.text
+    (written,) = (await client.get(f"/api/v2/worksheets/{w.ws_id}")).json()["rows"]
+    assert written["cycle"]["slot_inputs"][slot]["b_code"] == "b_none"
+
+
+@B_SLOTS
+@pytest.mark.parametrize("edited", [False, True], ids=["untouched", "only_frequency"])
+async def test_an_old_snapshot_without_a_human_body_motion_still_follows_the_height(client, db_session, seq, slot, edited):
+    """舊快照、沒有人改過 B（只改次數不算）：高度改變後照樣更新。"""
+    w, d = await _b_row(client, db_session, seq, slot, "b_none", low=False)
+    if edited:
+        await _edit(client, w, d["id"], frequency=2)
+        assert (await _compute(client, w.ws_id)).status_code == 200
+    await _old_snapshot(db_session, d["id"], drop=("status", "cleared", "accepted", "acknowledged"))
+    await _put_zone(client, w, w.end, w.z_low_id)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert await _b(client, w, d["id"], slot) == "b_bend"
+
+
+@B_SLOTS
+async def test_a_body_motion_put_back_to_the_parsed_one_is_a_choice(client, db_session, seq, slot):
+    """人改成別的、算過、再改回解析值：還是人選的。改回系統上次給的值也一樣。"""
+    w, d = await _b_row(client, db_session, seq, slot, "b_none", low=False)
+    for code, zone in (("b_eye", w.z_mid_id), ("b_none", w.z_low_id), ("b_none", w.z_low_id)):
+        await _set_b(client, w, d["id"], slot, code)
+        await _put_zone(client, w, w.end, zone)
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _b(client, w, d["id"], slot) == code
+    w, d = await _b_row(client, db_session, seq, slot, "b_none", low=True)
+    for code, zone in (("b_eye", w.z_low_id), ("b_bend", w.z_mid_id), ("b_bend", w.z_mid_id)):
+        await _set_b(client, w, d["id"], slot, code)
+        await _put_zone(client, w, w.end, zone)
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _b(client, w, d["id"], slot) == code
+
+
+@pytest.mark.parametrize("seq,slot", [("GM", "a0"), ("GM", "a3"), ("GM", "a6"), ("CM", "m3")])
+async def test_a_distance_put_back_to_the_parsed_one_is_a_choice(client, db_session, seq, slot):
+    w = await World().build(db_session)
+    content = _cm(w, 33)
+    if seq == "GM":
+        content = w.gm(frm=w.v_low, to=w.v_mid)
+        content["cycle"].update({s: {"reach_cm": 33} for s in ("a0", "a3", "a6")})
+    (d,) = await _add(client, w.ws_id, [content])
+    await _as_parsed(db_session, [d])
+    for value in (5, 33):
+        c = (await _drafts(client, w.ws_id))[d["id"]]["content"]
+        if slot == "m3":
+            c["cycle"]["m3"]["m_components"][0]["distance_cm"] = value
+        else:
+            c["cycle"][slot] = {"reach_cm": value}
+        await client.patch(f"/api/v2/worksheet-drafts/{d['id']}", json={"content": c})
+        for _ in range(2):
+            assert (await _compute(client, w.ws_id)).status_code == 200
+            assert await _kept(client, w, d["id"], slot) == value
+
+
+async def test_a_move_distance_from_an_older_snapshot_is_recomputed(client, db_session):
+    """系統算過 M、一度沒歸區（舊快照不再記那一格），改歸同一區：更新成 0，不可當成人填的停在舊值。"""
+    w = await World().build(db_session)
+    (d,) = await _add(client, w.ws_id, [_cm(w, 33)])
+    await _as_parsed(db_session, [d])
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert await _kept(client, w, d["id"], "m3") == 72.8
+    await _put_zone(client, w, w.v_mid, None)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]), populate_existing=True)
+    dist = row.parse_snapshot["distance"]
+    await _old_snapshot(db_session, d["id"], drop=("status", "cleared", "accepted", "acknowledged"),
+                        applied={k: v for k, v in dist["applied"].items() if k != "m3"},
+                        slots=[{**x, "status": "kept_manual"} if x["slot"] == "m3" else x for x in dist["slots"]])
+    await _put_zone(client, w, w.v_mid, w.z_low_id)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert await _kept(client, w, d["id"], "m3") == 0
+
+
+async def test_a_distance_given_when_the_draft_was_added_by_hand_is_kept(client, db_session):
+    """手動新增的草稿沒有編輯紀錄：建立時就帶的值是人填的。"""
+    w = await World().build(db_session)
+    content = w.gm(frm=w.v_low, to=w.v_mid, b1="b_eye")
+    content["cycle"].update({"a0": {"reach_cm": 7}, "a3": {"reach_cm": 0}, "a6": {"reach_cm": 7}})
+    (d,) = await _add(client, w.ws_id, [content])
+    for zone in (w.z_mid_id, None, w.z_mid_id):
+        await _put_zone(client, w, w.v_mid, zone)
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        got = {s: await _kept(client, w, d["id"], s) for s in ("a0", "a6")}
+        assert (got, await _b(client, w, d["id"], "b1")) == ({"a0": 7, "a6": 7}, "b_eye")
+
+
+async def test_only_edits_of_that_slot_in_that_row_make_it_a_persons_value(client, db_session):
+    """不改 A、M、B 的動作（次數、敘述、略過、標無距離再取消、同樣的值換個寫法）與別列的編輯，都不算人填過距離；
+    紀錄太大只剩欄位名（`keys`）時當成改過；不是人工編輯的事件不算。編輯紀錄一次查完，不隨列數增加。"""
+    from sqlalchemy import event
+
+    from ddm_v2.services.v2 import row_records as rr
+
+    w = await World().build(db_session)
+    rows = await _add(client, w.ws_id, [w.gm(frm=w.v_mid, to=w.v_mid) for _ in range(6)])
+    await _as_parsed(db_session, rows)
+    plain, same, other, keys, compute, human = (r["id"] for r in rows)
+    await _edit(client, w, plain, frequency=3, narrative="改過敘述")
+    await _edit(client, w, plain, distance_status="not_applicable")
+    await _edit(client, w, plain, distance_status=None)  # 標無距離時 A、M 不動；取消後由系統重填
+    for row_id, stage, changes in ((same, "human_edit", {"cycle.a0": [{"reach_cm": 99}, {"reach_cm": 99, "foot_cm": 0}]}),
+                                   (keys, "human_edit", {"truncated": True, "keys": ["cycle.a0", "cycle.b1"]}),
+                                   (compute, "compute", {"cycle.a0": [None, {"reach_cm": 99}], "cycle.b1": [None, {"b_code": "b_none"}]})):
+        db_session.add(RowEvent(row_id=uuid.UUID(row_id), worksheet_id=w.ws_id, stage=stage, outcome="done", actor=rr.SYSTEM, changes=changes, detail={}))
+    await db_session.commit()
+    await _set_b(client, w, human, "b1", "b_eye")
+    await _set_b(client, w, human, "b1", "b_none")
+    await _put_zone(client, w, w.v_mid, w.z_low_id)
+    seen: list[str] = []
+    bind = db_session.get_bind()
+    event.listen(getattr(bind, "sync_engine", bind), "before_cursor_execute", lambda *a: seen.append(a[2]))
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    got = {i: (await _b(client, w, i, "b1"), await _kept(client, w, i, "a0") == 99) for i in (plain, same, other, keys, compute, human)}
+    assert got == {plain: ("b_bend", False), same: ("b_bend", False), other: ("b_bend", False), compute: ("b_bend", False),
+                   keys: ("b_none", True), human: ("b_none", False)}
+    assert sum("row_events" in q and q.lstrip().upper().startswith("SELECT") for q in seen) <= 1
+
+
+@pytest.mark.parametrize("seq,slot", [("GM", "a6"), ("CM", "m3")])
+async def test_a_typed_zero_from_an_older_snapshot_survives_a_time_it_cannot_be_computed(client, db_session, seq, slot):
+    """舊快照標「保留人填的值」的 0：中間有一次算不出來，之後又算得出來，還是人填的。"""
+    w, d = await _typed(client, db_session, seq, 0, 0, slot)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    row = await db_session.get(WiDraftRow, uuid.UUID(d["id"]), populate_existing=True)
+    applied = {k: v for k, v in row.parse_snapshot["distance"]["applied"].items() if k != slot}
+    await _old_snapshot(db_session, d["id"], drop=("acknowledged"), applied=applied)
+    for zone in (None, None, w.z_mid_id, w.z_mid_id):
+        await _put_zone(client, w, w.v_mid, zone)
+        assert (await _compute(client, w.ws_id)).status_code == 200
+        assert await _kept(client, w, d["id"], slot) == 0, zone
+
+
+async def _confirm_only_blocks(client, ws_id, *draft_ids):
     r = await client.post(f"/api/v2/worksheets/{ws_id}/work-rows/confirm", json={"base_revision": 1})
     assert r.status_code == 409, r.text
-    assert r.json()["error"]["detail"]["rows"] == [{"row_id": draft_id, "codes": ["distance_missing"]}]
+    rows = r.json()["error"]["detail"]["rows"]
+    assert {x["row_id"]: x["codes"] for x in rows} == {i: ["distance_missing"] for i in draft_ids}
     assert {d["status"] for d in (await _drafts(client, ws_id)).values()} == {"pending"}, "整筆不做"
 
 

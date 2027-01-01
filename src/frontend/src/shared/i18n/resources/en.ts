@@ -411,7 +411,7 @@ const en: Widen<typeof zhTW> = {
         reason: { object_not_zoned: 'objects not assigned to an area yet', distance_missing: 'missing travel distance', parse_incomplete: 'the AI did not split the sentence completely', ai_unknown_code: 'the AI gave values the system does not know', other: 'other problem' },
         how: {
           object_not_zoned: 'Assign areas to the objects in step 3.',
-          distance_missing: 'Press "Compute" in step 3 first, then see which value is missing. Fill in the distance. If the action needs no movement, select those rows and press "Mark No distance".',
+          distance_missing: 'Press "Compute" in step 3 first, then see which value is missing. Fill in the distance, then set "Distance status" to "Manual"; if the resulting 0 is correct, mark it "Manual" too. If the action needs no movement, select those rows and press "Mark No distance".',
           parse_incomplete: 'Press "Edit" and fill in the empty fields.',
           ai_unknown_code: 'Press "Edit", check each field, then mark it as reviewed.',
           other: 'Press "Edit" to take a look.',
@@ -493,6 +493,7 @@ const en: Widen<typeof zhTW> = {
           object_count_not_frequency: 'the sentence says to pick up N at once, but a standard WI picks up one at a time; first check how many times this sentence is done',
           repeat_suggested: 'the sentence says to drive N screws with a tool; decide between repeating the fastening N times and doing the sentence N times',
           screw_fix_repeat: 'this row is a fastening, so the quantity is not applied to the whole sentence; first check how many times the fastening counts',
+          tool_row: 'this row picks up or puts back a tool, which is usually done once, so it stays at 1',
           no_motion: 'no motion was parsed',
         },
       },
@@ -502,6 +503,7 @@ const en: Widen<typeof zhTW> = {
       semanticCode: { m_teartape: { word: 'tear or peel', name: 'tear off' } },
       possibleDuplicate: 'Identical to the previous motion. It may be a repeat; keep it?',
       repeatSuggestion: 'The sentence says "{{evidence}}". It may mean: pick up the tool once, then drive {{n}} screws. Repeat "fastening" {{n}} times? (This multiplies only the fastening motion. If the tool is picked up again for every screw, choose the second button.)',
+      repeatSuggestionExcel: 'The Excel quantity is {{n}} and the sentence gives no number. It may mean driving {{n}} screws. Repeat "fastening" {{n}} times? (This multiplies only the fastening motion. If the tool is picked up again for every screw, choose the second button.)',
       repeatAdopt: 'Yes: repeat "fastening" {{n}} times',
       repeatAdoptFrom: 'Yes: repeat "fastening" {{n}} times, and change "Times this sentence is done" from {{m}} to 1',
       repeatAsFrequency: 'No: do this sentence {{n}} times',
@@ -539,8 +541,8 @@ const en: Widen<typeof zhTW> = {
       },
       // Why "Use it" is not offered (backend object_count reason)
       countBlocked: {
-        sentence: 'The sentence has another number, or words the system does not understand, so "Use it" is not available.',
-        both_hands: 'How many times to count when both hands pick up must be decided by a person, so "Use it" is not available.',
+        sentence: 'The sentence has another number, mentions both hands, or has words the system does not understand, so "Use it" is not available. If each hand picks up one, split it into one sentence for the right hand and one for the left hand.',
+        both_hands: 'In a standard WI each hand picks up one at a time. Picking with both hands makes two sentences: split it into one for the right hand and one for the left hand, each picking up one, so "Use it" is not available. After splitting, each sentence has its own times; please check how many times each one is done. When it is split and the times are right, dismiss this with "Skip".',
         object: 'It is unclear which row picks up the object this number is about, so "Use it" is not available.',
         several_rows: 'Several rows do the same kind of motion on the same object, or one does something other than pick up or place, so it is unclear how many times each is done; "Use it" is not available.',
         row_quantity: 'A row of this sentence already has its own times or motion repeat, or is already in the worksheet, so "Use it" is not available.',
@@ -658,7 +660,7 @@ const en: Widen<typeof zhTW> = {
       zonesMoved: 'Area setup and DSX sync are in step 1 "Workstation"; assigning objects to areas is in step 3.',
       layout: {
         title: 'Station layout (this worksheet)',
-        pinned: 'In use: station layout version {{no}}, {{when}}, {{areas}} areas',
+        pinned: 'In use: station layout version {{no}}, {{when}}, {{zones}} areas',
         none: 'This worksheet has no station layout yet. Click "Adjust station (open DSX)", place the areas in DSX, then click "Capture current layout"',
         hint: 'Adjust the layout in DSX, then press "Capture current layout" to save it as a new version. Saved versions cannot be edited. Each worksheet uses one fixed version; when the SKU gets a new one, you decide whether to switch.',
         adjust: 'Adjust station (open DSX)',

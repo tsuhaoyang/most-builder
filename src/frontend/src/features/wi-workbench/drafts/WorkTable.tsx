@@ -17,7 +17,7 @@ import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, useComputingDistances, usePatchDraft, usePatchingDraft, type WiDraft } from './api'
 import {
-  adoptRepeatContent, canMarkNoDistance, computedDistanceStatus, contentOf, decimal, frequencyContent, needsLook, objectCountHint, repeatSuggestionHint, replacedFrequency, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isBlockedRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
+  adoptRepeatContent, canMarkNoDistance, contentOf, decimal, frequencyContent, needsLook, objectCountHint, repeatSuggestionHint, replacedFrequency, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isBlockedRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
   noteKeys, parseIssues, parsedIncomplete, quantityNote, semanticMismatchCodes, visibleIssues, wiGroupTruncated, type BlockedGroup, type ObjectCountHint,
 } from './logic'
 import { useAdoptObjectCount, useConfirmAll, useDismissHint, useWorkRows, workRowsKey, type DismissableHint, type ObjectCountPlan, type WorkRow } from './workRowsApi'
@@ -97,8 +97,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   // 摘要跟著重新載入的列走：問題已解掉（不再擋下、或列已不在）的從摘要拿掉，都沒了就整個清掉
   const rowsNow = wr.data?.items
   const blockedGroups = useMemo(
-    () => (rowsNow ? pruneBlockedGroups(blockedGroupsRaw, rowsNow,
-      new Map((drafts.data?.items ?? []).map(d => [d.id, computedDistanceStatus(d)]))) : blockedGroupsRaw), [blockedGroupsRaw, rowsNow, drafts.data])
+    () => (rowsNow ? pruneBlockedGroups(blockedGroupsRaw, rowsNow) : blockedGroupsRaw), [blockedGroupsRaw, rowsNow])
   const blockedAll = useMemo(() => {
     if (!rowsNow) return blockedAllRaw
     const byId = new Map(rowsNow.map(r => [r.id, r]))
@@ -415,7 +414,9 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
             )}
             {repeatHint && (  // ADR-049 A4：只建議，不自動套用；採用／改成這一句做 N 次＝改內容，略過＝記下來
               <div className="text-violet-700" data-testid="draft-repeat-suggestion" data-n={repeatHint.n}>
-                <div>{t('workbench.drafts.repeatSuggestion', { n: repeatHint.n, evidence: repeatHint.evidence })}</div>
+                <div>{repeatHint.evidence  // 沒有句中片段＝數量只寫在 Excel
+                  ? t('workbench.drafts.repeatSuggestion', { n: repeatHint.n, evidence: repeatHint.evidence })
+                  : t('workbench.drafts.repeatSuggestionExcel', { n: repeatHint.n })}</div>
                 {editable && (
                   <div className="mt-0.5 flex flex-wrap gap-1">
                     <button type="button" className="px-2 py-0.5 border border-violet-300 rounded bg-violet-50 disabled:opacity-40" disabled={busy}

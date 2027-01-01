@@ -1157,8 +1157,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(dialog.getByTestId('new-ws-continue')).toHaveCount(0)
     await expect(dialog.getByTestId('new-ws-blank')).toHaveText('空白新版本（v3）')  // 版號＝SKU 範圍版本數＋1
     await dialog.getByTestId('new-ws-clone').click()
-    await page.waitForLoadState('networkidle')
-    expect(clones).toEqual([expect.stringContaining('/api/v2/worksheets/ws-101/clone')])
+    await expect.poll(() => clones).toEqual([expect.stringContaining('/api/v2/worksheets/ws-101/clone')])
     await expect(page.getByTestId('case-context-bar').getByText(/版本 v4/)).toBeVisible()
   })
 
@@ -1185,8 +1184,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await expect(dialog.getByTestId('new-ws-layout-mode')).toContainText('從 DSX 預設工作站重新開始')
     await dialog.getByTestId('new-ws-layout-fresh').check()
     await dialog.getByTestId('new-ws-clone').click()
-    await page.waitForLoadState('networkidle')
-    expect(bodies).toEqual([{ layout_mode: 'fresh' }])
+    await expect.poll(() => bodies).toEqual([{ layout_mode: 'fresh' }])
   })
 
   test('G-03-2c3: 另存新版不動單選＝帶 carry', async ({ page }) => {
@@ -1194,8 +1192,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     page.on('request', (r) => { if (r.url().endsWith('/clone')) bodies.push(r.postDataJSON()) })
     const dialog = await openCloneDialog(page, [{ ...MOCK_SKU_WORKSHEETS[0], has_layout: true }, MOCK_SKU_WORKSHEETS[2]])
     await dialog.getByTestId('new-ws-clone').click()
-    await page.waitForLoadState('networkidle')
-    expect(bodies).toEqual([{ layout_mode: 'carry' }])
+    await expect.poll(() => bodies).toEqual([{ layout_mode: 'carry' }])
   })
 
   test('G-03-2c5: 選重新開始後換 SKU：單選回到預設沿用，請求帶 carry', async ({ page }) => {
@@ -1217,8 +1214,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await dialog.getByTestId('new-ws-line').fill('L1 線')
     await expect(dialog.getByTestId('new-ws-layout-carry')).toBeChecked()
     await dialog.getByTestId('new-ws-clone').click()
-    await page.waitForLoadState('networkidle')
-    expect(bodies).toEqual([{ layout_mode: 'carry' }])
+    await expect.poll(() => bodies).toEqual([{ layout_mode: 'carry' }])
   })
 
   test('G-03-2c4: 來源沒有設置時不顯示單選，只說新版也要到 DSX 擺放', async ({ page }) => {

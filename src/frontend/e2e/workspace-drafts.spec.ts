@@ -694,12 +694,20 @@ test('匯入草稿顯示 Excel 數量的預填依據', async ({ page }) => {
   // 舊 snapshot（ADR-049 前寫入）的原因碼仍要能讀、能顯示
   fake.add({ cycle: GM, narrative: '按壓排線' }, { source: 'imported',
     parse_snapshot: { complete: true, quantity: { excel: 2, rule: '4', applied: false, reason: 'no_process_or_move_place' } } })
+  fake.add({ cycle: GM, narrative: '拿起子' }, { source: 'imported',
+    parse_snapshot: { complete: true, quantity: { excel: 8, rule: '2', applied: false, reason: 'tool_row' } } })
+  fake.add({ cycle: { seq: 'CM', rule_set_code: 'MINIMOST_FACTORY_V2', x4: { x_code: 'x_screw_fix', x_seconds: 0 } }, narrative: '鎖附螺絲' }, { source: 'imported',
+    parse_snapshot: { complete: true, quantity: { excel: 8, rule: '2', applied: false, reason: 'screw_fix_repeat' },
+      repeat_suggestion: { n: 8, slot: 'x4', evidence: '', tool: '起子' } } as never })
   await install(page, fake)
   await enterWorkspace(page)
   const q = page.getByTestId('draft-quantity')
   await expect(q.nth(0)).toContainText('Excel 數量 2：已預填「這一句做幾次」（規則 2）')
   await expect(q.nth(1)).toContainText('看不出數量修飾哪個物件')
   await expect(q.nth(2)).toContainText('（舊紀錄）沒有加工或放置類動作可套用')
+  await expect(q.nth(3)).toContainText('未預填「這一句做幾次」（規則 2，這一列是拿取或放回工具，通常只做一次，維持 1 次），請確認次數')
+  // 數量只在 Excel：建議的文案不說「句子寫」
+  await expect(page.getByTestId('draft-repeat-suggestion')).toContainText('Excel 數量是 8，句子沒有寫數量，可能是鎖 8 顆。要把「鎖附」重複 8 次嗎？')
 })
 
 
@@ -2374,9 +2382,17 @@ test('確認時重算後仍缺距離（清單上只看得到「要重算」）�
   await expect(page.getByTestId('blocked-group-distance_missing')).toBeVisible()
   await expect(page.getByTestId('draft-row')).toHaveAttribute('data-flagged', 'true')
   await expect(page.getByTestId('blocked-group-distance_missing')).toContainText('先到步驟 3 按「計算」，再看缺哪一格')
-  // 人標了「手動」：算處理了，不必等重算，從摘要拿掉
+  // 還沒重算就標「手動」：重算後可能又被取消，先留著；重算過、不再要重算了才拿掉
   await page.getByTestId('draft-edit').click()
   await drawerOf(page).getByTestId('drawer-distance').selectOption('manual')
   await drawerOf(page).getByTestId('drawer-apply').click()
+  await expect.poll(() => fake.patches.length).toBe(1)
+  await expect(drawerOf(page)).toContainText('草稿已更新')  // 等存檔回來，抽屜重新載入後再改
+  await expect(page.getByTestId('blocked-group-distance_missing')).toBeVisible()
+  fake.extraIssues[d.id] = []
+  const again = page.waitForResponse('**/work-rows')
+  await drawerOf(page).getByTestId('drawer-distance').selectOption('not_applicable')
+  await drawerOf(page).getByTestId('drawer-apply').click()
+  await again
   await expect(page.getByTestId('blocked-group-distance_missing')).toHaveCount(0)
 })

@@ -374,7 +374,7 @@ const zhTW = {
         reason: { object_not_zoned: '用到的物件還沒指定區域', distance_missing: '缺移動距離', parse_incomplete: 'AI 沒把句子拆完整', ai_unknown_code: 'AI 給了系統不認得的值', other: '其他問題' },
         how: {
           object_not_zoned: '到步驟 3 替物件指定區域。',
-          distance_missing: '先到步驟 3 按「計算」，再看缺哪一格。補上距離；如果這個動作本來就不用移動，勾選那些列，按「標此動作無距離」。',
+          distance_missing: '先到步驟 3 按「計算」，再看缺哪一格。補上距離後，把「距離狀態」選成「手動」；算出的 0 如果正確，也要標「手動」。如果這個動作本來就不用移動，勾選那些列，按「標此動作無距離」。',
           parse_incomplete: '按「編輯」補上空的欄位。',
           ai_unknown_code: '按「編輯」逐格檢查，確認沒問題後標「已核對」。',
           other: '按「編輯」查看。',
@@ -456,6 +456,7 @@ const zhTW = {
           object_count_not_frequency: '句子寫「一次拿 N 個」，但標準 WI 一次只能拿一個，要先確認這一句做幾次',
           repeat_suggested: '句子寫用工具鎖 N 顆，要先決定是「鎖附重複 N 次」還是「這一句做 N 次」',
           screw_fix_repeat: '這一列是鎖附，數量不直接乘整句，要先確認鎖附算幾次',
+          tool_row: '這一列是拿取或放回工具，通常只做一次，維持 1 次',
           no_motion: '沒有拆解出動作',
         },
       },
@@ -465,6 +466,7 @@ const zhTW = {
       semanticCode: { m_teartape: { word: '撕', name: '撕除' } },
       possibleDuplicate: '跟上一個動作一模一樣，可能重複了，要保留嗎？',
       repeatSuggestion: '句子寫「{{evidence}}」，可能是拿一次工具、鎖 {{n}} 顆。要把「鎖附」重複 {{n}} 次嗎？（只乘鎖附這個動作；如果每顆都要重新拿起，請選第二個）',
+      repeatSuggestionExcel: 'Excel 數量是 {{n}}，句子沒有寫數量，可能是鎖 {{n}} 顆。要把「鎖附」重複 {{n}} 次嗎？（只乘鎖附這個動作；如果每顆都要重新拿起，請選第二個）',
       repeatAdopt: '採用：「鎖附」重複 {{n}} 次',
       repeatAdoptFrom: '採用：「鎖附」重複 {{n}} 次，並把「這一句做幾次」由 {{m}} 改成 1',
       repeatAsFrequency: '不採用，改成這一句做 {{n}} 次',
@@ -500,8 +502,8 @@ const zhTW = {
       },
       // 為什麼沒有「採用」（後端 object_count 的 reason）
       countBlocked: {
-        sentence: '句子裡還有別的數量，或有系統看不懂的字，所以不能直接採用。',
-        both_hands: '雙手一起拿時要算幾次要由人決定，所以不能直接採用。',
+        sentence: '句子裡還有別的數量、寫到雙手，或有系統看不懂的字，所以不能直接採用。若是兩手各拿，請拆成右手一句、左手一句。',
+        both_hands: '標準作業一隻手一次只拿 1 個。雙手各拿的話是兩句，請拆成右手一句、左手一句，每句一次拿 1 個，所以不能直接採用。拆開後兩句的次數各自設定，請確認每一句各做幾次。拆好並確認次數後，在這一列按「略過」。',
         object: '看不出這個數量說的是哪一列拿的物件，所以不能直接採用。',
         several_rows: '同一個物件有好幾列是同一種動作，或有拿、放以外的動作，不確定要各做幾次，所以不能直接採用。',
         row_quantity: '這一句有列已經設過次數、設了動作重複，或已寫入工時表，所以不能直接採用。',

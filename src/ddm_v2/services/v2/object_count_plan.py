@@ -15,7 +15,7 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Literal
 
@@ -27,23 +27,24 @@ from ddm_v2.nlp.quantities import (
     extract_item_counts,
     lock_counts,
     object_counts,
+    plain_picks,
     says_how_many,
     tool_word,
 )
 from ddm_v2.services.v2 import vocab_kinds as vk
 
 SCREW_FIX_X_CODE = "x_screw_fix"  # 規則集唯一的「鎖附」代碼（X 格）
-# Excel 規則 1 不把數量預填到鎖附列時，`parse_snapshot.quantity.reason` 的值
+# Excel 規則 1、2 不把數量預填到鎖附列、拿工具列時，`parse_snapshot.quantity.reason` 的值
 SCREW_FIX_REPEAT = "screw_fix_repeat"
-
-# 待 Howard 裁決 Q2：雙手一列算拿幾個。None＝還不知道，不給採用；1＝和單手一樣；2＝一列已經拿 2 個（只提醒，不給採用）
-BOTH_HANDS_PICKS: Literal[1, 2] | None = None
+TOOL_ROW = "tool_row"
 
 # 提醒的內容。adopt：可以按「採用」；repeat：鎖附那一格重複 N 次；ask：請 IE 確認，不建議數字；
 # ask_rows：同上，而且 AI 把同一個動作拆成好幾列，每一列都要確認
 Advice = Literal["adopt", "repeat", "ask", "ask_rows"]
 # 為什麼不能採用
 BlockReason = Literal["sentence", "both_hands", "object", "several_rows", "row_quantity", "excel_differs"]
+# 句中的雙手在做什麼：拿這個數量的東西、別的動作、分不清楚
+HandsOn = Literal["this", "other", "unsure"]
 # 採用時，同一句的其他列為什麼不改
 KeepReason = Literal["screw_fix", "tool", "different_object", "unknown_object"]
 
@@ -58,7 +59,15 @@ _NOT_A_TOOL = re.compile(r"起子[頭座架盒]")
 _BY_HAND = re.compile(
     r"徒手|用手(?!持?[電動])|手動|(?<!動)扳手|(?<![左右雙兩单單扳])手[鎖旋]|\b(?:by|with) (?:hand|finger)s?\b|\bmanually\b"
     r"|\b(?:hand|finger)[- ]?tight", re.IGNORECASE)
-_BOTH_HANDS = re.compile(r"[雙兩]手|\b(?:both|two) hands?\b", re.IGNORECASE)
+_HANDS = re.compile(
+    r"[雙兩]手|[雙兩]隻手|左右手|[左右]手?\s*[、和與及跟]\s*[左右]手|每[隻個]?手|(?<![第同])一手|\b(?:both|two|each|left and right|right and left) hand\b", re.IGNORECASE)
+_EACH = re.compile(r"各|分別|每|一手|\beach\b", re.IGNORECASE)
+# 手在做什麼：拿取以外的動作
+_HAND_VERB = re.compile(
+    rf"{PICK_VERB}|[握扶托捧按壓推拉搬移放置插貼鎖轉旋撕]|安裝|組裝|對準|對齊"
+    r"|\b(?:hold|grip|press|push|pull|move|place|put|install|insert|align|support|carry|lift|turn|rotate|open|close|tighten|fasten|attach)(?:ing)?\b",
+    re.IGNORECASE)
+_HAND_CLAUSE = re.compile(r"(?:[^,，。;；]|\.(?=\d))+")
 # 螺絲規格：M3、M3x8。不是數量
 _SPEC = r"(?<![a-z\d.])m\d+(?:\.\d+)?(?:[x×*]\d+(?:\.\d+)?)?(?:mm)?(?![a-z\d.*×])"
 
@@ -70,7 +79,7 @@ def _glue(s: str) -> str:
 
 def _norm(s: str) -> str:
     """比對用：正規化（同解析：NFKC、繁體、小寫）、換行當標點、去掉英文複數。"""
-    return _PLURAL.sub(r"\1", " ".join(normalize(s).replace("\n", "；").split()))
+    return re.sub(r"第\s+(?=\d)", "第", _PLURAL.sub(r"\1", " ".join(normalize(s).replace("\n", "；").split())))
 
 
 def names_of(texts: Iterable[Any]) -> tuple[str, ...]:
@@ -103,6 +112,11 @@ _KNOWN = re.compile(f"{_WORD}|{_SPEC}")
 _TOOLS = re.compile(r"起子|電批|螺絲刀|\b(?:electric )?screwdriver\b")
 # 名稱到這裡真的結束了：句尾、標點，或接著看得懂的動詞、連接詞（不含方位：「治具上螺絲」說的是螺絲）
 _NAME_ENDS = re.compile(rf"\s*(?:$|[|,，.。;；:：!！?？]|(?![上裡內]){_WORD})")
+# 「兩個把手」「both sides」：可能說的是怎麼拿，不是拿幾個（`_Sentence` 看這一句的物件決定）
+_PARTS = re.compile(
+    rf"(?<![第\d])(?:\d{{1,3}}|[一二兩三四五六七八九十]{{1,3}})\s*[個隻只]?\s*(把手|手把|提把|握把|角落?|邊|側|端)(?={_NAME_ENDS.pattern}|\s*(?:同時|一次))"
+    r"|\b(?:both|all|one|an?|two|three|four|\d+)\s+(side|end|edge|corner|handle)\b"
+    r"(?=\s*(?:$|[^\w\s]|(?:and|at|in|to|with|of|from|on|onto|by|then|the|a|an|while|simultaneously)\b))")
 _AND = r"\s*(?:(?:[,，、;；/&+]|and\b|with\b|和|與|及|跟|並且?)\s*)*(?:(?:the|a|an)\s+)?"
 
 
@@ -125,11 +139,31 @@ class Wording:
         self.text = _norm(text)
         self.picks, self.locks = object_counts(self.text), lock_counts(self.text)
         self.hits = [*self.picks, *self.locks]
-        self.by_hand, self.both_hands = by_hand(self.text), _BOTH_HANDS.search(self.text) is not None
+        self.by_hand = by_hand(self.text)
+        self.hands = list(_HANDS.finditer(self.text))
+        self.parts = [m.group(1) or m.group(2) for m in _PARTS.finditer(self.text)]
+
+    def taken(self, parts: bool) -> tuple[list[CountHint], list[CountHint]]:
+        """（一次拿 N 個, 有寫雙手時沒寫「一次」的拿 N 個）。「both hands」不是數量；`parts`：把手、角、邊算不算數量。"""
+        if not self.hands and (parts or not self.parts):
+            return self.picks, []
+        text = self.text
+        for rx in (_HANDS, *(() if parts else (_PARTS,))):
+            text = rx.sub(lambda m: "□" * len(m.group(0)), text)  # 長度不變，位置才對得回原句
+        once = object_counts(text)
+        plain = [h for h in plain_picks(text) if not any(p.start < h.end and h.start < p.end for p in once)] if self.hands else []
+        return [replace(h, evidence=self.text[h.start: h.end][:40]) for h in once], plain
+
+    @property
+    def may_remind(self) -> bool:
+        return bool(self.hits or (self.hands and plain_picks(self.text)))
 
     @cached_property
     def numbers(self) -> set[float]:
         return {float(h.n) for h in self.hits if h.n} | {q.value for q in extract_item_counts(self.text)}
+
+    def clause_at(self, pos: int) -> str:
+        return next((c.group(0).strip()[:40] for c in _HAND_CLAUSE.finditer(self.text) if c.start() <= pos < c.end()), "")
 
     @cached_property
     def rest(self) -> str:
@@ -139,9 +173,50 @@ class Wording:
             text = f"{text[: p.start]} | {p.between} | {text[p.end:]}"
         return text
 
+    def hand_owners(self, names: Iterable[str]) -> HandOwners:
+        """每個「雙手」說的是哪個動作。中文說的是同一個子句裡後面第一個動作，英文的 with both hands 是前面最近的動作；
+        子句裡沒有動作（「，用雙手」）是 None。"""
+        text = re.sub(_alt(names), lambda m: "□" * len(m.group(0)), self.text) if self.hands else ""  # 名稱裡的字不算動作（治具夾）
+        owners = []
+        for c in _HAND_CLAUSE.finditer(text):
+            hands = [h for h in self.hands if c.start() <= h.start() < c.end()]
+            verbs = [c.start() + m.start() for m in _HAND_VERB.finditer(c.group(0))] if hands else []
+            for h in hands:
+                before, after = [v for v in verbs if v < h.start()], [v for v in verbs if v >= h.end()]
+                order = (after[:1] + before[-1:]) if not h.group(0).isascii() else (before[-1:] + after[:1])
+                owners.append((h, c.span(), next(iter(order), None)))
+        return HandOwners(text, [m.start() for m in re.finditer(PICK_VERB, text)], owners)
+
     def locks_again(self, names: Iterable[str]) -> bool:
         """句子不只一次說鎖附（「鎖 4 顆螺絲，鎖緊」）：一列要重複幾次不確定。名稱裡的字不算（鎖固螺絲）。"""
         return len(self.locks) + len(re.findall(LOCK_VERB, re.sub(_alt(names), " ", self.rest))) > 1
+
+
+@dataclass(frozen=True)
+class HandOwners:
+    text: str
+    picks: list[int]  # 拿取動詞的位置
+    owners: list[tuple[re.Match[str], tuple[int, int], int | None]]  # （雙手, 所在子句, 它說的動作的位置）
+
+    def of(self, hit: CountHint) -> tuple[HandsOn | None, bool]:
+        """（雙手是不是在拿這個數量的東西, 有沒有寫各、each）；句中沒有雙手是 None。"""
+        inside = [v for v in self.picks if hit.start <= v < hit.end]
+        own = (inside[0] if hit.n else inside[-1]) if inside else max((v for v in self.picks if v < hit.start), default=-1)
+        found: dict[HandsOn, bool] = {}
+        for h, (start, end), owner in self.owners:
+            on: HandsOn = "this" if owner is None or owner == own else "unsure" if start <= own < end else "other"
+            found[on] = found.get(on, False) or _EACH.search(self.text, min(h.start(), hit.start), max(h.end(), hit.end)) is not None
+        return next(((on, found[on]) for on in ("this", "unsure", "other") if on in found), (None, False))
+
+
+@dataclass(frozen=True)
+class HandsAsk:
+    """雙手的提醒。`split`：請人拆成兩句（False＝分不清楚，只請人確認）；`total`：兩手合計拿幾個；`evidence`：沒寫「一次」時的依據。"""
+
+    key: uuid.UUID | None
+    split: bool
+    total: int | None
+    evidence: list[str] | None
 
 
 # ── 列 ──
@@ -238,14 +313,22 @@ class _Sentence:
         for m in members:
             self.objects.setdefault(self.keys[m.id], set()).update(m.names)
         self.names = {n for m in members for n in (*m.names, *m.other_names)}
-        self.both_hands = wording.both_hands or any(m.content.get("hand") == "BH" for m in members)
+        named = {n for ns in self.objects.values() for n in ns}
+        # 把手、角：這一句的目標物就是它才算數量；緊接目標物的名稱（「箱子兩個把手」）＝怎麼拿那個物件；都不是＝分不清楚
+        counts = any(n.endswith(p) for n in named for p in wording.parts)
+        held = re.compile(rf"(?:{_alt(named)})\s*(?:的|by\b|at\b|on\b)?\s*(?:{_PARTS.pattern})"
+                          rf"|(?:{_PARTS.pattern})\s*of\s*(?:(?:the|a|an)\s+)?(?:{_alt(named)})")
+        self.vague = bool(wording.parts) and not counts and _PARTS.search(held.sub(" ", wording.text)) is not None
+        self.picks, plain = wording.taken(counts or self.vague)
+        self.hits = [*self.picks, *wording.locks]
         self.excel_n = excel if withheld and isinstance(excel, (int, float)) else None
         # 每個數量說的物件；對不出唯一一個是 None。「鎖 8 顆」沒寫名稱時，就是唯一的鎖附物件
         fixed = {self.keys[m.id] for m in self.fixes}
-        said = re.compile(rf"\s*(?:{_SPEC}\s*)?(?:{_alt({x for ns in self.objects.values() for n in ns for x in (n, _bare(n))})})(?:\s*{_SPEC})?")
-        beside = re.compile(_AND + f"(?:{_alt(self.names)})")
-        self.counted = [self._counted(h, said, beside) for h in wording.picks]
+        said = self._said = re.compile(rf"\s*(?:{_SPEC}\s*)?(?:{_alt({x for ns in self.objects.values() for n in ns for x in (n, _bare(n))})})(?:\s*{_SPEC})?")
+        beside = self._beside = re.compile(_AND + f"(?:{_alt(self.names)})")
+        self.counted = [self._counted(h, said, beside) for h in self.picks]
         self.locked = [k if (k := self._counted(h, said, beside)) or len(fixed) != 1 else next(iter(fixed)) for h in wording.locks]
+        self.asked = self._hands_ask(plain)
         # 同物件同動作的列數；每個物件的拿取列數
         self.same = Counter((self.keys[m.id], m.action) for m in self.rest)
         self.picked = Counter(self.keys[m.id] for m in self.rest if m.motion == "pick")
@@ -286,10 +369,29 @@ class _Sentence:
 
     # ── 採用 ──
 
+    def _hands_ask(self, plain: list[CountHint]) -> HandsAsk | None:
+        """句子說雙手各拿一個（或分不清楚）的那個數量；列標了雙手、句子沒寫時，看「一次拿 N 個」。"""
+        owners = self.w.hand_owners(self.names)
+        for h in (*self.picks, *plain):
+            on, each = owners.of(h)
+            once = h in self.picks
+            key = self._counted(h, self._said, self._beside)
+            if on is None and any(m.content.get("hand") == "BH" and (self.keys[m.id] == key if key is not None else m.id not in self.tools)
+                                  for m in self.members):
+                on = "this"
+            if on in (None, "other") or not (each or h.n != 1):
+                continue
+            split = on == "this" and not self.vague
+            if split or not once:  # 寫了「一次」又分不清楚的照一般提醒
+                return HandsAsk(key, split, (h.n * (2 if each else 1) or None) if split else None,
+                                None if once else [self.w.clause_at(h.start)])
+        return None
+
     def adoption(self) -> Plan | BlockReason:
-        if self.both_hands and BOTH_HANDS_PICKS != 1:
-            return "both_hands"
-        if len(self.w.hits) != 1 or not self.counted or not (n := self.w.picks[0].n):
+        # 有寫雙手，或有列標雙手：雙手各拿 1 個是兩句，不能在這一句上乘 N。說的是別的動作也不給，只是不叫人拆
+        if self.w.hands or any(m.content.get("hand") == "BH" for m in self.members):
+            return "both_hands" if self.asked is not None and self.asked.split else "sentence"
+        if len(self.w.hits) != 1 or not self.counted or not (n := self.picks[0].n):
             return "sentence"
         key = self.counted[0]
         if key is None:
@@ -321,7 +423,7 @@ class _Sentence:
     def _related(self) -> list[Member]:
         """次數可能要跟著 N 走的列：數到的物件、認不出物件的列，以及「一次拿 N 個」卻沒拿過就要放的別的物件（可能是 AI 寫錯名稱）。
         對不出 N 說誰時，工具以外的列都算；一列都沒有就拿第一列，不能整句沒有提醒。"""
-        counted = {*self.counted, *self.locked}
+        counted = {*self.counted, *self.locked, *([self.asked.key] if self.asked is not None else [])}
 
         def related(m: Member) -> bool:
             key = self.keys[m.id]
@@ -329,7 +431,7 @@ class _Sentence:
                 return True
             if m.id in self.tools:
                 return False
-            return key is None or None in counted or (bool(self.w.picks) and m.motion == "place" and not self.picked[key])
+            return key is None or None in counted or (bool(self.picks) and m.motion == "place" and not self.picked[key])
 
         rows = [m for m in self.rest if related(m)]
         if rows or self.fixes:
@@ -340,20 +442,20 @@ class _Sentence:
         if m.written or m.dismissed or m.frequency_touched:
             return True
         # 旋轉、按壓…：用起子旋轉時整句乘 N 不一定對，要人看過
-        return m.motion in ("pick", "place", "unknown") and self._items(m) != 1 and self._items(m) in self.w.numbers
-
-    @staticmethod
-    def _items(m: Member) -> float:
-        return m.frequency * (BOTH_HANDS_PICKS or 1 if m.content.get("hand") == "BH" else 1)
+        return m.motion in ("pick", "place", "unknown") and m.frequency != 1 and m.frequency in self.w.numbers
 
     def row_notes(self, adoption: Plan | BlockReason) -> dict[uuid.UUID, dict[str, Any]]:
         """拿放與其他動作各自提醒一列。"""
-        todo = [m for m in self._related() if not self._done(m)] if self.w.hits else []
+        related = self._related() if self.hits or self.asked is not None else []
+        todo = [m for m in related if not self._done(m)] if self.hits else []
         plan = adoption if isinstance(adoption, Plan) else None
         # 拿的那一列已經處理過，剩下的列只請 IE 確認：這時「為什麼不能採用」已經沒有意義
-        handled = plan is not None or not self.w.picks or any(m.motion == "pick" and (m.frequency_touched or m.dismissed) for m in self.rest)
+        handled = plan is not None or not self.picks or any(m.motion == "pick" and (m.frequency_touched or m.dismissed) for m in self.rest)
         out: dict[uuid.UUID, dict[str, Any]] = {}
         moves = [m for m in todo if m.motion in ("pick", "place", "unknown")]
+        if self.asked is not None:
+            out |= self._hands_note(self.asked, [m for m in related if m.motion in ("pick", "place", "unknown")])
+            moves = []
         others = [m for m in todo if m.motion not in ("pick", "place", "unknown")]
         for rows in (moves, others):
             if rows:
@@ -361,8 +463,24 @@ class _Sentence:
                 key = self.keys[row.id]
                 advice: Advice = "adopt" if plan is not None and row.id == plan.origin \
                     else "ask_rows" if key is not None and self.same[key, row.action] > 1 else "ask"
-                out |= self._note(row, advice, None if handled or out else adoption, n=self.w.hits[0].n)
+                out |= self._note(row, advice, None if handled or out else adoption, n=self.hits[0].n)
         return out
+
+    def _hands_note(self, ask: HandsAsk, moves: list[Member]) -> dict[uuid.UUID, dict[str, Any]]:
+        """先拿、後放，同物件同動作的列一起看：每一列都處理過才不再提醒；左、右手都有列時，次數合計還要等於句中的數量（按「略過」的列不再提醒）。
+        左、右手都有列就是已經拆開了：只請人確認每一列的次數，不叫人再拆。
+        次數剛好是 N（Excel 預填）不算處理過：拆開後兩句各做 N 次會多算。"""
+        groups: dict[tuple[bool, str, uuid.UUID | None], list[Member]] = {}
+        for m in moves:
+            groups.setdefault((m.motion != "pick", m.motion, self.keys[m.id]), []).append(m)
+        for _key, rows in sorted(groups.items(), key=lambda g: g[0][0]):
+            both = {"LH", "RH"} <= {m.content.get("hand") for m in rows}
+            open_ = [m for m in rows if not (m.written or m.dismissed)]
+            short = ask.total and both and sum(m.frequency for m in rows) != ask.total
+            row = next((m for m in open_ if not m.frequency_touched), open_[0] if open_ and short else None)
+            if row is not None:
+                return self._note(row, "ask_rows" if both else "ask", None if both else "both_hands" if ask.split else "sentence", n=None, evidence=ask.evidence)
+        return {}
 
     # ── 提醒：鎖附列，只看 x4.repeat_count ──
 
@@ -372,14 +490,14 @@ class _Sentence:
         if self.w.locks:
             ns = {h.n for h in self.w.locks}
             # 同一個（或看不出是誰的）物件，拿的數量和鎖的不同：衝突
-            clash = any(h.n not in ns and (k is None or k in keys) for h, k in zip(self.w.picks, self.counted, strict=True))
+            clash = any(h.n not in ns and (k is None or k in keys) for h, k in zip(self.picks, self.counted, strict=True))
             return (None, False) if len(ns) > 1 or clash else (ns.pop(), self.clear)
-        if len(self.w.picks) == 1 and keys == {self.counted[0]} != {None}:
-            return self.w.picks[0].n, self.clear
+        if len(self.picks) == 1 and keys == {self.counted[0]} != {None}:
+            return self.picks[0].n, self.clear
         return self.excel_n, False
 
     def fix_note(self) -> dict[uuid.UUID, dict[str, Any]]:
-        if not self.fixes or not (self.w.hits or self.excel_n):
+        if not self.fixes or not (self.hits or self.excel_n):
             return {}
         n, sure = self._fix_n()
 
@@ -394,15 +512,16 @@ class _Sentence:
         if row is None:
             return {}
         if len(self.fixes) > 1:
-            advice: Advice = "ask_rows" if self.w.hits else "ask"
+            advice: Advice = "ask_rows" if self.hits else "ask"
         else:
             advice = "repeat" if sure and not self.w.by_hand and not self.w.locks_again(self.names) else "ask"
         return self._note(row, advice, None, n=n)
 
-    def _note(self, row: Member, advice: Advice, reason: Any, *, n: float | None) -> dict[uuid.UUID, dict[str, Any]]:
+    def _note(self, row: Member, advice: Advice, reason: Any, *, n: float | None,
+              evidence: list[str] | None = None) -> dict[uuid.UUID, dict[str, Any]]:
         return {row.id: {"n": n if advice in ("adopt", "repeat") else None, "advice": advice, "reason": reason,
                          "screw_fix": row.is_screw_fix, "frequency": row.frequency, "repeat": row.fix_repeat,
-                         "evidence": list(dict.fromkeys(h.evidence for h in self.w.hits))[:5]}}
+                         "evidence": evidence or list(dict.fromkeys(h.evidence for h in self.hits))[:5]}}
 
 
 def read(members: Sequence[Member], wording: Wording, *, excel: Any = None, withheld: bool = False, canonical: Canonical,
