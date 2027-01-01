@@ -6,6 +6,7 @@
 §6 的既有文件回寫隨本次核可一併進行。實作依 [實作計畫](../roadmap/ai-service-integration-plan.md) 分階段推進。
 
 - **追記（2026-12-12，ADR-041，Howard 核可）**：D4 改為 AI 與匯入內容逐列顯示、可逐列修改，最後一次確認全部；有擋下檢查的列一定要人處理過才能確認；`wi_ai_auto_enabled` 仍硬關。見 [ADR-041](ADR-041-six-step-flow-and-row-lifecycle.md)。
+- **加註（2027-01-01，ADR-049）**：「逐列修改」有一個例外：按「採用：這一句做 N 次」時，同一句同一物件的列一起改成 `frequency`＝N（一起改是 Howard 2026-12-31 裁決）。限同一次解析、只改 `frequency`、只有條件全部成立才給（白名單）、按之前列出會改哪幾列、不解除 `ai_unknown_code` 的擋下（這些限制是實作決定）。
 - **關聯**：[ADR-015](ADR-015-nl-parsing-in-scope.md)（NL 解析在範圍內）、
   [ADR-020](ADR-020-simo-contribution-semantics.md)（SIMO 貢獻語意）、
   [ADR-025](ADR-025-import-template-matching-p2.md)（逐列採用）、
@@ -132,7 +133,7 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
 ```
 
 - 差別只在觸發者與同步／非同步。
-- 採用一律**逐項**（ADR-025、ADR-026 §3）。不提供「批次接受」（Howard 2026-11-14 裁決移除）；`wi_ai_auto_enabled` 維持硬關。
+- 採用一律**逐項**（ADR-025、ADR-026 §3；唯一例外見檔頭〈加註（2027-01-01，ADR-049）〉：採用「這一句做 N 次」時同一句同一物件的列一起改）。不提供「批次接受」（Howard 2026-11-14 裁決移除）；`wi_ai_auto_enabled` 維持硬關。
   審核畫面可一次顯示多項，但每項各自決定。審核畫面顯示原文，並標示「AI 建議，語意未經驗證」。
 - 風險判斷沿用既有 `ROUTING_REASONS` 與 `confidence_band`；新增 reason（AI 來源無 evidence、code 與 linker 分歧、hand 分歧、未知 code、
   `return` 型 A 位置、AI 已展開成 N 個 motion、數量待指定）
@@ -215,7 +216,8 @@ Suggest(ai_service) → Map(mapper) → Validate(link/compile/engine_gate/routin
   > - 與 `import_service.submit` 對無效數量的處理不同：submit 把 ≤0 設 1、接受 2.5；草稿層一律標規則 4 交 IE。W5 讓整份上傳改走編輯區後，兩者自然統一。
   > - **2026-12-29，規則 2 涵蓋所有動作類型，依審查建議，Howard 授權（ADR-049 A2）**：規則 2 改為句中無數量詞時，對所有動作類型（含 `controlled_move`、抓取等）預填「這一句做幾次」（`frequency`），仍不寫 `repeat_count`。原先只套 `process`、`move_place`，是因為 `resolve_frequency` 只對這兩類套用整數 N（Howard 2026-11-14 裁決），並不是 `frequency` 對其他類型有不同的意義：`frequency` 是整句乘數，與動作類型無關。規則 1、3、4 的條件不變；對不準的情況仍留空走規則 4。沒有對應拆解動作的列仍不預填（原因碼 `other_motion_not_applied`）；`no_process_or_move_place` 不再產生，只為舊紀錄保留顯示文字。程式：`wi_draft_service.apply_excel_quantity`，移除 `QUANTITY_PREFILL_TYPES`。
   > - **2026-12-29，規則 5：數量建議不預填，依審查建議，Howard 授權（ADR-049 A3／A4）**：句子明確寫「一次拿 N 個」（物件數量，不乘工時）且 Excel 數量等於 N 時，Excel 數量不預填成 `frequency`；句子寫「用工具鎖 N 顆」且拆解結果有一個動作選了「鎖附」（X 格 `x_screw_fix`），Excel 數量等於 N 時也不預填（建議把鎖附重複 N 次，要 IE 在審核畫面按「採用」才寫 `repeat_count`）。兩者都記 `parse_snapshot.quantity = {rule: "5", applied: false, reason: object_count_not_frequency｜repeat_suggested}`，留空交 IE。判斷順序：規則 5 排在規則 1–3 之前（有這兩種句型才進來）；沒有這兩種句型的列，規則 1–4 與 A2 不變。建議的資料與畫面見 ADR-049 的 A3、A4 追記。程式：`wi_draft_service.apply_quantity_suggestions`、`apply_excel_quantity`。
-  >   - **2026-12-31 加註，Howard 裁決（ADR-049 同日追記第 7 點）**：所有零件一次都只拿一個，規則 5 的「一次拿 N 個」（`object_count`）與此衝突，已裁決、程式待改（另開 PR）；程式現況仍是上述舊規則。「用工具鎖 N 顆」的部分不受影響。
+  >   - **2026-12-31 加註，Howard 裁決（ADR-049 同日追記第 7 點）**：所有零件一次都只拿一個，規則 5 的「一次拿 N 個」（`object_count`）與此衝突，~~已裁決、程式待改（另開 PR）；程式現況仍是上述舊規則~~。**已實作（2026-12-31；「建議這一句做 N 次、可採用或略過」由 Howard 核可，其餘為實作決定）**：不預填、原因碼 `object_count_not_frequency` 與需人確認都不變；意義由「物件數量，不乘工時」改為「標準 WI 一次只能拿一個」，審核畫面建議「這一句做 N 次」，人按「採用」才寫 `frequency`（見 ADR-049 2026-12-31 實作追記）。「用工具鎖 N 顆」的部分不受影響。
+  >   - **2027-01-01 加註（ADR-049 同日追記）**：落實 Howard 2026-12-31 的裁決「用起子鎖附時，鎖附列不改這一句做幾次，只乘鎖附那個動作」：規則 1 不再把 Excel 數量預填到**鎖附列**的 `frequency`，改記原因碼 `screw_fix_repeat` 並建議鎖附重複 N 次，待 IE 確認（作法是實作決定）。適用所有鎖附列，不看句子有沒有寫工具：鎖附一律是電動、產線沒有手動鎖附（D3-024，2026-08-17，IE 親答）。規則 5 改為直接看句子有沒有「一次拿 N 個」：AI 沒拆出拿取動作時也適用（之前會落到規則 1–4，可能預填），否定句（「不可一次拿 4 個」）不適用。規則 2、3、4 本身不變。
 
   > **2026-12-12，依審查建議，Howard 授權**：D6 的「只送語句」只適用解析路徑；翻譯路徑的外送範圍例外見 D7「外送範圍」追記。
 

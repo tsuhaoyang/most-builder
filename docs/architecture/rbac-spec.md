@@ -92,23 +92,25 @@ MOST：① 讀 header 取身分(員工編號)  ② 查本地 app_users 取 MOST 
 | `POST /worksheets/{id}/work-rows/confirm`（一次確認並寫入；有擋下檢查 409 `ROWS_BLOCKED`） | analyst |
 | `GET /worksheets/{id}/rows/{row_id}/events`（一列的處理紀錄；列不屬於該工時表 404） | **analyst**（viewer 得 403） |
 | `POST /worksheets/{id}/rows/{row_id}/review`（草稿「已核對」`ai_unknown_code`，ADR-041〈F5 追記二〉；回 `{row_id, recorded}`；列不存在或屬於別張工時表 404；非草稿、無需核對的列、凍結版本 409 `CONFLICT`） | **analyst**（viewer 得 403） |
+| `POST /worksheets/{id}/rows/{row_id}/dismiss-hint`（「略過」提示：`repeat_suggestion`、`object_count`、`multi_pickup`，ADR-049 A4 與 2026-12-31、2027-01-01 追記；回 `{row_id, recorded}`；看不到工時表或列不存在 404；這一列沒有該提示、已寫入、凍結版本 409 `CONFLICT`；其他代碼 422） | **analyst**（看得到工時表的 viewer 得 403；看不到的人一律 404） |
+| `POST /worksheets/{id}/rows/{row_id}/adopt-object-count`（採用「這一句做 N 次」，同一句同一物件的草稿列一起改，單一交易；ADR-049 2026-12-31、2027-01-01 追記；body `{expected_row_ids}`；回改了哪些列、哪些不改與原因；看不到工時表或列不存在 404；沒有提示、不能採用、列剛有變動、已寫入、凍結版本 409 `CONFLICT`） | **analyst**（看得到工時表的 viewer 得 403；看不到的人一律 404） |
 | `GET /imports/{id}/parse-jobs/{job_id}/items`（parse job 逐列結果，W5） | analyst（viewer 得 403） |
 
-- **讀取例外**：ADR-019「讀取全開 viewer+」只適用工時表正本。編輯區含未確認的 AI 草稿與匯入原文，讀取也需 analyst（與上表「看審核佇列含原文 analyst」一致）。
+- **讀取例外**：工時表正本的讀取範圍見下方〈worksheet 讀取範圍〉（ADR-047 D4，已不是全開）。編輯區含未確認的 AI 草稿與匯入原文，讀取也需 analyst（與上表「看審核佇列含原文 analyst」一致）。
 - **單句解析寫進編輯區**（2026-11-24，W3，依審查建議，Howard 授權）：`POST /worksheets/{id}/drafts/from-sentence` 最低角色 **analyst**（viewer 得 403）。與 `nl-draft` 不同：它不「依角色分流」，viewer 不能用。外部 AI 分流沿用 `wi_ai_service.external_for`（analyst 以上且整合可用才外送）。
 - **整份上傳進編輯區**（2026-11-24，W5，依審查建議，Howard 授權）：`GET /imports/{id}/parse-jobs/{job_id}/items` 回匯入描述前 200 字，與編輯區讀取同理需 **analyst**；`POST /worksheets/{id}/drafts/blank-from-import` 只接受綁這份工時表的匯入列，否則 404。建 job 時綁了工時表的匯入另有 404／409／422 檢查（ADR-038 D3 W5 追記）；角色不變。
 - 確認並寫入（`POST /worksheets/{id}/work-rows/confirm`，同一交易）可回 409：`ROWS_BLOCKED`（含解析不完整 `parse_incomplete`）、`REVISION_CONFLICT`，以及寫入當下的 `DRAFT_INCOMPLETE`（第二道防線）、`DRAFT_STALE`（只適用舊流程留下的已確認列）（ADR-038 D3 W3 追記、2026-12-17 追記；ADR-041 〈F5 追記：移除舊端點〉）；角色 analyst，viewer 得 403。~~`drafts/confirm`、`drafts/commit`~~ 兩個舊端點已於 2026-12-17 移除（依審查建議，Howard 授權）。
-- 編輯區的可見範圍跟工時表擁有者走（ADR-047 5b；原 ADR-038「不做 ownership」已被取代）：未確認草稿只有工時表擁有者與 approver／admin 讀得到、改得動，其他 analyst 對這份工時表的草稿相關端點（`drafts`、`drafts/objects`、`work-rows`、`rows/{id}/events`、`candidate-vocab`、`worksheet-drafts/{id}`）看不到草稿（清單回空或 404），核准或退役後也一樣。仍不做站點限制（BL-ENG-19）。已寫入（`committed`）的草稿不可改刪。草稿確認並寫入（`work-rows/confirm`）限於看得到這份工時表的人。
+- 編輯區的可見範圍跟工時表擁有者走（ADR-047 5b；原 ADR-038「不做 ownership」已被取代）：未確認草稿只有工時表擁有者與 approver／admin 讀得到、改得動，其他 analyst 對這份工時表的草稿相關端點（`drafts`、`drafts/objects`、`work-rows`、`rows/{id}/events`、`rows/{id}/dismiss-hint`、`rows/{id}/adopt-object-count`、`candidate-vocab`、`worksheet-drafts/{id}`）看不到草稿（清單回空或 404），核准或退役後也一樣；例外：`rows/{id}/review`、`dismiss-hint`、`adopt-object-count` 在核准或退役後對所有 analyst 一律回 409（先判斷凍結，不透露草稿存不存在）。仍不做站點限制（BL-ENG-19）。已寫入（`committed`）的草稿不可改刪。草稿確認並寫入（`work-rows/confirm`）限於看得到這份工時表的人。
 - 刪除尚未寫入的草稿不寫稽核表，只留伺服器 log；寫入工時表經 worksheet revision 留 actor。
 
 本專案目前沒有站點層級的存取控制，見 [BL-ENG-19](../BACKLOG.md#bl-eng-19--worksheet-路由沒有站點層級的存取控制延後)。
 
 JIT：第一次出現的員工編號 → 自動建一筆 **viewer**（無 MOST 角色），由 admin 授予。
 
-> ⚠️ **worksheet 讀取為刻意全開設計**：UUID 非機密，可經 `GET /skus/{id}/worksheets` 列舉。
-> MOST 工廠環境中，工時標準屬組織共享知識。禁止以 `created_by` 作為讀取授權鍵——
-> 那是 audit 欄位，不是 ownership 軸（詳見 ADR-019 Option A）。
-> 若需跨廠區隔離，請走 Option C（site_ids 階層），不要補半套 ownership check。
+> **worksheet 讀取範圍**（ADR-047 D4 起，取代原本的「讀取全開」）：已核准、已退役的版本人人可讀；草稿只有擁有者
+> （`process_versions.owner_employee_no`）與 approver／admin 看得到，其他人一律 404。規則的正本是 `services/v2/access_rules.py`。
+> 禁止以 `created_by` 作為讀取授權鍵——那是 audit 欄位，不是 ownership 軸。
+> 若需跨廠區隔離，請走 ADR-019 Option C（site_ids 階層）。
 
 ---
 
@@ -129,7 +131,7 @@ JIT：第一次出現的員工編號 → 自動建一筆 **viewer**（無 MOST �
 | `PUT /worksheets/{id}/object-zones`（只限草稿版本，凍結版本 409） | analyst |
 | `POST /worksheets/{id}/layout-version`（改用新版，草稿限定） | analyst |
 
-- 讀取沿用 ADR-019 的「讀取全開 viewer+」；寫入 analyst；沒有 admin 才能呼叫的區域端點。
+- `/worksheets/{id}/…` 的讀取跟著工時表的可見範圍（見上方〈worksheet 讀取範圍〉，ADR-047 D4），其他讀取端點 viewer 就能讀，但有兩個例外也看所屬工時表：`GET /skus/{id}/layouts` 只列看得到的版本，`GET /layouts/{id}` 看不到時回 404（沒綁工時表版本的設置人人可讀）；寫入 analyst；沒有 admin 才能呼叫的區域端點。
 - 新錯誤碼：`LAYOUT_SESSION_EXPIRED` 409、`LAYOUT_SESSION_READ_ONLY` 409、`LAYOUT_NOT_FOUND` 404、`ZONE_NOT_IN_LAYOUT` 422（取代 `ZONE_NOT_IN_DSX`）、`NO_LAYOUT` 409（SKU 沒有任何版本而需要版本）。每人 1 小時內開 session 超過 10 個回 `RATE_LIMITED` 429（沿用既有碼），且不呼叫 DSX（2026-12-12，F1c 審查對齊，依審查建議，Howard 授權）。DSX 失敗仍為 `DSX_DISABLED` 503、`DSX_UNREACHABLE` 502、`DSX_NOT_READY` 409。
 - ~~`POST /skus/{sku_id}/zones/sync`、`GET /skus/{sku_id}/zones`、`GET`／`PUT /skus/{sku_id}/object-zones`~~ 已移除（2026-12-12，SKU 設置版本制，Howard 授權）。
 
@@ -144,7 +146,7 @@ JIT：第一次出現的員工編號 → 自動建一筆 **viewer**（無 MOST �
 | ~~`PUT /skus/{sku_id}/object-zones`~~ | ~~analyst~~ |
 | `GET /worksheets/{worksheet_id}/objects`（這份 WI 用到的物件與歸區） | viewer |
 
-- 共 6 個端點（2026-12-12 起）。讀取沿用 ADR-019 的「讀取全開 viewer+」；寫入 analyst；已沒有 admin 才能呼叫的區域端點。
+- 共 6 個端點（2026-12-12 起）。`/worksheets/{id}/…` 的讀取跟著工時表的可見範圍（見上方〈worksheet 讀取範圍〉，ADR-047 D4），其他讀取端點 viewer 就能讀；寫入 analyst；已沒有 admin 才能呼叫的區域端點。
 - ~~`POST /zone-categories`（admin）、`POST /skus/{id}/zones`、`PATCH`／`DELETE /zones/{id}`、`GET /dsx/objects`（analyst）~~ 已移除（2026-12-12，依審查建議，Howard 授權；ADR-041 §3.5／§6）。區域只由同步建立，類別固定五種。
 - ~~同步的 DSX 失敗：`DSX_DISABLED` 503、`DSX_UNREACHABLE` 502（含 DSX 回應缺 `zones` 等整份拒絕）、`DSX_NOT_READY` 409；同步後區域總數超過 200 回 422。歸進 DSX 已無的區域：`ZONE_NOT_IN_DSX` 422；刪除還有歸區的區域：`ZONE_IN_USE` 409（無來源，碼留在登記表）。~~ 同步端點已移除（2026-12-12，SKU 設置版本制，Howard 授權），DSX 失敗碼見上方。
 - 區域不做 ownership 與站點限制：任一 analyst 可改別人建的區域。
@@ -159,7 +161,7 @@ JIT：第一次出現的員工編號 → 自動建一筆 **viewer**（無 MOST �
 | `GET /modeling-policy/distance-settings` | viewer |
 | `POST /modeling-policy/distance-settings`（發布新的距離設定） | **admin** |
 
-- 共 5 個端點。讀取沿用「讀取全開 viewer+」；算與套用是寫入，需 analyst；改距離設定影響之後新建的所有工時表，只給 admin。
+- 共 5 個端點。`/worksheets/{id}/…` 的讀取跟著工時表的可見範圍（見上方〈worksheet 讀取範圍〉，ADR-047 D4），其他讀取端點 viewer 就能讀；算與套用是寫入，需 analyst；改距離設定影響之後新建的所有工時表，只給 admin。
 - `apply` 的 409：`DISTANCE_NOT_APPLICABLE`、`DISTANCE_SUGGESTION_CHANGED`、`WORKSHEET_REVISION_CONFLICT`。
 
 ## 5. 資料模型：`app_users`（MOST 本地授權）
