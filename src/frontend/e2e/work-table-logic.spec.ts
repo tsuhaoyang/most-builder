@@ -101,13 +101,11 @@ test('pruneBlockedGroups：已不再擋下的列從該組拿掉，組空了就�
   // 缺距離、還等著重算：重算前不知道好了沒有，先留著
   const wait = [{ id: 'r2', issues: [{ code: 'compute_stale', severity: 'auto' }] }]
   expect(pruneBlockedGroups(groups, wait)).toEqual([{ code: 'distance_missing', ids: ['r2'] }])
-  // 人已標「手動」或「此動作無距離」：算處理了，不必等重算；「已確認」是重算前的舊狀態，還是要等
+  // 「此動作無距離」不必算，標了就算處理；「手動」重算後可能被取消，和其他狀態一樣要等重算（Q4）
   const marked = (distance_status: string | null, issues = wait[0].issues) => pruneBlockedGroups(groups, [{ id: 'r2', issues, distance_status }]).map(g => g.code)
-  expect([marked('manual'), marked('not_applicable'), marked('confirmed'), marked(null)]).toEqual([[], [], ['distance_missing'], ['distance_missing']])
+  expect([marked('manual'), marked('not_applicable'), marked('confirmed'), marked(null)]).toEqual([['distance_missing'], [], ['distance_missing'], ['distance_missing']])
   expect(marked('not_applicable', [blocked('distance_missing')])).toEqual(['distance_missing'])  // 無效的無距離仍擋
-  // 「手動」是系統上次計算標的（不是人標的）：還是要等重算
-  const auto = (computed: string | null) => pruneBlockedGroups(groups, [{ id: 'r2', issues: wait[0].issues, distance_status: 'manual' }], new Map([['r2', computed]])).map(g => g.code)
-  expect([auto('manual'), auto('confirmed'), auto(null)]).toEqual([['distance_missing'], [], []])
+  expect(marked('manual', [])).toEqual([])  // 重算過、人也標好了：不再擋
   // 不認得的擋下代碼歸 other
   expect(pruneBlockedGroups([{ code: 'other', ids: ['r9'] }], [{ id: 'r9', issues: [blocked('brand_new')] }]))
     .toEqual([{ code: 'other', ids: ['r9'] }])
@@ -263,7 +261,7 @@ test('數量提示文案 zh-TW／en 對稱', () => {
   const keys = (o: Record<string, unknown>, ks: string[]) => ks.reduce<unknown>((a, k) => (a as Record<string, unknown>)?.[k], o)
   for (const res of [zhTW, en] as unknown as Array<Record<string, unknown>>) {
     for (const path of [
-      ['workbench', 'drafts', 'repeatSuggestion'], ['workbench', 'drafts', 'repeatAdopt'], ['workbench', 'drafts', 'repeatAsFrequency'],
+      ['workbench', 'drafts', 'repeatSuggestion'], ['workbench', 'drafts', 'repeatSuggestionExcel'], ['workbench', 'drafts', 'quantity', 'reason', 'tool_row'], ['workbench', 'drafts', 'repeatAdopt'], ['workbench', 'drafts', 'repeatAsFrequency'],
       ['workbench', 'drafts', 'hintSkip'], ['workbench', 'drafts', 'repeatAsFrequencyFrom'], ['workbench', 'drafts', 'objectCountAdopt'], ['workbench', 'drawer', 'conflict'],
       ['workbench', 'drafts', 'hintGone'], ['workbench', 'drafts', 'multiPickup'],
       ['workbench', 'workRows', 'issueTip', 'multi_pickup'], ['workbench', 'workRows', 'issue', 'multi_pickup'], ['workbench', 'workRows', 'filter', 'review'],

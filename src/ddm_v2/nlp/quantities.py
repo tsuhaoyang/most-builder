@@ -216,7 +216,7 @@ _OBJ_ZH_A = re.compile(rf"{_ZH_ONCE}\s*(?:先)?{_ZH_PICK}\s*(?P<n>{_ZH_N})\s*(?P
 _OBJ_ZH_B = re.compile(rf"(?P<n>{_ZH_N})\s*(?P<noun>{_ZH_PIECE})\s*{_ZH_ONCE}\s*{_ZH_PICK}", re.IGNORECASE)
 # 「一次拿螺絲 4 顆」：名稱在數量前。名稱裡不能有放、到、從…，否則數到的是別的東西（孔、治具）
 _OBJ_ZH_C = re.compile(
-    rf"{_ZH_ONCE}\s*(?:先)?{_ZH_PICK}\s*(?P<name>(?:M\d+(?:\.\d+)?\s*)?(?![起取出一二兩两三四五六七八九十])[^\s\d,，。．.；;、放到至從从並并後后]{{1,12}}?)"
+    rf"{_ZH_ONCE}\s*(?:先)?{_ZH_PICK}\s*(?P<name>(?:M\d+(?:\.\d+)?\s*)?(?![起取出一二兩两三四五六七八九十])[^\s\d,，。．.；;、第放到至從从並并後后]{{1,12}}?)"
     rf"\s*(?P<n>{_ZH_N})\s*(?P<noun>{_ZH_PIECE})", re.IGNORECASE)
 _ONCE_EN = re.compile(r"\b(?:at once|at a time|in one go|in one grasp|simultaneously)\b", re.IGNORECASE)
 _CLAUSE_SPLIT = re.compile(r"\.(?!\d)|[;,，。；]")
@@ -241,7 +241,7 @@ _REPEAT_ZH = re.compile(
 _LOCK_UNIT = r"(?:次|顆|个|個|支|粒|根|pcs|pc)"
 _REPEAT_ZH_C = re.compile(
     r"(?:鎖附|鎖緊|鎖上(?!蓋)|鎖|拴緊|旋緊)\s*(?P<name>(?:M\d+(?:\.\d+)?(?:[x×*]\d+)?\s*)?"
-    r"(?![附緊])[^\s\d,，。．.;；、:：!！?？*×於在到至拿取抓夾放並并後后]{1,12}?)\s*"
+    r"(?![附緊])[^\s\d,，。．.;；、:：!！?？*×第於在到至拿取抓夾放並并後后]{1,12}?)\s*"
     r"(?:(?:[於在到至][^\d,，。．.;；、*×]{1,12})?(?P<star>[x×*])\s*)?"
     rf"(?P<n>{_ZH_N})(?(star)(?![\d.x×*]){_NOT_A_COUNT}(?:\s*{_LOCK_UNIT})?|\s*{_LOCK_UNIT})", re.IGNORECASE)
 _TOOL_EN = re.compile(
@@ -250,6 +250,19 @@ _TOOL_EN = re.compile(
     re.IGNORECASE,
 )
 _TOOL_ZH = re.compile(r"起子|電批|电批|螺絲刀|螺丝刀|鉆子|鑽子|電鑽|电钻")
+
+
+# 名稱本身就是工具：工具詞在結尾，後面只能是「組」、括號、編號或型號（起子(大)、電批T10）。電批頭、起子套筒、drill jig 是零件
+_NAMES_A_TOOL = re.compile(
+    r"(?:起子機?|電批|电批|螺絲刀|螺丝刀|鉆子|鑽子|電鑽|电钻|(?<!附)(?:扳手|板手)|鑷子|镊子|(?<![卡車车])(?:鉗子?|钳子?)|掃描[槍器]|扫描[枪器]|烙鐵|烙铁|剪刀|吸筆|吸笔"
+    r"|(?<![a-z])(?:screw ?drivers?|(?:electric|power|nut|torque) ?drivers?|(?<!wire )drills?|wrench(?:e?s?)|tweezers?|pliers?"
+    r"|(?<!fingerprint )scanners?|soldering irons?))"
+    r"\s*[組组]?\s*(?:\([^()]*\))?\s*(?:[#-]?\s*(?:[a-z]{0,2}\d+[a-z]?|[a-z])\s*[號号]?)?$", re.IGNORECASE)
+
+
+def names_a_tool(name: str) -> bool:
+    """物件名稱是不是一把工具（給 Excel 規則 2 判斷「拿工具」用；比 `tool_word` 多幾種工具，但只看結尾）。"""
+    return _NAMES_A_TOOL.search(_norm_text(name)) is not None
 
 
 @dataclass(frozen=True)
@@ -275,7 +288,7 @@ def _hint_n(raw: str) -> int | None:
 
 
 def _norm_text(text: str) -> str:
-    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text or "")).strip()
+    return re.sub(r"第\s+(?=\d)", "第", re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text or "")).strip())
 
 
 # 否定只認明確的詞，而且要緊接在數量片語前（英文中間可以隔拿取動詞）；「禁止區」「不良品」「不同」不是否定
@@ -362,6 +375,25 @@ def object_counts(text: str) -> list[CountHint]:
     vague = [CountHint(0, c.group(0).strip()[:40], start=c.start(), end=c.end()) for c in _CLAUSE.finditer(norm)
              if not any(c.start() <= at < c.end() for at in read) and _unreadable(c.group(0))]
     return sorted([*hits, *vague], key=lambda h: h.start)[:MAX_HITS]
+
+
+_ONE = {"一": 1, "one": 1, "a": 1, "an": 1}
+_PLAIN_ZH = re.compile(
+    rf"{_ZH_PICK}用?\s*(?P<name>(?:M\d+(?:\.\d+)?\s*)?(?![起取出一二兩两三四五六七八九十])[^\s\d,，。．.;；、第各放到至從从並并後后]{{1,12}}?\s*)?各?\s*"
+    rf"(?<![第\d])(?P<n>{_ZH_N})\s*(?:{_ZH_PIECE}|[隻把台對对雙双])", re.IGNORECASE)
+_PLAIN_EN = re.compile(rf"{_PICK_EN_VERB.pattern}\s+(?:the\s+)?(?P<n>{_EN_NUM}|one|an?)(?=\s+(?P<unit>{_EN_W}))", re.IGNORECASE)
+
+
+def plain_picks(text: str) -> list[CountHint]:
+    """「拿 N 個」，不管有沒有寫「一次」，N 從 1 起：只用來看雙手是不是各拿一個（`object_count_plan`）。否定句不算。"""
+    norm = _norm_text(text)
+    out: list[CountHint] = []
+    for m in (*_PLAIN_ZH.finditer(norm), *_PLAIN_EN.finditer(norm)):
+        raw, unit = m.group("n").lower(), (m.groupdict().get("unit") or "").lower()
+        n = _ONE.get(raw) or (1 if raw == "1" else _hint_n(raw))
+        if n is not None and unit not in _NOT_OBJECT and not _NEGATED.search(norm[: m.start()]) and len(out) < MAX_HITS:
+            out.append(CountHint(n, norm[m.start(): m.end()], start=m.start(), end=m.end(), noun=(m.groupdict().get("name") or "").strip()))
+    return out
 
 
 def lock_counts(text: str) -> list[CountHint]:

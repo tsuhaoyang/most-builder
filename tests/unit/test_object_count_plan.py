@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import random
+import re
+import time
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -82,7 +84,9 @@ def _assert_no_lost_reminder(case: Case) -> None:
     """句子寫了數量，解析完就一定有提醒；例外只有：有列已被 Excel 預填成句中的數量（否定句不算有數量）。"""
     members, snaps = _members(case)
     if _head_would_remind(case) and not _read(members, case.text, snaps).notes:
-        assert any(m.frequency != 1 and m.frequency in ocp.Wording(case.text).numbers for m in members), case
+        w = ocp.Wording(case.text)
+        held = not w.locks and not w.taken(False)[0]  # 「主板兩個角」說的是怎麼拿
+        assert held or any(m.frequency != 1 and m.frequency in w.numbers for m in members), case
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
@@ -367,13 +371,229 @@ def test_a_long_sentence_is_read_in_linear_work():
     assert 0 < seen < 20 * 3000
 
 
-# ── 待 Howard 裁決 Q2：換答案只改一個常數 ──
+# ── 雙手（Howard 2027-01-01 裁決 Q2：雙手各拿 1 個是兩句，右手一句、左手一句）──
 
-@pytest.mark.parametrize("picks,n,adopt,hinted", [(None, 2, False, True), (1, 2, True, True), (2, 2, False, False), (2, 4, False, True)])
-def test_q2_answers(monkeypatch, picks, n, adopt, hinted):
-    monkeypatch.setattr(ocp, "BOTH_HANDS_PICKS", picks)
-    r = _ask(_m(kind="B"), text=f"雙手同時拿 {n} 個螺絲")
-    assert (r.plan is not None, bool(r.notes)) == (adopt, hinted)
+@pytest.mark.parametrize("text", ["雙手同時拿 2 個螺絲", "雙手同時拿 4 個螺絲", "雙手一次拿 2 個螺絲", "Pick up 2 screws at once with both hands"])
+@pytest.mark.parametrize("rows", [("B",), ("P",), ("P", "P"), ("P", "B")])
+def test_both_hands_picking_n_is_never_adopted(text, rows):
+    """不算 1 次也不算 2 次：只提醒拆成兩句，不給採用、不說建議數字。"""
+    r = _ask(*(_m("螺絲" if "螺絲" in text else "screws", kind=k) for k in rows), text=text)
+    (note,) = r.notes.values()
+    assert (r.plan, note["reason"], note["n"]) == (None, "both_hands", None)
+
+
+@pytest.mark.parametrize("text,name", [("雙手抓握主板", "主板"), ("雙手拿起主板放到治具", "主板"), ("Pick up the board with both hands", "board")])
+def test_both_hands_on_one_object_is_still_one_sentence(text, name):
+    r = _ask(_m(name, kind="B"), text=text)
+    assert (r.plan, r.notes) == (None, {})
+
+
+@pytest.mark.parametrize("text,name", [
+    ("Pick up the board with both hands at once", "board"), ("Simultaneously pick up board with two hands", "board"),
+    ("Pick up the board by both sides at once", "board"), ("雙手同時拿主板兩個角", "主板"), ("兩手同時拿主板兩側", "主板"),
+    ("雙手拿 1 個主板", "主板"), ("雙手拿起主板兩個角", "主板"), ("Pick up a board with both hands", "board"), ("左右手拿 1 個主板", "主板"),
+])
+def test_hands_and_sides_are_not_a_quantity(text, name):
+    """both、two 說的是手或邊，不是拿幾個。"""
+    for row in (_m(name), _m(name, kind="B")):
+        assert _ask(row, text=text).notes == {}
+
+
+@pytest.mark.parametrize("text,name", [
+    ("雙手拿 2 個螺絲", "螺絲"), ("雙手各拿 1 個螺絲", "螺絲"), ("左右手各拿 1 個螺絲", "螺絲"), ("左手和右手各拿一個螺絲", "螺絲"), ("用雙手從料盒拿取螺絲 2 顆", "螺絲"),
+    ("雙手分別拿起一顆螺絲", "螺絲"), ("Pick up 2 screws with both hands", "screws"), ("Pick up one screw with each hand", "screw"),
+    ("With both hands, pick up two screws", "screws"), ("Each hand picks up one screw", "screw"),
+    ("右手和左手各拿 1 個螺絲", "螺絲"), ("雙手拿螺絲各 1 個", "螺絲"), ("一手拿一個螺絲", "螺絲"), ("雙手拿 2 個把手", "把手"), ("雙手一次拿 2 個把手", "把手"),
+])
+@pytest.mark.parametrize("freq", [1, 2])
+def test_both_hands_picking_without_once_also_asks_for_two_sentences(text, name, freq):
+    """沒寫「一次」也要提醒拆句，不給採用。Excel 已預填 2 次也一樣：拆完每句各 2 次會多算，要人確認。"""
+    r = _ask(_m(name, freq=freq), _m(name, kind="D", freq=freq), text=text)
+    ((row, note),) = r.notes.items()
+    assert (r.plan, note["advice"], note["reason"], note["n"], note["frequency"]) == (None, "ask", "both_hands", None, freq)
+    for done in ({"dismissed": True}, {"frequency_touched": True}, {"written": True}):
+        assert _ask(_m(name, freq=freq, **done), text=text).notes == {}
+
+
+@pytest.mark.parametrize("text,total", [("雙手各拿 1 個螺絲", 2), ("雙手拿 2 個螺絲", 2), ("雙手拿 4 個螺絲", 4), ("雙手一次拿 4 個螺絲", 4), ("雙手各拿 2 個螺絲", 4)])
+def test_left_and_right_rows_must_add_up(text, total):
+    """已有左、右手兩列：每一列都處理過、而且次數合計等於句中的數量才不再提醒。略過一定有效。"""
+    def noted(*rows):
+        return len(_ask(*rows, text=text).notes)
+
+    half = total / 2
+    touched, skipped = {"frequency_touched": True}, {"dismissed": True}
+    assert noted(_m(freq=half), _m(kind="L", freq=half)) == noted(_m(freq=half, **touched), _m(kind="L", freq=half)) == 1
+    assert noted(_m(freq=half, **touched), _m(kind="L", freq=half, **touched)) == 0
+    assert noted(_m(freq=total, **touched), _m(kind="L", freq=total)) == 1
+    assert noted(_m(freq=total, **touched), _m(kind="L", freq=total, **touched)) == 1
+    assert noted(_m(freq=total, **skipped), _m(kind="L", freq=total)) == 1
+    assert noted(_m(freq=total, **skipped), _m(kind="L", freq=total, **skipped)) == 0
+    assert noted(_m(), _m()) == 1 and noted(_m(**touched), _m()) == 1 and noted(_m(**touched), _m(**touched)) == 0
+    if total == 4:
+        assert noted(_m(), _m(kind="L")) == 1
+
+
+def test_a_reminder_to_split_is_shown_on_a_row_that_is_still_open():
+    done, open_ = _m(freq=4, written=True), _m(kind="L", freq=4)
+    assert list(_ask(done, open_, text="雙手拿 4 個螺絲").notes) == [open_.id]
+    done = _m(freq=4, frequency_touched=True)
+    assert list(_ask(done, open_, text="雙手拿 4 個螺絲").notes) == [open_.id]
+
+
+@pytest.mark.parametrize("text", ["雙手不要拿 2 個螺絲", "雙手不可拿 2 個螺絲", "雙手拿第 2 個螺絲", "雙手拿起第2個螺絲", "Pick up the 螺絲 2 cm with both hands",
+                                  "Pick up 2 cm with both hands", "雙手拿螺絲 2 cm"])
+def test_not_a_number_of_things_for_both_hands(text):
+    assert _ask(_m(), text=text).notes == {}
+
+
+@pytest.mark.parametrize("text", ["一次拿第 2 個螺絲", "鎖附第 2 顆螺絲"])
+def test_an_ordinal_is_not_a_quantity(text):
+    assert _ask(_m(), text=text).notes == {}
+
+
+@pytest.mark.parametrize("text", ["雙手各拿 1 個螺絲", "雙手同時拿 2 個螺絲", "雙手拿主板和拿 2 個螺絲"])
+def test_rows_already_split_by_hand_are_not_told_to_split(text):
+    """AI 已拆成左、右手各一列：只請人確認每一列的次數，不再叫人拆，也不說建議數字。"""
+    ((_row, note),) = _ask(_m(), _m(kind="L"), text=text).notes.items()
+    assert (note["advice"], note["reason"], note["n"]) == ("ask_rows", None, None)
+
+
+def test_a_row_marked_both_hands_is_asked_to_split_even_if_the_sentence_does_not_say_so():
+    ((_row, note),) = _ask(_m(kind="B"), text="一次拿 2 個螺絲").notes.items()
+    assert note["reason"] == "both_hands"
+
+
+def test_the_reminder_starts_on_the_row_that_picks_up():
+    place, pick = _m(kind="D"), _m()
+    for text in ("雙手拿 2 個螺絲", "雙手一次拿 2 個螺絲"):
+        assert list(_ask(place, pick, text=text).notes) == [pick.id]
+
+
+@pytest.mark.parametrize("text", ["一次拿 4 個螺絲", "拿起主板，一次拿 4 個螺絲"])
+def test_both_hands_on_another_row_does_not_ask_for_a_split(text):
+    """雙手標在主板那一列、螺絲是單手：不給採用，也不叫人拆螺絲。"""
+    board, screw = _m("主板", kind="B"), _m()
+    r = _ask(board, screw, text=text)
+    assert r.plan is None and r.notes[screw.id]["reason"] == "sentence"
+
+
+def test_one_thing_at_a_time_with_an_unclear_part_is_not_a_split():
+    """「一次拿兩個角」分不清角是什麼、又沒寫雙手：照一般提醒，列上標雙手也不叫人拆。"""
+    for kind in ("P", "B"):
+        ((_row, note),) = _ask(_m("主板", kind=kind), text="一次拿兩個角").notes.items()
+        assert note["reason"] != "both_hands"
+
+
+@pytest.mark.parametrize("text", ["雙手拿主板和一次拿 4 個螺絲", "雙手一次拿兩個角"])
+def test_one_at_a_time_with_unclear_hands_gets_the_general_reminder(text):
+    """寫了「一次」、但分不清雙手拿的是不是它：照一般提醒（同物件好幾列時請人看是哪一列），不走左右手那條。"""
+    ((_row, note),) = _ask(_m(), _m(), text=text).notes.items()
+    assert (note["advice"], note["reason"]) == ("ask_rows", "sentence")
+
+
+def test_a_quantity_taken_at_once_is_not_counted_again_as_a_plain_one():
+    w = ocp.Wording("雙手拿 2 個墊片，一次拿 4 個螺絲")
+    once, plain = w.taken(True)
+    assert ([h.n for h in once], [h.n for h in plain]) == ([4], [2])
+
+
+def test_a_sentence_without_hands_or_parts_reads_its_quantity_as_written():
+    w = ocp.Wording("一次拿 4 個螺絲")
+    assert w.taken(True) == w.taken(False) == (w.picks, [])
+    w = ocp.Wording("一次拿兩個角")
+    assert w.taken(True) == (w.picks, []) and w.taken(False) == ([], [])
+
+
+def test_only_rows_of_the_object_taken_by_both_hands_are_asked():
+    board, screw = _m("主板"), _m()
+    assert list(_ask(board, screw, text="先拿起主板，雙手拿 2 個螺絲").notes) == [screw.id]
+    assert _ask(board, replace(screw, dismissed=True), text="先拿起主板，雙手拿 2 個螺絲").notes == {}
+
+
+def test_the_reminder_quotes_the_part_of_the_sentence_it_is_about():
+    r = _ask(_m(), _m("主板"), text="先拿起主板，雙手拿 2 個螺絲，放到治具")
+    assert next(iter(r.notes.values()))["evidence"] == ["雙手拿 2 個螺絲"]
+    r = _ask(_m(), _m("主板"), text="先拿起主板，雙手一次拿 2 個螺絲，放到治具")
+    assert next(iter(r.notes.values()))["evidence"] == ["一次拿 2 個"]
+
+
+@pytest.mark.parametrize("text,name", [
+    ("雙手拿箱子兩個把手", "箱子"), ("雙手各拿箱子一個把手", "箱子"),
+    ("Take one side of the board in each hand", "board"), ("Take 1 end of the board with each hand", "board"), ("雙手同時拿箱子兩個把手", "箱子"),
+])
+def test_holding_an_object_by_its_parts_is_not_a_quantity(text, name):
+    assert _ask(_m(name, kind="B"), text=text).notes == {}
+
+
+@pytest.mark.parametrize("text", ["Take 1 end with each hand", "雙手各拿一個把手", "雙手同時拿兩個角", "雙手移動到治具一次拿 4 個角", "雙手抓住兩個把手拿起主板", "一次拿 4 個角拿起主板"])
+def test_parts_of_something_the_sentence_does_not_name_get_a_neutral_reminder(text):
+    """把手、角沒有緊接目標物的名稱，不確定說的是什麼：不叫人拆，也不能沒有提醒。"""
+    ((_row, note),) = _ask(_m("主板" if "主板" in text else "治具", kind="B"), text=text).notes.items()
+    assert (note["advice"], note["reason"]) == ("ask", "sentence")
+
+
+@pytest.mark.parametrize("text,name", [("一次拿 4 個角", "角"), ("Pick up 4 corners at once", "corners"), ("一次拿 2 個把手", "把手")])
+def test_a_part_that_is_the_object_itself_is_counted(text, name):
+    assert _ask(_m(name), text=text).plan is not None
+
+
+@pytest.mark.parametrize("hand", ["P", "B"])
+@pytest.mark.parametrize("text,board,name", [
+    ("雙手抓握主板，一次拿 4 個螺絲", "主板", "螺絲"), ("雙手抓握主板並一次拿 4 個螺絲", "主板", "螺絲"), ("一次拿 4 個螺絲，雙手抓握主板", "主板", "螺絲"),
+    ("Hold the board with both hands, pick up 4 screws at once", "board", "screws"),
+    ("Hold the board with both hands and pick up 4 screws at once", "board", "screws"),
+])
+def test_hands_that_hold_something_else_do_not_ask_for_a_split(text, board, name, hand):
+    """雙手說的是主板：螺絲照一般「一次拿 N 個」提醒，不叫人拆左右手；看不懂就不給採用。"""
+    r = _ask(_m(board, kind="B"), _m(name, kind=hand), text=text)
+    ((_row, note),) = r.notes.items()
+    assert (r.plan, note["reason"]) == (None, "sentence")
+
+
+@pytest.mark.parametrize("text", ["雙手拿 2 個螺絲" * 250, "雙手" * 1000, "pick up 2 screws with both hands " * 60, "拿" * 2000 + "雙手", "主板兩個角" * 400])
+def test_long_sentences_about_hands_are_read_quickly(text):
+    start = time.perf_counter()
+    _ask(_m(), _m("主板", kind="B"), text=text)
+    assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize("hand", ["P", "B"])
+@pytest.mark.parametrize("text", [
+    "雙手移到料盒，一次拿 2 個螺絲", "雙手移至料盒，一次拿 2 個螺絲", "一次拿 2 個螺絲，雙手放到治具", "一次拿 2 個螺絲，雙手放入治具", "一次拿 2 個螺絲，用雙手放到治具",
+    "一次拿 2 個螺絲，雙手對準治具", "雙手拿起主板，一次拿 2 個螺絲", "一次拿 2 個螺絲，兩手安裝", "左右手移到料盒，一次拿 2 個螺絲", "一手移到料盒，一次拿 2 個螺絲",
+])
+def test_any_mention_of_both_hands_blocks_adoption(text, hand):
+    """雙手寫在哪個動作上都一樣：一律不給採用；看不出是雙手各拿一個時只請人確認，不叫人拆。"""
+    r = _ask(_m("主板"), _m(kind=hand), _m(kind="D"), _m("治具"), _m("料盒"), text=text)
+    assert r.plan is None and {n["reason"] for n in r.notes.values()} <= {"sentence", None} and r.notes
+
+
+def test_a_row_marked_both_hands_blocks_adoption():
+    assert _ask(_m(kind="B"), text="一次拿 4 個螺絲").plan is None
+    assert _ask(_m(), _m("主板", kind="B"), text="拿起主板，一次拿 4 個螺絲").plan is None
+
+
+@pytest.mark.parametrize("text,board,name", [("雙手抓握主板並拿 2 個螺絲", "主板", "螺絲"), ("Hold the board with both hands and pick up 2 screws", "board", "screws")])
+def test_unclear_hands_get_a_neutral_reminder_even_without_once(text, board, name):
+    ((_row, note),) = _ask(_m(board, kind="B"), _m(name), text=text).notes.items()
+    assert note["reason"] == "sentence"
+
+
+def test_both_hands_text_asks_for_two_sentences_and_promises_nothing():
+    """文案：請拆成右手、左手各一句；不可說系統會自動拆，也不可說哪一句工時算 0（SIMO 由人標，ADR-020）。"""
+    root = Path(__file__).resolve().parents[2] / "src/frontend/src/shared/i18n/resources"
+    for lang, want, never in (("zh-TW", ("右手", "左手", "兩句", "1 個", "次數各自設定", "略過"), ("自動", "SIMO", "算 0", "不計")),
+                              ("en", ("right hand", "left hand", "two sentences", "one", "its own times", "dismiss"), ("automatic", "simo", "zero", " 0"))):
+        (line,) = re.findall(r"\n        both_hands: '([^']*)'", (root / f"{lang}.ts").read_text(encoding="utf-8"))
+        line = line if lang == "zh-TW" else line.lower()
+        assert all(w in line for w in want) and not any(w in line for w in never), line
+
+
+def test_the_neutral_reminder_also_says_what_to_do_when_each_hand_takes_one():
+    root = Path(__file__).resolve().parents[2] / "src/frontend/src/shared/i18n/resources"
+    for lang, want in (("zh-TW", "若是兩手各拿，請拆成右手一句、左手一句"), ("en", "If each hand picks up one, split it into one sentence for the right hand and one for the left hand")):
+        assert re.search(rf"\n        sentence: '[^']*{want}", (root / f"{lang}.ts").read_text(encoding="utf-8")), lang
 
 
 def test_every_code_has_a_text_in_both_languages():

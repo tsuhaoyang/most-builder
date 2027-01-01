@@ -331,7 +331,7 @@ async def _load_sentences(session: AsyncSession, worksheet_id: uuid.UUID, drafts
     wordings = {key: ocp.Wording(text) for key, text in text_of.items()}  # 一次清單每句只判讀一次
     wanted = {key for key, ds in by_key.items()
               if key in withheld or any(isinstance(_dict(d.parse_snapshot).get(rc.RepeatSuggestion.code), dict) for d in ds)
-              or wordings[key].hits}
+              or wordings[key].may_remind}
     group = [d for d in drafts if d.group_key in wanted]
     freq, repeat = await rc.quantity_edits(session, worksheet_id, [d.id for d in group])
     done: dict[str, list[WrittenRow]] = {}

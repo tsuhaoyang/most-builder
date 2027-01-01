@@ -383,12 +383,6 @@ export function isTodoRow(r: { issues: readonly IssueLike[]; stale_reason?: stri
 
 // ── 確認全部被擋（409 ROWS_BLOCKED）的原因摘要 ──
 
-/** 上次計算後的距離狀態（後端 `parse_snapshot.distance.status`；舊快照只有 set_status）。 */
-export function computedDistanceStatus(d: WiDraft): string | null {
-  const s = (d.parse_snapshot as { distance?: { status?: string | null; set_status?: string | null } } | null | undefined)?.distance
-  return s?.status ?? s?.set_status ?? null
-}
-
 export interface BlockedGroup { code: string; ids: string[] }
 /** 擋下的代碼依畫面順序（先擋下後自動）：不認得的代碼排最後、歸成 other。 */
 const BLOCK_ORDER = ['object_not_zoned', 'distance_missing', 'parse_incomplete', 'ai_unknown_code']
@@ -399,20 +393,18 @@ const blockBucket = (code: string) => (BLOCK_ORDER.includes(code) ? code : 'othe
  * 依「現在重新載入的列」重算被擋摘要：已經不在表上、或這一組的問題已不再擋下的列移出該組，組空了就拿掉。
  * 問題在別處修好（例：到步驟 3 歸了區）後，摘要不會還說「有 N 列」。
  * 缺距離的列如果還等著重算，重算前不知道好了沒有：先留著（被擋時整筆復原，畫面上只剩「要重算」）；
- * 人已標「手動」或「此動作無距離」就算處理了（無效的無距離另有 distance_missing 擋下）。
- * `computedStatus`：草稿 id → 上次計算後的距離狀態（`parse_snapshot.distance.status`）；和現在一樣＝系統標的或還沒人改過，仍要等重算。
+ * 標「手動」的也要等：重算後還有系統清空或算不出來的格位時，後端會取消「手動」再擋一次（Howard 2027-01-01 裁決 Q4）。
+ * 只有「此動作無距離」不算距離，標了就算處理（無效的無距離另有 distance_missing 擋下）。
  */
 export function pruneBlockedGroups(
   groups: readonly BlockedGroup[],
   rows: ReadonlyArray<{ id: string; issues: readonly IssueLike[]; distance_status?: string | null }>,
-  computedStatus: ReadonlyMap<string, string | null> = new Map(),
 ): BlockedGroup[] {
   const byId = new Map(rows.map(r => [r.id, r]))
   return groups
     .map(g => ({ code: g.code, ids: g.ids.filter(id => {
       const r = byId.get(id)
-      const now = r?.distance_status
-      const waiting = g.code === 'distance_missing' && ((now !== 'manual' && now !== 'not_applicable') || computedStatus.get(id) === now)
+      const waiting = g.code === 'distance_missing' && r?.distance_status !== 'not_applicable'
       return r?.issues.some(i => (i.severity === 'block' && blockBucket(i.code) === g.code) || (waiting && i.code === 'compute_stale'))
     }) }))
     .filter(g => g.ids.length > 0)

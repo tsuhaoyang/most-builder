@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import time
+import uuid
 
 import pytest
 
 from ddm_v2.nlp.contracts import CycleDraft, ParseRunResult, PlannedAction, RoleValue, SourceRef, WorkInstructionPlan
-from ddm_v2.nlp.quantities import detect_repeat_screws, lock_counts, object_counts
+from ddm_v2.nlp.quantities import detect_repeat_screws, lock_counts, names_a_tool, object_counts
 from ddm_v2.services.v2.wi_draft_service import apply_excel_quantity, apply_quantity_suggestions, drafts_from_parse
 
 pytestmark = pytest.mark.unit
@@ -24,6 +25,8 @@ def _first(text):
     ("Pick up 6 labels at once", 6), ("Grab 3 screws at once", 3), ("Take two screws at a time", 2),
     ("Place 4 screws at once", 4), ("Pick up 5 labels in one go", 5), ("Pick up 4 labels simultaneously", 4),
     ("一次拿 4 個螺絲", 4), ("同時取兩顆螺絲", 2), ("一次拿取12顆", 12), ("6顆一次拿", 6),
+    # 邊、角、手是名稱的一部分：照樣是數量
+    ("Pick up 2 corner brackets at once", 2), ("Take 2 hand tools at once", 2), ("一次拿 2 個角鐵", 2), ("同時拿兩個端子", 2), ("一次拿 4 個角落墊片", 4),
 ])
 def test_object_count_hits(text, n):
     hit = _first(text)
@@ -261,11 +264,88 @@ def test_repeat_suggestion_needs_exactly_one_screw_fix_motion(cycles):
     assert all("repeat_suggestion" not in p.snapshot for p in _run(r))
 
 
-def test_no_tool_word_no_suggestion_and_a2_prefill_unchanged():
-    r = _result("Tighten K2X screws", [("process", "K2X screws")], [CM_FIX])
-    out = _run(r, 12)
-    assert "repeat_suggestion" not in out[0].snapshot
-    assert out[0].item.content.frequency == 12 and out[0].snapshot["quantity"]["rule"] == "2"
+def _rule_2(out):
+    assert {p.snapshot["quantity"]["rule"] for p in out} == {"2"}
+    return [(p.item.content.frequency, p.snapshot["quantity"]["reason"]) for p in out]
+
+
+def _suggested(out):
+    return [(p.snapshot.get("repeat_suggestion") or {}).get("n") for p in out]
+
+
+def test_rule_2_keeps_the_tool_and_the_fastening_at_one():
+    """Q3＝A（Howard 2027-01-01）：數量只寫在 Excel。起子拿 1 次、螺絲拿 8 次、鎖附整句 1 次並建議那一格重複 8 次。"""
+    r = _result("拿起子,拿螺絲,用起子鎖附螺絲", [("acquire", "起子"), ("acquire", "螺絲"), ("process", "螺絲")], [GM, GM, CM_FIX])
+    assert _run(r)[0].snapshot.get("quantity") is None
+    out = _run(r, 8)
+    assert _rule_2(out) == [(1, "tool_row"), (8, None), (1, "screw_fix_repeat")] and _suggested(out) == [None, None, 8]
+    # 句子沒寫數量：沒有片段可以引用，畫面改說「Excel 數量是 8」
+    assert out[2].snapshot["repeat_suggestion"] == {"n": 8, "slot": "x4", "evidence": "", "tool": "起子"}
+
+
+def test_rule_2_keeps_putting_the_tool_back_at_one():
+    """Howard 2027-01-01「2A」：拿起子，拿螺絲，用起子鎖附螺絲，放回起子，Excel 8 → 1、8、1（建議鎖附重複 8）、1。"""
+    place = {**GM, "p5": {"p_base_code": "p_place_none"}}
+    out = _run(_result("拿起子,拿螺絲,用起子鎖附螺絲,放回起子", [("acquire", "起子"), ("acquire", "螺絲"), ("process", "螺絲"), ("move_place", "起子")],
+                       [GM, GM, CM_FIX, place]), 8)
+    assert _rule_2(out) == [(1, "tool_row"), (8, None), (1, "screw_fix_repeat"), (1, "tool_row")] and _suggested(out) == [None, None, 8, None]
+
+
+def test_rule_2_without_a_tool_word_still_suggests_the_repeat():
+    """鎖附一律是電動（D3-024）：句子沒寫工具也一樣。"""
+    out = _run(_result("Tighten K2X screws", [("process", "K2X screws")], [CM_FIX]), 12)
+    assert _rule_2(out) == [(1, "screw_fix_repeat")] and _suggested(out) == [12]
+
+
+@pytest.mark.parametrize("text,cycles,n", [
+    ("徒手鎖附螺絲", [CM_FIX], 8), ("鎖附螺絲，鎖緊螺絲", [CM_FIX], 8), ("鎖附螺絲", [CM_FIX, CM_FIX], 8), ("鎖附螺絲", [CM_FIX], 5000),
+])
+def test_rule_2_uncertain_fastening_is_held_back_without_a_number(text, cycles, n):
+    """徒手、又鎖一次、鎖附拆成好幾列、數量大得不合理：一樣不預填，也不建議數字（由 `object_count` 請人確認）。"""
+    out = _run(_result(text, [("process", "螺絲")] * len(cycles), cycles), n)
+    assert _rule_2(out) == [(1, "screw_fix_repeat")] * len(cycles) and _suggested(out) == [None] * len(cycles)
+
+
+@pytest.mark.parametrize("action,name,cycle,want", [
+    ("acquire", "電動起子", GM, 1), ("acquire", "Electric screwdriver", GM, 1), ("acquire", "電批", GM, 1),
+    ("move_place", "起子", {**GM, "p5": {"p_base_code": "p_hold"}}, 1),  # 拿著（拿放合一）
+    ("composite_unknown", "起子", {**GM, "p5": {"p_base_code": "p_hold"}}, 1),
+    ("move_place", "起子", {**GM, "p5": {"p_base_code": "p_place_none"}}, 1), ("move_place", "Electric screwdriver", {**GM, "p5": {"p_base_code": "p_place_none"}}, 1),  # 放下、放回（Howard 2A）
+    ("release_return", "起子", GM, 1), ("release_return", "螺絲", GM, 8),
+    # 對工具做別的動作、不是工具，或分不出是不是工具：照舊帶入
+    ("process", "起子", CM_OTHER, 8), ("controlled_move", "起子", CM_OTHER, 8), ("move_place", "螺絲", {**GM, "p5": {"p_base_code": "p_place_none"}}, 8), ("move_place", None, {**GM, "p5": {"p_base_code": "p_place_none"}}, 8),
+    ("acquire", "起子頭", GM, 8), ("acquire", "起子座", GM, 8), ("acquire", "真空棒", GM, 8), ("acquire", None, GM, 8),
+])
+def test_rule_2_which_rows_count_as_handling_a_tool(action, name, cycle, want):
+    out = _run(_result("拿取", [(action, name)], [cycle]), 8)
+    assert _rule_2(out) == [(want, "tool_row" if want == 1 else None)]
+
+
+@pytest.mark.parametrize("name,tool,want", [("真空棒", True, 1), ("電動起子", False, 8)])
+def test_rule_2_uses_the_linked_object_before_the_name(name, tool, want):
+    """已由連到的詞彙判斷出是不是工具：不再看名稱。"""
+    vid = uuid.uuid4()
+    r = _result("拿取,拿標籤", [("acquire", name), ("acquire", "標籤")], [GM, GM])
+    parsed = drafts_from_parse(r, text="x", hand=None, wi_group=None, ai_status="rule_based")
+    parsed[0].item.content.object_vocab_id = vid
+    assert [f for f, _r in _rule_2(apply_excel_quantity(parsed, r, 8, vocab_tools={vid: tool}))] == [want, 8]
+
+
+@pytest.mark.parametrize("name", ["電批頭", "電批座", "電鑽鑽頭", "螺絲刀頭", "起子套筒", "起子電池", "起子治具", "帶起子孔上蓋", "screwdriver bits",
+                                  "drill bit", "drill guide", "drill jig", "screwdriver holder", "扳手架", "scanner cable", "烙鐵頭", "掃描槍座",
+                                  "卡鉗", "煞車鉗", "fingerprint scanner", "wire drill", "附扳手", "上蓋(附扳手)", "起子頭 T10", "電批座A"])
+def test_a_part_with_a_tool_word_in_its_name_is_not_a_tool(name):
+    assert not names_a_tool(name)
+    assert _rule_2(_run(_result("拿取", [("acquire", name)], [GM]), 8)) == [(8, None)]
+
+
+@pytest.mark.parametrize("name", ["起子", "電動起子", "起子機", "電動起子 2 號", "電批", "螺絲刀", "電鑽", "Phillips screwdriver", "electric screwdrivers",
+                                  "cordless drill", "torque driver", "六角扳手", "鑷子", "尖嘴鉗", "鉗子", "掃描槍", "烙鐵", "torque wrench", "wrenches",
+                                  "tweezers", "needle-nose pliers", "barcode scanner", "soldering iron",
+                                  "起子A", "起子(大)", "起子（大）", "電批T10", "電批 #2", "screwdriver T10", "起子組", "起子組(小)", "剪刀", "板手", "吸筆"])
+def test_a_name_that_ends_with_a_tool_word_is_a_tool(name):
+    assert names_a_tool(name)
+    assert _rule_2(_run(_result("拿取", [("acquire", name)], [GM]), 8)) == [(1, "tool_row")]
 
 
 def test_install_n_dimms_is_not_object_count_and_prefills_as_before():

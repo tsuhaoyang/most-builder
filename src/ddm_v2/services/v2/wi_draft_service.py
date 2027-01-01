@@ -19,9 +19,11 @@ import logging
 import math
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError as PydanticValidationError
@@ -33,10 +35,12 @@ from ddm_v2.models.v2.rule_set import RuleSet
 from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
 from ddm_v2.nlp.contracts import CycleDraft, ParseRunResult
+from ddm_v2.nlp.quantities import names_a_tool
 from ddm_v2.schemas.v2.wi_draft import WiDraftContent, WiDraftCreateItem
 from ddm_v2.schemas.v2.worksheet import LevelFieldsIn, WiRowSaveIn, WorksheetSaveIn
 from ddm_v2.services.v2 import object_count_plan as ocp
 from ddm_v2.services.v2 import row_records as rr
+from ddm_v2.services.v2 import vocab_kinds as vk
 from ddm_v2.services.v2.rule_set_service import get_active_rule_set_code
 from ddm_v2.services.v2.worksheet_revision import bump_worksheet_revision, canonical_json, sha256_hex
 
@@ -808,10 +812,10 @@ async def add_parsed_drafts(
             await session.delete(d)
         await session.flush()
     parsed = drafts_from_parse(result, text=text, hand=hand, wi_group=wi_group, ai_status=ai_status)
+    parsed = await link_parsed_objects(session, worksheet_id, parsed, result, ai_status=ai_status)
     parsed = apply_quantity_suggestions(parsed, result)  # ADR-049 A3：只記建議，不改任何值
     if import_row is not None:
-        parsed = apply_excel_quantity(parsed, result, excel_quantity)
-    parsed = await link_parsed_objects(session, worksheet_id, parsed, result, ai_status=ai_status)
+        parsed = apply_excel_quantity(parsed, result, excel_quantity, vocab_tools=await _vocab_tools(session, parsed))
     # v2_0064：記下原話（單句輸入沒有匯入列，只能存在這裡；Excel 列以匯入列的 description 為準）
     src_text = ((import_row_text(import_row) if import_row is not None else None) or (text or "").strip())[:MAX_SOURCE_TEXT]
     snapshots = [
@@ -875,8 +879,9 @@ async def resequence_open_drafts(session: AsyncSession, worksheet_id: uuid.UUID,
 # Excel 的數量欄是權威；MOST 依序判斷歸屬並**預填**到草稿的 frequency（仍逐項審核，不自動落盤）。
 # 每列草稿的 parse_snapshot["quantity"] 記下：Excel 值、套用的規則、這一列有沒有套用、原因（畫面顯示依據，IE 可改）。
 #   規則 1：句中有數量詞且數字與 Excel 一致 → 套到物件對得上被修飾物件的 motion，其餘為 1。
-#   規則 2：句中沒有數量詞 → 整句重複：套到所有拆出動作的 motion（ADR-049 A2，不再限 process／move_place）；
-#           沒有對應拆解動作的列不套，標「未套用」。
+#   規則 2：句中沒有數量詞 → 整句重複：套到拆出動作的 motion（ADR-049 A2，不再限 process／move_place）；
+#           沒有對應拆解動作的列不套，標「未套用」。拿工具的列與鎖附列也不套、維持 1 次（Howard 2027-01-01 裁決 Q3），
+#           鎖附改成建議「鎖附那一格重複 N 次」。分不出是不是工具的列照舊套用。
 #   規則 3：AI 已把數量展開成同物件的 N 個 motion → 不套，標審核「AI 已展開成 N 個 motion」。
 #   規則 4：其他（對不到、多個候選、數字不一致、Excel 值不是正整數）→ 不猜，標審核。
 # 持工具時 QuantityPolicyV2 會改走 repeat_count；外部 AI 的 plan 沒有工具依賴，這裡一律預填 frequency。
@@ -983,7 +988,28 @@ def apply_quantity_suggestions(parsed: list[ParsedDraft], result: ParseRunResult
     ]
 
 
-def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_quantity: Any) -> list[ParsedDraft]:
+async def _vocab_tools(session: AsyncSession, parsed: list[ParsedDraft]) -> dict[uuid.UUID, bool]:
+    """目標物連到的詞彙是不是工具。正式詞彙以類別為準；候選詞彙的類別只是預設（零件），標成工具才算數，否則看名稱。"""
+    from ddm_v2.models.v2.vocab import WorkVocabItem
+
+    ids = {v for p in parsed if (v := p.item.content.object_vocab_id) is not None}
+    items = (await session.execute(select(WorkVocabItem).where(WorkVocabItem.id.in_(ids)))).scalars() if ids else ()
+    return {v.id: v.kind == vk.TOOL or (v.status == "candidate" and any(names_a_tool(x) for x in (v.name_zh, v.name_en) if x)) for v in items}
+
+
+def _handles_tool(p: ParsedDraft, action: Any, text: str | None, vocab_tools: Mapping[uuid.UUID, bool]) -> bool:
+    """這一列是拿、放下或放回工具：目標物是工具（拿著，P＝保持住，也算；`_vocab_tools`，沒連到詞彙就看名稱的結尾）。
+    和 `object_count_plan` 的 `is_tool_name`（名稱裡有工具詞就算）刻意不同：那裡寧可不給採用，這裡寧可照舊帶入。
+    對工具做別的動作（推、轉…）不算；把零件放到工具上不算；分不出是不是工具也不算。"""
+    p5 = getattr(p.item.content.cycle, "p5", None)
+    if action.action_type not in ("acquire", "move_place", "release_return") and getattr(p5, "p_base_code", None) != "p_hold":
+        return False
+    known = vocab_tools.get(p.item.content.object_vocab_id) if p.item.content.object_vocab_id is not None else None
+    return known if known is not None else text is not None and names_a_tool(text)
+
+
+def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_quantity: Any, *,
+                         vocab_tools: Mapping[uuid.UUID, bool] = MappingProxyType({})) -> list[ParsedDraft]:
     """依 ADR-037 D6 預填數量並在 snapshot 記依據。不改 cycle，只改 content.frequency。純函式。"""
     from ddm_v2.nlp.quantities import MAX_HINT_COUNT, extract_item_counts, lock_counts, object_counts, tool_word
 
@@ -998,17 +1024,26 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
     rows = [(p, actions.get(p.snapshot.get("action_id") or "")) for p in parsed]
 
     def note(rule: str, applied: set[int], reason: str | None, n_value: Any = n,
-             withheld: frozenset[int] = frozenset()) -> list[ParsedDraft]:
+             withheld: AbstractSet[int] = frozenset(), tools: AbstractSet[int] = frozenset()) -> list[ParsedDraft]:
         out = []
         for i, (p, _a) in enumerate(rows):
             q = {"excel": raw_quantity if n_value is None else n_value, "rule": rule, "applied": i in applied,
-                 "reason": None if i in applied else ocp.SCREW_FIX_REPEAT if i in withheld else reason}
+                 "reason": None if i in applied else ocp.SCREW_FIX_REPEAT if i in withheld
+                 else ocp.TOOL_ROW if i in tools else reason}
             content = p.item.content
             if i in applied:
                 content = content.model_copy(update={"frequency": float(n)})
             snap = {**p.snapshot, "quantity": q}
             out.append(ParsedDraft(item=p.item.model_copy(update={"content": content}), candidates=p.candidates,
                                    snapshot=snap))
+        return out
+
+    def suggest_repeat(out: list[ParsedDraft], withheld: AbstractSet[int], evidence: str) -> list[ParsedDraft]:
+        """沒有預填的鎖附列：只有一列、寫得清楚時建議「鎖附那一格重複 N 次」。`evidence`：句中的數量片段；數量只在 Excel 時是空的。"""
+        if len(withheld) == 1 and n is not None and n <= MAX_HINT_COUNT and not ocp.by_hand(norm) and not _locks_again(result) \
+                and not any("repeat_suggestion" in p.snapshot for p in out):
+            (i,) = withheld
+            out[i].snapshot["repeat_suggestion"] = {"n": n, "slot": _REPEAT_SLOT, "evidence": evidence, "tool": tool_word(norm)}
         return out
 
     if not valid:
@@ -1063,13 +1098,7 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
         applied = {i for i, o in enumerate(objects) if o == target}
         # 鎖附：N 只乘鎖附那一格，不預填成整句次數（ADR-049、D3-024）；改成建議，等 IE 確認
         withheld = applied & frozenset(_screw_fix_rows(parsed))
-        out = note("1", applied - withheld, "not_the_counted_object", withheld=withheld)
-        if len(withheld) == 1 and n is not None and n <= MAX_HINT_COUNT and not ocp.by_hand(norm) and not _locks_again(result) \
-                and not any("repeat_suggestion" in p.snapshot for p in out):
-            (i,) = withheld
-            out[i].snapshot["repeat_suggestion"] = {"n": n, "slot": _REPEAT_SLOT, "evidence": hits[0].text,
-                                                    "tool": tool_word(norm)}
-        return out
+        return suggest_repeat(note("1", applied - withheld, "not_the_counted_object", withheld=withheld), withheld, hits[0].text)
     if _LOOSE_COUNT.search(norm):
         # 句中有「數字＋量詞」但不是 extract_item_counts 認得的寫法：比不了，不猜
         return note("4", set(), "quantity_target_unclear")
@@ -1078,9 +1107,12 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
         return note("4", set(), "quantity_target_unclear" if any(h.n == n for h in locked) else "sentence_quantity_differs")
 
     # 規則 2：沒有數量詞＝整句重複
-    # ADR-049 A2：所有動作類型都預填「這一句做幾次」（frequency），不寫 repeat_count；拿不準的情況在上面已走規則 4
+    # ADR-049 A2：所有動作類型都預填「這一句做幾次」（frequency），不寫 repeat_count；拿不準的情況在上面已走規則 4。
+    # 例外（Q3）：拿工具一次就好；鎖附只乘鎖附那一格，改成建議
     applied = {i for i, (_p, a) in enumerate(rows) if a is not None}
-    return note("2", applied, "other_motion_not_applied")
+    withheld = applied & frozenset(_screw_fix_rows(parsed))
+    tools = frozenset(i for i in applied - withheld if _handles_tool(*rows[i], objects[i], vocab_tools))
+    return suggest_repeat(note("2", applied - withheld - tools, "other_motion_not_applied", withheld=withheld, tools=tools), withheld, "")
 
 
 class ImportRowsNotFound(Exception):

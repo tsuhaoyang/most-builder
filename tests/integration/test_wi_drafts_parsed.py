@@ -1012,7 +1012,7 @@ async def test_adopting_sets_the_repeat_count_and_the_engine_tmu_follows(client,
     after = (await client.post("/api/v2/minimost/calculate", json=adopted)).json()
     assert after["total_tmu"] - base["total_tmu"] == pytest.approx(7 * 6)  # x_screw_fix 0.216 秒＝6 TMU，重複 8 次多 7 次
     assert await _hint_rows(client, ws.id, "repeat_suggestion") == [], "人採用（改過內容）就不再顯示"
-    await _no_distance(db_session, ws.id)
+    await _no_location(db_session, ws.id)
     r = await _confirm_all(client, ws.id)
     assert r.status_code == 200, r.text
     written = [x for x in (await client.get(f"/api/v2/worksheets/{ws.id}/work-rows")).json()["items"] if x["kind"] == "row"]
@@ -1547,6 +1547,46 @@ async def test_excel_quantity_on_a_driver_fix_row_becomes_a_suggestion(client, d
     fix = await _patch(client, fix, frequency=8)
     ((_row, issue),) = await _hint_rows(client, ws.id, "object_count")
     assert (issue["detail"]["advice"], issue["detail"]["n"]) == ("repeat", 8)
+
+
+async def test_a_quantity_written_only_in_excel(client, db_session):
+    """Q3＝A、2A（Howard 2027-01-01）：Excel 8 → 起子 1 次、螺絲 8 次、鎖附整句 1 次並建議重複 8、放回起子 1 次。"""
+    _install(_ContentPort({"motions": [zh(DRIVER_GM, "起子"), zh(PICK_GM), zh(SCREW_FIX_CM), zh(PLACE_GM, "起子")]}))
+    ws, rs = await _seed_ws(db_session)
+    rec = await _bound_import(db_session, ws.id, [{"_row": 1, "description": "拿起子，拿螺絲，用起子鎖附螺絲，放回起子" + _marks(), "quantity": 8}])
+    await _tick_all(client, rec.id, rs.code)
+    drafts = await _drafts(client, ws.id)
+    assert [(d["content"]["frequency"], d["parse_snapshot"]["quantity"]["reason"]) for d in drafts] == [
+        (1, "tool_row"), (8, None), (1, "screw_fix_repeat"), (1, "tool_row")]
+    ((row, issue),) = await _hint_rows(client, ws.id, "repeat_suggestion")
+    assert row["id"] == drafts[2]["id"] and (issue["detail"]["n"], issue["detail"]["evidence"]) == (8, "")
+    assert await _hint_rows(client, ws.id, "object_count") == []
+
+
+@pytest.mark.parametrize("name,kind,name_en,candidate,want", [
+    ("真空棒", "tool", None, False, 1),  # 類別是工具
+    ("電動起子", "part", None, False, 8),  # 正式詞彙標成零件：以類別為準
+    ("電動起子", "part", None, True, 1),  # 候選詞彙的預設類別就是零件，不算數，看名稱
+    ("吸嘴", "part", "vacuum tweezers", True, 1),  # 連到的詞彙另一個名稱是工具
+    ("電批頭", "part", None, True, 8),
+])
+async def test_which_linked_objects_count_as_a_tool(client, db_session, name, kind, name_en, candidate, want):
+    from ddm_v2.models.v2.vocab import WorkVocabItem
+    from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
+
+    ws, rs = await _seed_ws(db_session)
+    sku_id = (await db_session.get(ProcessVersion, (await db_session.get(MostWorksheet, ws.id)).process_version_id)).sku_id
+    alias = uuid.uuid4().hex[:6]  # 名稱不可和別的測試重複
+    item = WorkVocabItem(id=uuid.uuid4(), kind=kind, name_zh=f"{alias}{name}", name_en=name_en and f"{alias} {name_en}",
+                         **({"status": "candidate", "candidate_sku_id": sku_id} if candidate else {}))
+    db_session.add(item)
+    await db_session.commit()
+    _install(_ContentPort({"motions": [zh(PICK_GM, item.name_zh), zh(PICK_GM)]}))
+    rec = await _bound_import(db_session, ws.id, [{"_row": 1, "description": "拿取，拿螺絲" + _marks(), "quantity": 8}])
+    await _tick_all(client, rec.id, rs.code)
+    drafts = await _drafts(client, ws.id)
+    assert drafts[0]["content"]["object_vocab_id"] == str(item.id)
+    assert [d["content"]["frequency"] for d in drafts] == [want, 8]
 
 
 @pytest.mark.parametrize("motions,sentence", [([SCREW_FIX_CM], "安裝 8 顆螺絲"), ([SCREW_FIX_CM] * 2, "安裝 8 顆螺絲"), ([SCREW_FIX_CM], "徒手安裝 8 顆螺絲")])
