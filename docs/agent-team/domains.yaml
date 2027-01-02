@@ -210,6 +210,8 @@ domains:
       - "src/ddm_v2/services/v2/object_count_plan.py"
       # 離開前詢問的唯一入口（2027-01-02）
       - "src/frontend/src/shared/leaveGuard.ts"
+      # Excel 上傳進度的暫存鍵；登出時清掉（2027-01-02）
+      - "src/frontend/src/shared/uploadJobs.ts"
       - "migrations/versions_v2/v2_0058_row_records.py"
       # ADR-040 V5 第四刀：WI 文字英文（翻譯記憶；wi_rows 不動）
       - "src/ddm_v2/services/v2/wi_text_translation_service.py"
@@ -261,7 +263,7 @@ domains:
       - '次數（frequency）大於 0、不超過 10000、小數最多三位（2027-01-02，實作決定）：草稿與工時表寫入共用 `Frequency` 型別，讀取不檢查；前端不得把不能用的值默默改成 1'
       - '離開前詢問一律走 `shared/leaveGuard.ts` 的 `confirmLeave`（2027-01-02，實作決定），新的離開路徑不得自寫 confirm；抽屜有沒套用的修改時，確認全部與核准都先擋'
       - '確認全部前，要寫入的列還有 `object_count`／`repeat_suggestion` 就再問一次並列出列號（Howard 2027-01-02 裁決第 5 題），按確定仍寫入'
-      - '句子有數量但沒寫「一次」只提醒確認（`object_count` 的 `advice=confirm`，Howard 2027-01-02 裁決第 2 題）：不擋、不自動改、不給採用；看不懂就不推測；一句有好幾個數量時各自判斷，處理一列不得讓別列的提醒消失'
+      - '句子有數量但沒寫「一次」只提醒確認（`object_count` 的 `advice=confirm`，Howard 2027-01-02 裁決第 2 題）：不擋、不自動改、不給採用；看不懂就不推測；一句有好幾個數量時各自判斷，處理一列不得讓別列的提醒消失；明確正確才不提醒（`_unsettled`，2027-01-02 盲測後改寫，條件見 ADR-049）：不要為單一句型加「不提醒」的例外'
       - 前端不算 TMU；儲存 body 由 buildSaveBody 產出，derive() 的 null（非鏈首層級）須忠實保留
       - 【規劃中，ADR-037 實作後生效】AI 來源列的 provenance 由伺服器依 review_item_id 設定，前端不得傳值；mapper 一律輸出 simo_group_id／simo_with_row_id 為 null（ADR-037 D3、ADR-020）
       - 【規劃中，ADR-037 實作後生效】AI 採用落盤只走既有 save_worksheet，帶 base_revision，不得另開寫 wi_rows／most_cycles 的路徑（ADR-037 D5）
