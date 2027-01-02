@@ -13,6 +13,7 @@
  */
 import { test, expect, type Page, type Route } from '@playwright/test'
 import zhTW from '../src/shared/i18n/resources/zh-TW'
+import errorsZh from '../src/shared/i18n/resources/errors.zh-TW'
 import { openSection } from './sections'
 
 test.setTimeout(60_000)
@@ -865,7 +866,8 @@ test('一次只能拿一個（ADR-049 2026-12-31）：「一次拿 N 個」採�
   await expect(rows.nth(3).getByTestId('work-issue-multi_pickup')).toHaveCount(0)
   expect(fake.patches.length).toBe(0)
   await expect(page.getByTestId('draft-counts')).toContainText('待處理 3')
-  // 還有提示也不擋確認
+  // 還有提示也不擋確認；次數沒確認的會再問一次（2027-01-02 裁決第 5 題）
+  page.once('dialog', d => d.accept())
   const confirmed = page.waitForResponse(r => r.url().endsWith('/work-rows/confirm'))
   await page.getByTestId('draft-confirm-all').click()
   expect((await confirmed).status()).toBe(200)
@@ -2589,7 +2591,7 @@ test('草稿抽屜選「此動作無距離」：試算馬上用距離 0，並說
   await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
   await expect(drawer.getByTestId('drawer-no-distance-zero')).toBeVisible()
   await expect.poll(() => asked.at(-1)).toBe(0)
-  await expect(drawer.getByTestId('cleared-distance')).toContainText(`M3 ${before} cm`)
+  await expect(drawer.getByTestId('cleared-distance')).toContainText(`移動 ${before} cm`)
   await drawer.getByTestId('drawer-distance').selectOption('')
   await expect(drawer.getByTestId('cleared-distance')).toHaveCount(0)
   await expect.poll(() => asked.at(-1)).toBe(before)
@@ -2600,7 +2602,7 @@ test('草稿抽屜選「此動作無距離」：試算馬上用距離 0，並說
   await expect(drawer.getByTestId('drawer-msg')).toContainText('草稿已更新')
   await expect(drawer.getByTestId('drawer-conflict')).toHaveCount(0)
   await expect(drawer.getByTestId('cleared-distance')).toContainText('標無距離後已清為 0')
-  await expect(page.getByTestId('draft-row').first().getByTestId('cleared-distance')).toContainText(`M3 ${before} cm`)
+  await expect(page.getByTestId('draft-row').first().getByTestId('cleared-distance')).toContainText(`移動 ${before} cm`)
 })
 
 for (const save of ['once', 'twice'] as const) {
@@ -2617,7 +2619,7 @@ for (const save of ['once', 'twice'] as const) {
       expect(dist((fake.patches[0].content as { cycle: unknown }).cycle), '送原本的值，由後端清並記下').toEqual([5, 30, 12])
     }
     await drawer.getByTestId('drawer-distance').selectOption('manual')
-    await expect(drawer.getByTestId('cleared-distance')).toContainText('M3 30 cm')
+    await expect(drawer.getByTestId('cleared-distance')).toContainText('移動 30 cm')
     await drawer.getByTestId('drawer-apply').click()
     await expect.poll(() => fake.patches.length).toBe(save === 'once' ? 1 : 2)
     const sent = fake.patches.at(-1) as { content: { cycle: unknown; distance_status: string }; distances_seen?: boolean }
@@ -2646,7 +2648,7 @@ test('已寫入列的抽屜：無距離改「手動」保留 0；試算期間鎖
     await row.getByTestId('work-edit').click()
     await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
     await drawer.getByTestId('drawer-distance').selectOption('manual')
-    await expect(drawer.getByTestId('cleared-distance')).toContainText('M3 30 cm')
+    await expect(drawer.getByTestId('cleared-distance')).toContainText('移動 30 cm')
     await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
   }
   await open()
@@ -2784,7 +2786,7 @@ test('距離表標「無距離」：改標「手動」保留 0 並說明原本�
   await expect(page.getByTestId('distance-status').first()).toContainText('此動作無距離')
   await page.getByTestId('distance-mark-manual').first().click()
   await expect(page.getByTestId('distance-status').first()).toContainText('手動')
-  await expect(page.getByTestId('cleared-distance').first()).toContainText('M3 30 cm')
+  await expect(page.getByTestId('cleared-distance').first()).toContainText('移動 30 cm')
   const saved = await saveNow(page, fake, 1)
   expect(saved).toMatchObject({ distance_status: 'manual' })
   expect(dist(saved.cycle)).toEqual([0, 0, 0])
@@ -2846,11 +2848,11 @@ for (const [seq, cycle] of [['CM', CM_30], ['GM', GM_30]] as const) for (const w
       await expect(drawer.getByTestId('drawer-msg')).toBeVisible()
       await expect(row).toContainText('1 TMU')
     }
-    await expect(drawer.getByTestId('cleared-distance')).toContainText('A0 30 cm')
+    await expect(drawer.getByTestId('cleared-distance')).toContainText('取得 30 cm')
     await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
     await drawer.getByTestId('summary-freq').fill('4')
     await drawer.getByTestId('drawer-apply').click()
-    await expect(drawer.getByTestId('cleared-distance')).toContainText('A0 30 cm')
+    await expect(drawer.getByTestId('cleared-distance')).toContainText('取得 30 cm')
     await drawer.getByTestId('drawer-distance').selectOption('')
     await drawer.getByTestId('drawer-apply').click()
     await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
@@ -2887,7 +2889,7 @@ for (const then of ['manual', '0', '45'] as const) {
     if (then === 'manual') {
       await drawer.getByTestId('drawer-distance').selectOption('manual')
       await apply()
-      await expect(drawer.getByTestId('cleared-distance')).toContainText('M3 30 cm')
+      await expect(drawer.getByTestId('cleared-distance')).toContainText('移動 30 cm')
       expect(a0m((await saveNow(page, fake, 1)).cycle)).toEqual([0, 0])
       return
     }
@@ -2961,7 +2963,7 @@ for (const seq of ['GM', 'CM'] as const) for (const from of ['未標示', '手�
       await pick('')
       await pick('manual')
       await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()  // 沒套用又選回來＝沒動過
-      await expect(drawer.getByTestId('cleared-distance')).toContainText('A0 30 cm')
+      await expect(drawer.getByTestId('cleared-distance')).toContainText('取得 30 cm')
     } else {
       await pick('not_applicable')
       await twice()
@@ -2996,7 +2998,7 @@ test('已寫入的列：放回的原值後端算不出來時，「套用」停�
   const drawer = drawerOf(page)
   const error = drawer.getByTestId('drawer-calc-error')
   await drawer.getByTestId('drawer-distance').selectOption('')
-  await expect(error).toHaveText(zhTW.workbench.drawer.calcFailed.replace('{{reason}}', message))
+  await expect(error).toHaveText(zhTW.workbench.drawer.calcFailed.replace('{{reason}}', errorsZh.M_DISTANCE_RANGE as string))
   await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
   await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
   await expect(error).toHaveCount(0)  // 選回原狀：沒有要套用的修改

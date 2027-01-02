@@ -744,6 +744,23 @@ async def assert_distance_complete(session: AsyncSession, ws: MostWorksheet) -> 
         )
 
 
+async def assert_distance_current(session: AsyncSession, ws: MostWorksheet, pv: ProcessVersion) -> None:
+    """物件的區域搬動後，已寫入的列還是舊距離 → 不能核准（2027-01-02 裁決 1(a)）。哪些列算，見 `distance_service.outdated_rows`。"""
+    from ddm_v2.services.v2.distance_service import outdated_rows
+
+    stale = await outdated_rows(session, ws, pv)
+    if not stale:
+        return
+    rows = (await session.execute(select(WiRow.id, WiRow.seq_no).where(WiRow.id.in_(stale)).order_by(WiRow.seq_no)
+                                  .limit(MAX_MISSING_ROWS_REPORTED))).all()
+    detail: dict[str, Any] = {
+        "code": ErrorCode.DISTANCE_OUTDATED,
+        "outdated_count": len(stale),
+        "rows": [{"wi_row_id": str(r.id), "seq_no": r.seq_no} for r in rows],
+    }
+    raise ConflictError(f"有 {len(stale)} 列的距離和目前的區域對不上，要重新計算，無法核准", detail=detail)
+
+
 async def publish_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor: str | None = None) -> dict[str, Any]:
     # 先鎖工時表列再做任何檢查（ADR-038 W2）：存檔與編輯區寫入都經 bump_worksheet_revision 鎖同一列，
     # 鎖住後核准與它們依序執行，下面的檢查看到的是已提交的最新列，不會被並行存檔繞過。
@@ -764,6 +781,7 @@ async def publish_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, acto
     # R2b §9.5：publish 前查現有 valid run；不得在此新建證據
     await assert_publishable(session, worksheet_id)
     await assert_distance_complete(session, ws)
+    await assert_distance_current(session, ws, pv)
     # ADR-040 D2：核准時把這一版用到的候選物件升格成正式主數據（同名正式詞彙已存在就改指過去）
     from ddm_v2.services.v2.vocab_candidate_service import promote_for_worksheet
 

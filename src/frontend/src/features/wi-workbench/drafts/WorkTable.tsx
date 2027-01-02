@@ -15,6 +15,8 @@ import { useEnsureVocab } from '../api'
 import { clearedDistances, distancesOf } from '../cycle'
 import { ClearedNote } from '../distance/ClearedNote'
 import { dynKey } from '../distance/DistancePanel'
+import { subtotalTmu, sumTmu } from '../frequency'
+import { pendingDrawer } from '../../../shared/leaveGuard'
 import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, useComputingDistances, usePatchDraft, usePatchingDraft, type WiDraft } from './api'
@@ -35,6 +37,11 @@ const SEVERITY_CLS: Record<string, string> = {
 const DOT_CLS: Record<string, string> = {
   done: 'bg-emerald-500', failed: 'bg-red-500', degraded: 'bg-amber-400', stale: 'bg-yellow-300', skipped: 'bg-slate-300',
 }
+
+/** 問題標籤的文字鍵。「距離」分三種：沒有「到哪裡」（ADR-043 D4）、距離有值只是狀態沒標、真的缺距離。 */
+const issueKey = (i: WorkRow['issues'][number]): string => (i.code !== 'distance_missing' ? i.code
+  : i.field === 'to_vocab_id' ? 'distance_missing_to'
+  : (i.detail as { reason?: unknown } | null | undefined)?.reason === 'not_marked' ? 'distance_not_marked' : i.code)
 
 /** 409 指到的列：ROWS_BLOCKED 的 rows[].row_id、DRAFT_STALE 的 drafts[].draft_id；`total` 是後端回報的總數（列表最多 200 筆）。 */
 function flaggedRows(e: unknown): { ids: string[]; total: number; code: string | null; groups: BlockedGroup[] } {
@@ -74,6 +81,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   onEditRow: (rowId: string, order: string[]) => void
   /** 刪掉正在抽屜編輯的列時，關掉抽屜 */
   onCloseEdit: () => void
+  /** 抽屜裡有沒套用的修改時要問的話；沒有就是 null */
   onCommitted: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -213,6 +221,14 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     } catch (e) { setMsg({ text: t('workbench.drafts.hintFailed', { message: resolveErrorMessage(e, i18n) }), kind: 'err' }) }
   }
 
+  /** 一列的單次工時、次數、小計。已寫入的列看表上的內容（含未存檔）；合計也用這個，才不會兩邊不同。 */
+  const timeOf = (r: WorkRow) => {
+    const wi = r.kind === 'row' ? wiById.get(r.id) : undefined
+    const once = (wi ? wi.tmu : r.total_tmu) ?? null
+    const times = wi ? wi.freq : r.frequency ?? 1
+    const simo = !!(wi?.simoGroup ?? '').trim()
+    return { once, times, simo, subtotal: subtotalTmu(once, times, wi?.simoGroup) }
+  }
   const countAdviceKey = (h: ObjectCountHint) => dynKey(i18n, 'workbench.drafts.countAdvice',
     !h.screw_fix ? (h.advice === 'choose_fix' && h.n == null ? 'choose_fix_any' : h.advice) : h.advice === 'ask_rows' ? 'ask_rows_fix' : h.advice === 'ask' ? (h.evidence.length ? 'ask_fix' : 'ask_fix_excel') : h.advice)
   const handNames = (r: WorkRow) => {
@@ -290,6 +306,11 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     if (hasUnsaved()) { setMsg({ text: t('workbench.drafts.saveFirst'), kind: 'warn' }); return }
     const rev = revisionNo ?? wr.data?.revision_no
     if (rev == null) { setMsg({ text: t('workbench.drafts.noRevision'), kind: 'err' }); return }
+    // 抽屜裡改了還沒套用：寫入的會是舊內容，先擋（不默默略過）
+    const open = pendingDrawer()
+    if (open) { setMsg({ text: t('workbench.workRows.drawerPending', { pos: positionOf(open.rowId) }), kind: 'warn' }); return }
+    const unchecked = uncheckedCounts()
+    if (unchecked.length && !window.confirm(t('workbench.workRows.countsConfirm', { count: unchecked.length, list: positions(unchecked) }))) return
     setMsg(null)
     setBlocked(new Set())
     if (filter === 'blocked') setFilter('all')  // 上次被擋的篩選不留著（不然成功後表看起來是空的）
@@ -322,6 +343,10 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     }
   }
 
+  /** 還沒處理「次數請確認」「鎖附要重複？」的草稿：確認全部前再問一次並列出是哪幾列（2027-01-02 裁決第 5 題）。 */
+  const uncheckedCounts = () => items.filter(r => r.kind === 'draft'
+    && r.issues.some(i => i.code === 'object_count' || i.code === 'repeat_suggestion')).map(r => r.id)
+
   const fmt = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
   const dotTitle = (stage: string, s?: { outcome: string; actor: string; occurred_at: string }) => {
     const stageName = t(dynKey(i18n, 'workbench.drawer.stage', stage))
@@ -335,7 +360,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     const d = r.kind === 'draft' ? draftById.get(r.id) : undefined
     const wi = r.kind === 'row' ? wiById.get(r.id) : undefined
     const narr = d ? rowNarr(draftAsRow(d)) : wi ? rowNarr(wi) : (r.narrative ?? '')
-    const tmu = wi ? wi.tmu : r.total_tmu
+    const time = timeOf(r)
     const issues = d ? parseIssues(d) : []
     const notes = noteKeys(issues)
     const qty = d ? quantityNote(d) : null
@@ -375,18 +400,16 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
           </span>
           {d && <span className="text-[11px] px-1.5 rounded bg-slate-100 text-slate-700">{t(`workbench.drafts.source.${d.source}`)}</span>}
           <span className="flex-1 min-w-[12rem]" data-testid="draft-narr">{narr || t('workbench.drafts.noNarr')}</span>
-          <span className="text-xs text-slate-500 w-16 text-right" data-testid="work-tmu"
-            title={tmu != null ? t('workbench.workRows.tmuTitle', { seconds: (Number(tmu) * TMU_SEC).toFixed(2) }) : undefined}>
-            {tmu != null ? `${tmu} TMU` : '—'}</span>
+          {/* 單次／次數／小計並列（2027-01-02 裁決第 3 題）；草稿的工時寫入時才由引擎算，先顯示「—」 */}
+          <span className="text-xs text-slate-500 text-right" data-testid="work-tmu"
+            title={time.subtotal != null ? t('workbench.workRows.tmuTitle', { seconds: (time.subtotal * TMU_SEC).toFixed(2) }) : undefined}>
+            {t(time.simo ? 'workbench.workRows.timeSimo' : 'workbench.workRows.time',
+              { once: time.once ?? '—', times: Number.isFinite(time.times) ? time.times : '—', subtotal: time.subtotal ?? '—' })}</span>
           {visibleIssues(r.issues).map(i => (
             <span key={i.code} className={`text-[11px] px-1.5 rounded border ${SEVERITY_CLS[i.severity] ?? ''}`}
               data-testid={`work-issue-${i.code}`} data-field={i.field ?? undefined}
-              title={t(dynKey(i18n, 'workbench.workRows.issueTip',
-                i.code === 'distance_missing' && i.field === 'to_vocab_id' ? 'distance_missing_to' : i.code))}>
-              {/* ADR-043 D4：GM 沒有「到哪裡」（句子沒寫、AI 推定的不採用）→ 待補：到哪裡 */}
-              {i.code === 'distance_missing' && i.field === 'to_vocab_id'
-                ? t('workbench.workRows.issue.distance_missing_to')
-                : t(dynKey(i18n, 'workbench.workRows.issue', i.code))}</span>
+              title={t(dynKey(i18n, 'workbench.workRows.issueTip', issueKey(i)))}>
+              {t(dynKey(i18n, 'workbench.workRows.issue', issueKey(i)))}</span>
           ))}
           {d && (
             <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={editBusy}
@@ -674,8 +697,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
           const hasBlocked = g.rows.some(isBlockedRow)  // 徽章顏色：有被擋下的列＝紅，只有 AI 提示＝琥珀
           const forceOpen = g.rows.some(r => blockedAll.has(r.id))  // 有被擋下的列：強制展開，不讓人收起來看不到
           const isCollapsed = multi && !forceOpen && collapsed.has(ckey)
-          const known = g.rows.every(r => (r.kind === 'row' ? wiById.get(r.id)?.tmu : r.total_tmu) != null)
-          const sum = g.rows.reduce((a, r) => a + Number((r.kind === 'row' ? wiById.get(r.id)?.tmu : r.total_tmu) ?? 0), 0)
+          const sum = sumTmu(g.rows.map(r => timeOf(r).subtotal))  // 乘次數、SIMO 為 0，和工時表合計同一規則
           const groupDrafts = g.rows.filter(r => r.kind === 'draft').map(r => r.id)
           const allPicked = groupDrafts.length > 0 && groupDrafts.every(id => picked.has(id))
           return (
@@ -709,7 +731,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                   )}
                   <span className="text-xs text-slate-500" data-testid="work-group-count">{t('workbench.workRows.group.actions', { count: g.rows.length })}</span>
                   <span className="text-xs text-slate-500" data-testid="work-group-total">
-                    {known ? t('workbench.workRows.group.total', { tmu: Math.round(sum * 1000) / 1000, seconds: (sum * TMU_SEC).toFixed(2) })
+                    {sum != null ? t('workbench.workRows.group.total', { tmu: sum, seconds: (sum * TMU_SEC).toFixed(2) })
                       : t('workbench.workRows.group.totalNone')}
                   </span>
                 </div>

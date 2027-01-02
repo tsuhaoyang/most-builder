@@ -128,7 +128,8 @@ function ObjectsBlock({ sku, ws, editable }: { sku: string; ws: string; editable
 
 // ── 距離建議、套用、逐列標示 ────────────────────────────────────────────────
 
-const SLOT_ORDER = ['a0', 'a3', 'm3', 'a6']
+/** 取得／移動／返回；「移動」是一般移動的 a3 或控制移動的 m3，一列只會有其中一個。 */
+const SLOT_ORDER = [['a0'], ['a3', 'm3'], ['a6']] as const
 
 function SuggestionCell({ s }: { s: Suggestion | undefined }) {
   const { t, i18n } = useTranslation()
@@ -254,7 +255,7 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
         <thead>
           <tr className="text-left text-xs text-slate-500">
             <th />{/* 勾選 */}<th>{t('workbench.distance.suggest.seq')}</th><th>{t('workbench.distance.suggest.row')}</th>
-            {SLOT_ORDER.map(s => <th key={s}>{s.toUpperCase()}</th>)}
+            {SLOT_ORDER.map(([s]) => <th key={s}>{t(`workbench.distance.slot.${s}`)}</th>)}
             <th>{t('workbench.distance.suggest.status')}</th><th />
           </tr>
         </thead>
@@ -278,7 +279,7 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
                 {/* 存檔時 seq_no＝畫面順序 i+1（savePayload），所以與核准錯誤列出的 #seq_no 一致 */}
                 <td className="text-xs text-slate-400">{i + 1}</td>
                 <td className="text-xs max-w-[16rem] truncate">{rowNarr(r)}</td>
-                {SLOT_ORDER.map(s => <SuggestionCell key={s} s={sm?.get(s)} />)}
+                {SLOT_ORDER.map(xs => <SuggestionCell key={xs[0]} s={xs.map(x => sm?.get(x)).find(Boolean)} />)}
                 <td className="text-xs" data-testid="distance-status">
                   {naInvalid
                     ? <span className="text-red-600" data-testid="distance-to-missing">{t('workbench.distance.status.toMissing')}</span>

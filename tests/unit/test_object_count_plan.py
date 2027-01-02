@@ -471,7 +471,9 @@ def test_an_unsure_count_is_not_given_when_asking_to_choose_it(text):
 
 @pytest.mark.parametrize("text", ["鎖附螺絲第 8 次", "鎖附螺絲後檢查 3 次", "鎖附螺絲並擦拭 2 次"])
 def test_a_count_of_something_else_is_not_a_count_of_fastening(text):
-    assert ocp.Wording(text).locks == [] and _ask(_m(kind="S"), text=text).notes == {}
+    assert ocp.Wording(text).locks == []
+    # 不當成鎖附的次數；寫了數量就請人確認（2027-01-02 裁決第 2 題），「第 8 次」是序號，不算
+    assert [x["advice"] for x in _ask(_m(kind="S"), text=text).notes.values()] == ([] if "第" in text else ["confirm"])
 
 
 @pytest.mark.parametrize("text", ["鎖附螺絲每 8 次", "鎖附螺絲旋轉 3 次", "鎖附螺絲到機殼並按壓 8 次", "鎖附螺絲到機殼按壓 8 次", "鎖附螺絲到機殼後檢查 8 次", "鎖附螺絲到機殼第 8 次"])

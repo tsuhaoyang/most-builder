@@ -24,6 +24,9 @@ import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { useLevelStore } from '../level-system/store'
 import { derive } from '../level-system/logic'
 import { buildSaveBody } from './savePayload'
+import { badFrequencyRows, frequencyOk, MAX_FREQUENCY, subtotalTmu, sumTmu } from './frequency'
+import { FrequencyInput } from './editor/FrequencyInput'
+import { pendingDrawer } from '../../shared/leaveGuard'
 import { useWorksheetWorkspace } from './useWorksheetWorkspace'
 import { useRowNarr } from './useRowNarr'
 import { DsxUiEntry } from './dsx/DsxUiViewer'
@@ -99,20 +102,16 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const setStep = useWorkspace(s => s.setWorksheetStep)
   // ADR-041 F3：編輯草稿改在右側抽屜（列表不動）；記下正在看的草稿與可切換的順序
   const [drawer, setDrawer] = useState<{ kind: 'draft' | 'row'; id: string; order: string[] } | null>(null)
-  // 抽屜裡有未套用（或還在儲存）的修改時要問的話：從表上點別列的「編輯」時先問（ADR-041 §2.2）
-  const drawerAsk = useRef<(() => string | null) | null>(null)
-  const onDrawerAsk = useCallback((ask: () => string | null) => { drawerAsk.current = ask }, [])
   // 送出後離開了那一列才失敗：抽屜已經不能說，由這裡通知，直到使用者關掉
   const rowFailures = useWorkspace(s => s.rowFailures)
   const failedHere = failuresOf(rowFailures, activeWs)
   const openDrawer = (next: { kind: 'draft' | 'row'; id: string; order: string[] }) => {
-    if (drawer?.kind === next.kind && drawer.id === next.id) { setDrawer(next); return }  // 同一列：未套用的修改還在，不能清掉要問的話
-    const q = drawer ? drawerAsk.current?.() : null
+    // 抽屜裡有未套用（或還在儲存）的修改：換到別列前先問（ADR-041 §2.2）；抽屜自己登記、卸載時自己取消
+    const q = drawer?.id === next.id ? null : pendingDrawer()?.ask
     if (q && !window.confirm(q)) return
-    drawerAsk.current = null
     setDrawer(next)
   }
-  const closeDrawer = () => { drawerAsk.current = null; setDrawer(null) }
+  const closeDrawer = () => setDrawer(null)
   // 換工時表時關掉抽屜（避免 PATCH 到上一份工時表的草稿）
   useEffect(() => { setDrawer(null) }, [activeWs])
   const [editorMsg, setEditorMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
@@ -232,17 +231,16 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
     setWiGroups(g => g.filter(w => w.id !== id))
     setHighlightedRowIds(new Set())
   }
-  function wiGroupTmu(group: WiGroup): number {
+  function wiGroupTmu(group: WiGroup): number | null {
     // ADR-020：SIMO 標記列（simoGroup 非空）貢獻 0，其餘 Σ(tmu × freq)
-    return rows.filter(r => group.rowIds.includes(r.id) && !(r.simoGroup || '').trim())
-      .reduce((sum, r) => sum + (r.tmu * (r.freq || 1)), 0)
+    return sumTmu(rows.filter(r => group.rowIds.includes(r.id)).map(r => subtotalTmu(r.tmu, r.freq, r.simoGroup)))
   }
 
   // ── existing add/save functions ────────────────────────────────────────────
   // ADR-038 D2：手動新增也進編輯區（確認後「寫入工時表」才落盤）。修改既有草稿在右側抽屜（ADR-041 F3）。
   // 作業名稱（wi_group）不清空，連續加同一作業的多列免重打。
   async function add() {
-    if (tmu == null || !payload || !activeWs) return
+    if (tmu == null || !payload || !activeWs || !frequencyOk(cur.freq)) return
     const content = editorContent({
       cycle: payload, handCode: cur.handCode, freq: cur.freq, nv: cur.nv, wiGroup: curWiGroup,
     })
@@ -270,6 +268,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   }
 
   async function doSave() {
+    const bad = badFrequencyRows(rows)
+    if (bad.length) { setSaveMsg(t('workbench.frequencyRows', { list: bad.join(t('workbench.drafts.listSep')), max: MAX_FREQUENCY })); return }
     setSaveMsg(t('workbench.wiEditor.saving'))
     const lv = useLevelStore.getState()
     const d = derive(rows, lv.levelMap, lv.groupMeta, rowNarr)
@@ -341,12 +341,12 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
       {/* 右側抽屜不隨步驟卸載：切步驟不會悄悄丟掉沒套用的修改（關閉、切列時才問） */}
       {activeWs && drawer?.kind === 'draft' && (
         <DraftDrawer worksheetId={activeWs} order={drawer.order} draftId={drawer.id} editable={editable}
-          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer} onLeaveAskChange={onDrawerAsk}
+          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer}
           onApplyFailed={f => useWorkspace.getState().addRowFailure({ ws: activeWs, ...f })} />
       )}
       {activeWs && drawer?.kind === 'row' && (
         <WorksheetRowDrawer worksheetId={activeWs} order={drawer.order} rowId={drawer.id} editable={editable}
-          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer} onLeaveAskChange={onDrawerAsk} />
+          onNavigate={id => setDrawer(s => (s ? { ...s, id } : s))} onClose={closeDrawer} />
       )}
       {/* ═══ ADR-041 步驟 1：工作站（DSX 調整畫面、擷取設置、歷史版本）═══ */}
       {step === 1 && activeWs && <StationStep worksheetId={activeWs} editable={roleCanEdit} lockedNote={lockedNote} />}
@@ -410,7 +410,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
             />
           </span>
           {editable && <button onClick={saveAsTemplate} className="px-2 py-1.5 border rounded">{t('workbench.wiEditor.saveAsTemplate')}</button>}
-          <button disabled={!editable || tmu == null || createDrafts.isPending} onClick={add}
+          <button disabled={!editable || tmu == null || !frequencyOk(cur.freq) || createDrafts.isPending} onClick={add}
             data-testid="editor-add" title={lockedNote ?? (roleCanEdit ? undefined : t('workbench.wiEditor.noEditPermission'))}
             className="px-3 py-1.5 bg-blue-600 text-white rounded-lg disabled:opacity-40">
             {t('workbench.drafts.addToDrafts')}
@@ -470,7 +470,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           <div className="text-sm">
             <Trans
               i18nKey="workbench.wiEditor.totalTmu"
-              values={{ tmu: total, seconds: (total * TMU_SEC).toFixed(2) }}
+              values={{ tmu: total ?? '—', seconds: total != null ? (total * TMU_SEC).toFixed(2) : '—' }}
               components={{ tmu: <b className="text-emerald-600 text-lg" />, sec: <b className="text-emerald-600" /> }}
             />
           </div>
@@ -495,21 +495,20 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                 <th className="p-1">{t('workbench.wiEditor.colHand')}</th>
                 <th className="p-1">{t('workbench.wiEditor.colNarrative')}</th>
                 <th className="p-1">{t('workbench.wiEditor.colJob')}</th>
-                <th className="p-1">Base TMU</th>
+                {/* 每列並列「單次／次數／小計」（2027-01-02 裁決第 3 題）；SIMO 列小計為 0 */}
+                <th className="p-1">{t('workbench.wiEditor.colOnce')}</th>
                 {/* D-3 freq input */}
                 <th className="p-1">{t('workbench.wiEditor.colFreq')}</th>
-                <th className="p-1">Eff TMU</th>
+                <th className="p-1">{t('workbench.wiEditor.colSubtotal')}</th>
                 <th className="p-1">{t('workbench.wiEditor.colCt')}</th>
                 {/* D-4 simo checkbox */}
                 <th className="p-1">SIMO</th>
-                {/* D-5 納入TMU */}
-                <th className="p-1">{t('workbench.wiEditor.colIncluded')}</th>
                 <th className="p-1"></th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r, i) => {
-                const effTmu = r.tmu != null ? r.tmu * (r.freq || 1) : null
+                const effTmu = subtotalTmu(r.tmu, r.freq, null)
                 const ctSec = effTmu != null ? (effTmu * TMU_SEC).toFixed(2) : '—'
                 const isSimo = (r.simoGroup || '').trim() !== ''
                 const isDragging = dragIdx === i
@@ -558,16 +557,11 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                     <td className="p-1"><b>{r.tmu}</b></td>
                     {/* D-3 freq input */}
                     <td className="p-1">
-                      <input type="number" min={1}
-                        className="border rounded w-14 px-1 py-0.5 text-center"
-                        value={r.freq}
-                        onChange={e => {
-                          const v = parseInt(e.target.value) || 1
-                          updateRow(r.id, { freq: v, seconds: r.tmu * v * TMU_SEC })
-                        }}
-                        disabled={!editable} />
+                      <FrequencyInput value={r.freq} className="border rounded w-16 px-1 py-0.5 text-center" disabled={!editable} testId="row-freq"
+                        onChange={v => updateRow(r.id, { freq: v, seconds: r.tmu * v * TMU_SEC })} />
                     </td>
-                    <td className="p-1"><b className="text-blue-700">{effTmu ?? '—'}</b></td>
+                    <td className="p-1" data-testid="row-subtotal"><b className="text-blue-700"
+                      title={isSimo ? t('workbench.wiEditor.simoZero') : undefined}>{subtotalTmu(r.tmu, r.freq, r.simoGroup) ?? '—'}</b></td>
                     <td className="p-1">{ctSec}</td>
                     {/* D-4 simo checkbox */}
                     <td className="p-1 text-center">
@@ -575,13 +569,6 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                         disabled={!editable}
                         onChange={e => updateRow(r.id, { simoGroup: e.target.checked ? 'simo-1' : '' })}
                         title={r.simoGroup || undefined} />
-                    </td>
-                    {/* D-5 納入TMU */}
-                    <td className="p-1 text-right">
-                      {isSimo
-                        ? <span className="line-through text-slate-400">0</span>
-                        : <span>{effTmu ?? '—'}</span>
-                      }
                     </td>
                     <td className="p-1">
                       {editable && (
@@ -596,7 +583,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                 )
               })}
               {rows.length === 0 && (
-                <tr><td colSpan={13} className="p-3 text-slate-400">{t('workbench.wiEditor.noRows')}</td></tr>
+                <tr><td colSpan={12} className="p-3 text-slate-400">{t('workbench.wiEditor.noRows')}</td></tr>
               )}
             </tbody>
           </table>
@@ -688,9 +675,9 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                     <span className="font-medium text-sm flex-1 truncate">{group.name}</span>
                     <span className="text-xs text-slate-500 shrink-0">{t('workbench.wiEditor.groupActions', { count: group.rowIds.length })}</span>
                     <span className="text-sm shrink-0">
-                      <b className="text-blue-700">{grpTmu.toFixed(1)}</b>
+                      <b className="text-blue-700">{grpTmu?.toFixed(1) ?? '—'}</b>
                       <span className="text-slate-400"> TMU ≈ </span>
-                      <b className="text-emerald-600">{(grpTmu * TMU_SEC).toFixed(3)}</b>
+                      <b className="text-emerald-600">{grpTmu != null ? (grpTmu * TMU_SEC).toFixed(3) : '—'}</b>
                       <span className="text-slate-400">{t('workbench.wiEditor.seconds')}</span>
                     </span>
                     <button

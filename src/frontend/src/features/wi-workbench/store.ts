@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { Distances } from './cycle'
+import { subtotalTmu, sumTmu } from './frequency'
 import { useLevelStore } from '../level-system/store'
 import { usePrecedenceStore } from '../level-system/precedenceStore'
 
@@ -75,7 +76,7 @@ interface WiState {
   levelOnlyUnsaved: () => boolean
   updateRows: (patch: (r: Row) => Row) => void
   setRevisionMeta: (meta: { revisionNo: number | null; contentHash?: string | null }) => void
-  totalTmu: () => number   // ADR-020：SIMO 標記列（simoGroup 非空）貢獻 0，其餘 Σ(tmu × freq)
+  totalTmu: () => number | null   // 有列算不出小計就是 null；ADR-020：SIMO 標記列（simoGroup 非空）貢獻 0，其餘 Σ(tmu × freq)
 }
 
 export const useWiStore = create<WiState>((set, get) => ({
@@ -113,11 +114,6 @@ export const useWiStore = create<WiState>((set, get) => ({
       contentHash: contentHash === undefined ? get().contentHash : contentHash,
     }),
   totalTmu: () => {
-    let total = 0
-    for (const r of get().rows) {
-      if ((r.simoGroup || '').trim()) continue  // ADR-020：SIMO 標記列貢獻 0（時間由主列吸收）
-      total += r.tmu * (r.freq || 1)
-    }
-    return total
+    return sumTmu(get().rows.map((r) => subtotalTmu(r.tmu, r.freq, r.simoGroup)))  // ADR-020：SIMO 標記列為 0（時間由主列吸收）
   },
 }))

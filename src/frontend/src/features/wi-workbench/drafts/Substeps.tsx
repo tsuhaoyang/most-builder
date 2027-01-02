@@ -631,13 +631,13 @@ export function ComputeStep({ worksheetId, editable, onDone }: { worksheetId: st
                   <td className="pr-2 text-xs">
                     {r.slots.map(s => (
                       <div key={s.slot} data-testid={`compute-${s.slot}`}>
-                        <span className="font-mono">{s.slot}</span> {slotText(s)}
+                        <span className="text-slate-500">{t(dynKey(i18n, 'workbench.distance.slot', s.slot))}</span> {slotText(s)}
                       </div>
                     ))}
                     {r.status === 'skipped_confirmed' && <span className="text-slate-400">{t('workbench.substep.skippedConfirmed')}</span>}
                   </td>
                   <td className="pr-2 text-xs">
-                    {r.b.map(b => <div key={b.slot} data-testid={`compute-${b.slot}`}><span className="font-mono">{b.slot}</span> {bText(b)}</div>)}
+                    {r.b.map(b => <div key={b.slot} data-testid={`compute-${b.slot}`}><span className="text-slate-500">{t(dynKey(i18n, 'workbench.distance.slot', b.slot))}</span> {bText(b)}</div>)}
                   </td>
                   <td className="text-xs">{r.distance_status ? t(`workbench.distance.status.${r.distance_status}`) : t('workbench.substep.notDone')}</td>
                 </tr>

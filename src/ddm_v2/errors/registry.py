@@ -78,6 +78,8 @@ class ErrorCode(str, Enum):
     # --- 距離完成檢查（ADR-038 D6）---
     DISTANCE_STATUS_MISSING = "DISTANCE_STATUS_MISSING"  # 409：開啟檢查的工時表有列沒標距離狀態
 
+    DISTANCE_OUTDATED = "DISTANCE_OUTDATED"  # 409：系統算出的距離和目前的區域對不上（區域搬動後沒有重算）
+
     # --- 版本流轉（守則 §1；BL-ENG-25）---
     WORKSHEET_NOT_LATEST = "WORKSHEET_NOT_LATEST"  # 409：只能核准同 SKU＋同線別的最新版
     WORKSHEET_EMPTY = "WORKSHEET_EMPTY"  # 409：工時表還沒有任何動作（列），不能核准

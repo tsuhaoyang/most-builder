@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMe, canEdit, isAdmin } from './shared/auth/useMe'
 import { useLocaleSync } from './shared/i18n/useLocaleSync'
@@ -12,6 +12,7 @@ import { WorksheetPage } from './features/cases/WorksheetPage'
 import { ErrorBoundary } from './shared/ui/ErrorBoundary'
 import { WorksheetRequiredNotice } from './shared/ui/WorksheetRequiredNotice'
 import { useWorkspace } from './shared/workspace'
+import { confirmLeave } from './shared/leaveGuard'
 import { initialRoute, useUrlRoute } from './features/layout/useUrlRoute'
 import { useHydrateActiveCase } from './features/cases/useHydrateActiveCase'
 
@@ -37,6 +38,13 @@ export default function App() {
   const allowedRef = useRef(tabAllowed)
   allowedRef.current = tabAllowed
   useUrlRoute(tab, setTab, (id) => allowedRef.current(id))
+  // 離開工時表頁的共同出口（側欄、返回清單、程式內切換）：有沒存檔或沒套用的修改就先問
+  const tabRef = useRef(tab)
+  tabRef.current = tab
+  const goTab = useCallback((next: string) => {
+    if (tabRef.current === 'wi' && next !== 'wi' && !confirmLeave()) return
+    setTab(next)
+  }, [])
   useLocaleSync(me) // ADR-032 D3.2：/me 到達後伺服器 locale 成為權威值
 
   // Allow CasesPage (and future features) to request a tab switch via custom event
@@ -45,11 +53,11 @@ export default function App() {
       const target = (e as CustomEvent<string>).detail
       // ADR-041：Level 是工時表頁的步驟 5「工序關係」，不是獨立 tab
       if (target === 'level') { useWorkspace.getState().setWorksheetStep(5); setTab('wi'); return }
-      if (target) setTab(target)
+      if (target) goTab(target)
     }
     window.addEventListener('ddm:switch-tab', handler)
     return () => window.removeEventListener('ddm:switch-tab', handler)
-  }, [])
+  }, [goTab])
 
   const renderContent = () => {
     if (entryGuard.current && !tabAllowed(tab)) return null // 網址進入的受限頁：/me 未到前不渲染；無權由上面的 effect 導回首頁
@@ -75,7 +83,7 @@ export default function App() {
   return (
     <AppLayout
       activeTab={tab}
-      onTabChange={setTab}
+      onTabChange={goTab}
       me={me}
       // ADR-039 U4：標頭的「匯入 Excel」移除，整份上傳是工時表頁步驟 1 的一種輸入
     >

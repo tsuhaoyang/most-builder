@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ddm_v2.schemas.v2.most import CycleIn
 from ddm_v2.schemas.v2.vocab import VocabKindOut
-from ddm_v2.schemas.v2.worksheet import DistanceStatus
+from ddm_v2.schemas.v2.worksheet import DistanceStatus, Frequency
 from ddm_v2.services.v2.object_count_plan import KeepReason
 
 DraftSource = Literal["manual", "ai_service", "rule_based", "imported"]
@@ -55,7 +55,7 @@ class WiDraftContent(BaseModel):
     to_vocab_id: uuid.UUID | None = None
     tool_vocab_id: uuid.UUID | None = None
     component_vocab_id: uuid.UUID | None = None  # ADR-040 V2
-    frequency: float = Field(default=1, gt=0, le=10_000)
+    frequency: Frequency = 1
     wi_group: str | None = Field(default=None, max_length=200)
     narrative: str | None = Field(default=None, max_length=2000)
     distance_status: DistanceStatus | None = None  # ADR-038 D6；寫入時帶到工時表

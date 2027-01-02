@@ -8,9 +8,12 @@
 - **提醒**（`Reading.notes`）由目前內容推算，不存：拿放、其他動作、鎖附三類各自一次只提醒第一個可能少算的列；
   次數對了、人改過次數，或按過「略過」就換下一列，全部處理完才消失。同一個動作有好幾列時一律請人確認：
   從句子分不出是「N 個各一列」還是「再做一次」。
+- **確認次數**（`stated_notes`，2027-01-02 裁決）：寫了數量但沒寫「一次」（拿 3 個把手、按壓 3 次）。每個數量各自對到它說的列、
+  各自判斷；上面的句型已經處理的那個數字不重複提醒。只請人確認，不給採用、不說建議值。
 """
 from __future__ import annotations
 
+import itertools
 import re
 import uuid
 from collections import Counter
@@ -26,11 +29,13 @@ from ddm_v2.nlp.quantities import (
     MAX_HINT_COUNT,
     PICK_VERB,
     CountHint,
+    StatedCount,
     extract_item_counts,
     lock_counts,
     object_counts,
     plain_picks,
     says_how_many,
+    stated_counts,
     tool_word,
 )
 from ddm_v2.services.v2 import vocab_kinds as vk
@@ -48,8 +53,8 @@ WITHHELD_FIX = frozenset({SCREW_FIX_REPEAT, SCREW_FIX_UNCHOSEN})
 
 # 提醒的內容。adopt：可以按「採用」；repeat：鎖附那一格重複 N 次；ask：請 IE 確認，不建議數字；
 # ask_rows：同上，而且同一個動作有好幾列，每一列都要確認；choose_fix：句子寫鎖附但 X 格沒選「鎖附」；
-# ask_tool_rows：同一把工具有 N 列，分不出是每支一列還是拿、放各一列
-Advice = Literal["adopt", "repeat", "ask", "ask_rows", "ask_tool_rows", "choose_fix"]
+# ask_tool_rows：同一把工具有 N 列，分不出是每支一列還是拿、放各一列；confirm：句子寫了數量但沒寫「一次」，請確認次數
+Advice = Literal["adopt", "repeat", "ask", "ask_rows", "ask_tool_rows", "choose_fix", "confirm"]
 # 為什麼不能採用
 BlockReason = Literal["sentence", "both_hands", "other_hand", "object", "row_object", "several_rows", "row_quantity", "excel_differs"]
 # 句中的雙手在做什麼：拿這個數量的東西、別的動作、分不清楚
@@ -76,6 +81,13 @@ _HAND_VERB = re.compile(
     rf"{PICK_VERB}|[握扶托捧按壓推拉搬移放置插貼鎖轉旋撕]|安裝|組裝|對準|對齊"
     r"|\b(?:hold|grip|press|push|pull|move|place|put|install|insert|align|support|carry|lift|turn|rotate|open|close|tighten|fasten|attach)(?:ing)?\b",
     re.IGNORECASE)
+# 次數說的是哪個動作。`_HAND_VERB` 不改，免得雙手的舊提醒跟著變；正規化後 press 變成 pres
+_LAST_VERB = re.compile(
+    r"擦[拭乾淨]*|刷(?![子具頭毛])[洗乾淨]*|掃描(?![槍器儀機])|清[潔理洗除](?![劑液布])|檢[查測驗](?![機台臺])|測試(?![機台臺儀])|確認|固定|對位"
+    r"|按(?![鈕鍵])[壓下]?|拍[打照]?|敲[打擊]?|剪(?![刀鉗])[斷開裁]?"
+    r"|\b(?:pres|wip(?:e|ing)|secure|(?:clean|scan|check|inspect|test|peel|stick|remove|secur|remov)(?:ing)?|tap(?:ping)?|appl(?:y|ying))\b"
+    rf"|{_HAND_VERB.pattern}", re.IGNORECASE)
+_HAND_MOTIONS = ("pick", "place")
 _HAND_CLAUSE = re.compile(r"(?:[^,，。;；]|\.(?=\d))+")
 # 螺絲規格：M3、M3x8。不是數量
 _SPEC = r"(?<![a-z\d.])m\d+(?:\.\d+)?(?:[x×*]\d+(?:\.\d+)?)?(?:mm)?(?![a-z\d.*×])"
@@ -126,12 +138,34 @@ _PARTS = re.compile(
     rf"(?<![第\d])(?:\d{{1,3}}|[一二兩三四五六七八九十]{{1,3}})\s*[個隻只]?\s*(把手|手把|提把|握把|角落?|邊|側|端)(?={_NAME_ENDS.pattern}|\s*(?:同時|一次))"
     r"|\b(?:both|all|one|an?|two|three|four|\d+)\s+(side|end|edge|corner|handle)\b"
     r"(?=\s*(?:$|[^\w\s]|(?:and|at|in|to|with|of|from|on|onto|by|then|the|a|an|while|simultaneously)\b))")
+_PART = re.compile(r"\s*(把手|手把|提把|握把|角|邊|側|端|(?:side|end|edge|corner|handle)\b)")
+# 名稱裡「6 個孔」「兩件組」後面的字：說的是物件長什麼樣子
+_FEATURE = re.compile(r"\s*[孔腳格口槽層段裝組入芯針面]")
+_STOP = re.compile(r"[,，。;；]|\.(?!\d)")
+_REPEAT = re.compile(r"重[複覆復]|\brepeat\w*")
+_THEN = re.compile(r"[,，。;；、]|並且?|然後|再|後|\band\b|\bthen\b")
+_FILLER = re.compile(rf"{_KNOWN.pattern}|{_TOOLS.pattern}|[□\W\d_]|[的下出起共總各再做]|執行")
+_JOIN_START = re.compile(r"^\s*(?:和|與|及|跟|、|and\b)\s*")
+_JOIN_END = re.compile(r"(?:\s*(?:和|與|及|跟|、|,|，|並|再|and|then))*\s*$")
 _NAME_ENDS_AT = re.compile(rf"[|,，.。;；:：!！?？]|(?![上裡內]){_WORD}")
 _AND = r"\s*(?:(?:[,，、;；/&+]|and\b|with\b|和|與|及|跟|並且?)\s*)*(?:(?:the|a|an)\s+)?"
 
 
 # 「Pick up 2 screws at once」的數量片語從數字開始：緊接在片語前的動詞是它自己的
 _OWN_VERB = re.compile(rf"{PICK_VERB}\s*(?:the\s+)?\|")
+
+
+def _unread(text: str) -> bool:
+    """去掉名稱（已換成 □）、看得懂的動詞與連接詞之後還有字：可能是動詞表沒有的動作。"""
+    return _FILLER.sub("", text) != ""
+
+
+def _kind(verb: str) -> str:
+    return "pick" if re.fullmatch(PICK_VERB, verb, re.IGNORECASE) else "place" if re.fullmatch(r"[放置]|place|put", verb) else "work"
+
+
+def _rank(m: Member) -> int:
+    return _HAND_MOTIONS.index(m.motion) if m.motion in _HAND_MOTIONS else len(_HAND_MOTIONS)
 
 
 def _alt(names: Iterable[str]) -> str:
@@ -166,7 +200,11 @@ class Wording:
 
     @property
     def may_remind(self) -> bool:
-        return bool(self.hits or (self.hands and plain_picks(self.text)))
+        return bool(self.hits or self.stated or (self.hands and plain_picks(self.text)))
+
+    @cached_property
+    def stated(self) -> list[StatedCount]:
+        return stated_counts(self.text)
 
     @cached_property
     def numbers(self) -> set[float]:
@@ -270,6 +308,12 @@ class Member:
         return self.repeat_of("x4")
 
     @property
+    def counts(self) -> set[float]:
+        """這一列算了幾次：整句、某一格重複，或兩者相乘。"""
+        repeats = {self.repeat_of(s) for s in self.cycle} | {1}
+        return {self.frequency * r for r in repeats} | {float(r) for r in repeats}
+
+    @property
     def is_screw_fix(self) -> bool:
         return self.cycle.get("seq") == "CM" and self._get("x4", "x_code") == SCREW_FIX_X_CODE
 
@@ -367,6 +411,7 @@ class _Sentence:
                           rf"|(?:{_PARTS.pattern})\s*of\s*(?:(?:the|a|an)\s+)?(?:{_alt(named)})")
         self.vague = bool(wording.parts) and not counts and _PARTS.search(held.sub(" ", wording.text)) is not None
         self.picks, plain = wording.taken(counts or self.vague)
+        self.plain = plain
         self.hits = [*self.picks, *wording.locks]
         self.excel_n = excel if withheld and isinstance(excel, (int, float)) else None
         # 每個數量說的物件；對不出唯一一個是 None。「鎖 8 顆」沒寫名稱時，就是唯一的鎖附物件
@@ -380,9 +425,10 @@ class _Sentence:
         self.same = Counter((self.keys[m.id], m.action) for m in self.rest)
         self.picked = Counter(self.keys[m.id] for m in self.rest if m.motion == "pick")
 
-    def _counted(self, hit: CountHint, said: re.Pattern[str], beside: re.Pattern[str]) -> uuid.UUID | None:
-        """數量說的是哪個物件：名稱要完整（含 M3 這類規格）對上唯一一個物件，而且後面不能緊接或並列另一個名稱。"""
-        tail = self.w.text[hit.end:]
+    def _counted(self, hit: CountHint, said: re.Pattern[str], beside: re.Pattern[str], after: str | None = None) -> uuid.UUID | None:
+        """數量說的是哪個物件：名稱要完整（含 M3 這類規格）對上唯一一個物件，而且後面不能緊接或並列另一個名稱。
+        `after`：數量後面的文字（省略＝到句尾）。"""
+        tail = self.w.text[hit.end:] if after is None else after
         m = said.fullmatch(hit.noun) if hit.noun else said.match(tail)
         if m is None or not hit.n:
             return None
@@ -615,6 +661,147 @@ class _Sentence:
         row = next((m for m in rows if not (m.written or m.frequency_touched)), None)
         return {} if row is None or any(m.dismissed for m in rows) else self._note(row, "ask_tool_rows", None, n=None)
 
+    # ── 提醒：寫了數量但沒寫「一次」（2027-01-02 裁決第 2 題）──
+
+    def stated_notes(self, tool_rows: AbstractSet[uuid.UUID]) -> dict[uuid.UUID, dict[str, Any]]:
+        """「拿 3 個把手」「按壓 3 次」：次數還不是 N 就請人確認，不說建議值。
+
+        每個數量各自判斷：只看它說的那幾列（`_rows_of`），每一列都要處理過——次數就是 N、已寫入、按過「略過」，或人改過次數。
+        一列被好幾個數量指到時，分不出人改的是哪一個，只有次數剛好是 N 才算。對不出是哪一列時全部的可能列都要看過。"""
+        counts = [c for c in self.w.stated if not self._has_own_rule(c)]
+        moves: dict[uuid.UUID, int] = {}  # 確定只做「N 次」那個動作的列：不算在件數裡
+        rows_of: dict[StatedCount, list[Member]] = {}
+        for c in sorted(counts, key=lambda c: not c.times):
+            rows = rows_of[c] = self._rows_of(c, moves)
+            if c.times and len(rows) == 1 and rows[0].motion not in ("pick", "place", "unknown"):
+                moves[rows[0].id] = c.n
+        load = Counter(m.id for rows in rows_of.values() for m in rows)
+        for m in self.members:  # 舊句型（一次拿 N 個、鎖 N 顆）也會要人改這一列
+            load[m.id] += bool((m in self.fixes and (self.w.locks or self.excel_n)) or (self.picks and (None in self.counted or self.keys[m.id] in self.counted)))
+        found: dict[uuid.UUID, list[str]] = {}
+        for c in counts:
+            rows = rows_of[c]
+            rows = self._not_split(c, rows)
+            if not rows or all(m.id in tool_rows for m in rows):
+                continue  # AI 已經拆成 N 列；工具的列另有提醒（`tool_note`）
+            todo = [m for m in rows if not (m.written or m.dismissed or c.n in m.counts
+                                            or (load[m.id] == 1 and (m.frequency_touched or m.repeat_touched)))]
+            if todo:
+                found.setdefault(todo[0].id, []).append(self.w.clause_at(c.start))
+        by_id = {m.id: m for m in self.members}
+        return {i: {**self._note(by_id[i], "confirm", None, n=None, evidence=list(dict.fromkeys(ev))[:5])[i],
+                    "repeat": max((by_id[i].repeat_of(s) for s in by_id[i].cycle), default=1)} for i, ev in found.items()}
+
+    def _has_own_rule(self, c: StatedCount) -> bool:
+        """這個數字已經由舊句型（一次拿、鎖附、雙手）處理，或不是要做幾次（名稱裡的數字、怎麼拿）。"""
+        if any(h.start < c.end and c.start < h.end for h in (*self.hits, *self.plain)):
+            return True
+        # 名稱本身含的數字（6 個孔支架）。名稱就是「數量＋物件」（3 個把手）時還是數量
+        for m in self._in_names.finditer(self.w.text):
+            if m.start() <= c.start and c.end <= m.end() and (m.start() < c.start or ((f := _FEATURE.match(self.w.text, c.end)) is not None and f.end() < m.end())):
+                return True
+        part = _PART.match(self.w.text, c.end)
+        names = [n for ns in self.objects.values() for n in ns]
+        # 「抓住 2 個把手搬箱子」說的是怎麼拿；把手本身是物件時才是數量
+        return part is not None and bool(names) and not any(n.endswith(part.group(1)) for n in names)
+
+    @cached_property
+    def _in_names(self) -> re.Pattern[str]:
+        return re.compile(_alt(n for n in self.names if says_how_many(n)))
+
+    def _not_split(self, c: StatedCount, rows: list[Member]) -> list[Member]:
+        """AI 已經把同一個動作拆成 N 列時，還要看的列；不用再看就是空的。
+
+        整段重複：沒拆足的動作都要看。其他次數：拆的是拿放列時，可能拆的不是這個動作：其他拿放、移動、加工的列還要看；沒有物件的列不知道是什麼，一律還要看。"""
+        same = Counter((self.keys[m.id], m.action) for m in rows)
+        split = [m for m in rows if same[self.keys[m.id], m.action] >= c.n]
+        if not split or not c.times:
+            return [] if split else rows
+        left = [m for m in rows if m not in split]
+        if self._repeated(c) == "":
+            return left
+        far = max(_rank(m) for m in split)
+        return [m for m in left if not m.names or (_rank(m) >= far and far < len(_HAND_MOTIONS))]
+
+    def _rows_of(self, c: StatedCount, moves: dict[uuid.UUID, int]) -> list[Member]:
+        """這個數量說的是哪幾列；對不出來就是全部可能的列。"""
+        parts = [m for m in self.members if m.id not in self.tools] or list(self.members)
+        if c.times:
+            again = self._repeated(c)
+            return parts if again == "" else self._rows_moving(again or self._before(c), parts)
+        key = self._counted_near(c)
+        rows = [m for m in self.members if self.keys[m.id] == key] if key is not None else parts
+        return [m for m in rows if m.id not in moves] or rows
+
+    def _mask(self, text: str) -> str:
+        return re.sub(_alt(self.names), lambda m: "□" * len(m.group(0)), text)  # 長度不變，位置才對得回原句
+
+    def _rows_moving(self, said: str, parts: list[Member]) -> list[Member]:
+        """「按壓按鈕 3 次」：`said` 是次數前面的同一段話。最後一個動詞是拿取、放置時看拿、放的列，其他動作看移動、加工的列，再看物件名稱。
+        動詞表一定有漏：拿、放後面還有看不懂的字（拿抹布拋光機殼）時，可能是別的動作，移動、加工的列也要看過。"""
+        masked = self._mask(said)
+        verb = next(reversed(list(_LAST_VERB.finditer(masked))), None)
+        at = verb.end() if verb else 0
+        kind = _kind(verb.group(0)) if verb else "work"
+        rest = [m for m in parts if m not in self.fixes]
+        hands, work = [m for m in rest if m.motion in _HAND_MOTIONS], [m for m in rest if m.motion not in _HAND_MOTIONS]
+
+        def named(rows: list[Member], start: int = 0) -> list[Member]:
+            return [m for m in rows if m.names and re.search(_alt(m.names), said[start:])]
+
+        does = [m for m in hands if m.motion != "pick"]  # AI 有時把擦拭、蓋上也回成拿放
+        if kind != "work" and _unread(masked[at:]):
+            if kind == "pick":  # 拿的物件、看不懂的字、另一列的物件依序出現：說的就是那一列
+                ends = [x.end() for m in hands if m.names for x in re.finditer(_alt(m.names), said) if x.start() >= at]
+                other = [m for m in named(work, max(ends, default=at)) if ends and self.keys[m.id] not in {self.keys[h.id] for h in hands}
+                         and any(_unread(masked[max(ends): x.start()]) for x in re.finditer(_alt(m.names), said) if x.start() >= max(ends))]
+                if other:
+                    return [m for m in work if m in other or not m.names]
+            if found := [*work, *(hands if kind == "pick" else does)]:
+                return found
+        if kind == "work" and not work:  # 分不出哪一列是這個動作：不是純拿的都要看，不用名稱篩
+            locks = self.fixes if verb and re.search(rf"{LOCK_VERB}|固定", verb.group(0)) else []
+            return [*locks, *does] or parts
+        if kind == "work" and not named(work):
+            # 動詞後面寫的物件，移動、加工的列都沒有：「remove the film」也可能就是拿，沒有物件的拿放列也可能就是它
+            near, says = named(hands, at), "□" in masked[at:] or _unread(masked[at:])
+            return [*work, *(m for m in hands if m in near or (says and m in does and not m.names))]
+        rows = (work if kind == "work" else hands if kind == "pick" else does) or [m for m in rest if m.motion != "pick"] or parts
+        return [m for m in rows if m in named(rows) or not m.names] if named(rows) else rows  # 沒有物件的列不知道是什麼：一起看
+
+    def _repeated(self, c: StatedCount) -> str | None:
+        """「重複」說的是什麼；沒寫「重複」是 None。只看上一個數量之後，名稱裡的字不算。
+
+        「重複按壓按鈕 3 次」直接接一個動作：回那段話，只看那個動作。其他（重複 3 次、重複以上動作、接好幾個動作、看不懂的字）回空字串：整段都重複。"""
+        said = self.w.text[max((x.end for x in self.w.stated if x.end <= c.start), default=0): c.start]
+        masked = self._mask(said)
+        again = next(reversed(list(_REPEAT.finditer(masked))), None)
+        if not c.times or again is None:
+            return None
+        does = [x for x in _THEN.split(masked[again.end():]) if "□" in x or _unread(x) or _LAST_VERB.search(x)]
+        verbs = list(_LAST_VERB.finditer(does[0])) if len(does) == 1 else []
+        if not verbs or does[0][: verbs[0].start()].strip() or re.search(LOCK_VERB, does[0]) or len({_kind(v.group(0)) for v in verbs}) > 1 \
+                or any(a.end() != b.start() for a, b in itertools.pairwise(verbs)) or ("□" in does[0] and _unread(does[0].rpartition("□")[2])):
+            return ""
+        return said[again.end():]
+
+    def _before(self, c: StatedCount) -> str:
+        """數量前面的同一段話：到標點，或上一個數量為止。"""
+        start = max([0, *(m.end() for m in _STOP.finditer(self.w.text, 0, c.start)), *(x.end for x in self.w.stated if x.end <= c.start)])
+        return self.w.text[start: c.start]
+
+    def _counted_near(self, c: StatedCount) -> uuid.UUID | None:
+        """件數說的物件：先看數量後面（到下一個數量為止：「3 個螺絲和 2 個墊片」），後面沒有名稱才看前面（螺絲 3 顆）。"""
+        text = self.w.text
+        until = min((x.start for x in self.w.stated if x.start >= c.end), default=len(text))
+        hint = CountHint(c.n, text[c.start: c.end], start=c.start, end=c.end)
+        key = self._counted(hint, self._said, self._beside, _JOIN_END.sub("", text[c.end: until]))
+        if key is not None or not _NAME_ENDS.match(text, c.end):
+            return key
+        said = _JOIN_START.sub("", self._before(c)).strip()
+        named = [m for m in self._said.finditer(said) if m.end() == len(said)]
+        return self._counted(replace(hint, noun=named[0].group(0).strip()), self._said, self._beside, "") if named else None
+
     def _note(self, row: Member, advice: Advice, reason: Any, *, n: float | None,
               evidence: list[str] | None = None) -> dict[uuid.UUID, dict[str, Any]]:
         return {row.id: {"n": n if advice in ("adopt", "repeat", "choose_fix") else None, "advice": advice, "reason": reason,
@@ -628,5 +815,6 @@ def read(members: Sequence[Member], wording: Wording, *, excel: Any = None, with
     s = _Sentence(members, wording, excel, withheld, canonical, kind_of)
     adoption = s.adoption()
     notes = {**s.tool_note(tool_rows), **s.row_notes(adoption), **s.fix_note()}
+    notes = {**s.stated_notes(tool_rows), **notes}  # 同一列有別的提醒時先說那一個
     plan = adoption if isinstance(adoption, Plan) and notes.get(adoption.origin, {}).get("advice") == "adopt" else None
     return Reading(plan, notes, s.missing)

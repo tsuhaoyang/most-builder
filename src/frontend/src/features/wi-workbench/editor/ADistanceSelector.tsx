@@ -279,6 +279,9 @@ export function ADistanceSelector({ value, onChange, bands }: ADistanceSelectorP
             placeholder={t('workbench.aDistance.manualPlaceholder')}
             data-testid="a-distance-cm-input"
           />
+          {parseFloat(manualCm) < 0 && (
+            <p role="alert" className="mt-1 text-xs text-red-600" data-testid="a-distance-negative">{t('workbench.aDistance.negative')}</p>
+          )}
           {manualZone && (
             <div className="text-[11px] font-semibold text-blue-700 mt-1">
               {t('workbench.aDistance.manualResult', { label: manualZone.shortLabel, tmu: manualZone.tmu })}

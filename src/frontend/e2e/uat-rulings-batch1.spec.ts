@@ -1,0 +1,523 @@
+/**
+ * Howard 2027-01-02 的五題裁決與同批修正（盲測查出、會漏資料或算錯工時的）。全部 /api/** 由 page.route 攔截，不寫 DB。
+ * 後端那一半（核准真的擋、Excel 小計、次數 422）在 tests/integration/test_uat_rulings_batch1.py。
+ */
+import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
+import en from '../src/shared/i18n/resources/en'
+import errorsZh from '../src/shared/i18n/resources/errors.zh-TW'
+import zhTW from '../src/shared/i18n/resources/zh-TW'
+import { frequencyOk, parseFrequency, subtotalTmu, sumTmu } from '../src/features/wi-workbench/frequency'
+import { openSection } from './sections'
+
+test.setTimeout(60_000)
+
+const WS = '11111111-2222-3333-4444-555555555555'
+const json = (route: Route, body: unknown, st = 200) => route.fulfill({ status: st, contentType: 'application/json', body: JSON.stringify(body) })
+const OPTS = {
+  code: 'MINIMOST_FACTORY_V2', multiplier: 1,
+  a_bands: { reach: [{ max_value: 5, index: 1 }, { max_value: 30, index: 6 }], twist: [{ max_value: null, index: 0 }], foot: [{ max_value: null, index: 0 }] },
+  b: [], g: [{ code: 'g_simple', label: '簡單抓握', modifier_key: null, requires_modifier: false }],
+  p_bases: [{ code: 'p_put', label: '放置', label_en: 'Put' }], p_addons: [],
+  m_verbs: [{ code: 'm_push', label: '推', pricing_kind: 'distance_ladder' }],
+  x: [{ code: 'x_none', label: '無機器時間', mode: 'none' }], i: [{ code: 'i_none', label: '無', label_en: 'None' }],
+}
+const GM = { seq: 'GM', rule_set_code: 'MINIMOST_FACTORY_V2', a0: { reach_cm: 30 }, a3: { reach_cm: 5 }, a6: { reach_cm: 0 }, g2: { g_code: 'g_simple' } }
+
+type Json = Record<string, unknown>
+interface Api {
+  rows: Json[]; drafts: Json[]; issues: Record<string, Json[]>
+  report: Json | null; layout: boolean; objects: Json[]; publishError: Json | null
+  /** 試算：回 null＝後端拒絕（422 M_DISTANCE_RANGE） */
+  calc: (cycle: Json) => number | null
+  published: number; confirmed: Json[]; saved: Json[]; patched: Json[]
+}
+const api = (over: Partial<Api> = {}): Api => ({ rows: [], drafts: [], issues: {}, report: { errors: [], warnings: [], rows: [], hints: [] }, layout: true, objects: [],
+  publishError: null, calc: () => 10, published: 0, confirmed: [], saved: [], patched: [], ...over })
+
+const row = (id: string, tmu: number, over: Json = {}): Json => ({
+  wi_row_id: id, seq_no: 1, hand: 'RH', sub_activity: null, key_parts: null, object_vocab_id: null, from_vocab_id: null, to_vocab_id: null,
+  tool_vocab_id: null, component_vocab_id: null, frequency: 1, simo_group_id: null, wi_group: null, distance_status: 'manual', source_module_id: null, source_module_version: null,
+  cycle: { seq_kind: 'GM', total_tmu: tmu, total_seconds: 0.36, narrative: `動作 ${id}`, narrative_en: null, slot_inputs: GM, rule_set_id: 'rs-1', breakdown: [] },
+  level: null, lb_tags: null, ...over,
+})
+const draft = (id: string, over: Json = {}): Json => ({
+  id, worksheet_id: WS, group_key: id, order_in_group: 0, sort_order: 1, source: 'manual', status: 'pending',
+  content: { hand: 'RH', frequency: 1, cycle: GM, narrative: `草稿 ${id}` }, ai_candidates: null, ai_parse_run_id: null, import_row_id: null, source_revision: 1,
+  created_by: 'x', created_at: '2027-01-02T00:00:00Z', updated_by: null, updated_at: '2027-01-02T00:00:00Z', confirmed_by: null, confirmed_at: null,
+  committed_by: null, committed_at: null, committed_wi_row_id: null, source_rule_set_id: null, parse_snapshot: null, stale_reason: null, ...over,
+})
+const hint = (code: string, detail: Json): Json => ({ code, severity: 'hint', field: 'cycle', detail })
+const COUNT = hint('object_count', { n: null, advice: 'confirm', reason: null, screw_fix: false, frequency: 1, repeat: 1, evidence: ['拿 3 個把手'] })
+
+async function install(page: Page, a: Api) {
+  const item = {
+    process_version_id: 'pv', worksheet_id: WS, version_no: 'v1', status: 'draft', site_id: 's', site_name: 'Site', product_id: 'p1', product_name: 'P',
+    sku_id: 'sk1', sku_name: 'S', process_name: '裁決工時表', total_tmu: 10, created_at: '2027-01-01T00:00:00Z', approved_at: null, model_label: null, version_count: 1,
+    versions: [{ process_version_id: 'pv', worksheet_id: WS, version_no: 'v1', status: 'draft', total_tmu: 10, created_at: '2027-01-01T00:00:00Z', approved_at: null }],
+  }
+  const sheet = () => ({ worksheet_id: WS, status: 'draft', total_tmu: 0, rows: a.rows, default_rule_set: null, revision_no: 1 + a.saved.length, content_hash: null, distance_check_required: false })
+  const ver = { id: 'lv1', sku_id: 'sk1', process_version_id: 'pv', version_no: 1, base_version_id: null, operator: null, zone_count: 0, scene_bytes: 0, created_by: 'x', created_at: '2027-01-01T00:00:00Z' }
+  await page.route('/api/**', async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    const method = req.method()
+    const body = () => JSON.parse(req.postData() ?? '{}') as Json
+    if (path === '/api/v2/me') return json(route, { employee_no: 'U1', roles: ['admin'], level: 3, locale: 'zh-TW' })
+    if (path === '/api/v2/cases') return json(route, { total: 1, items: [item] })
+    if (path === `/api/v2/worksheets/${WS}/publish`) {
+      a.published += 1
+      return a.publishError ? json(route, { error: { code: a.publishError.code, message: 'x', detail: a.publishError } }, 409) : json(route, { process_version_id: 'pv', status: 'approved' })
+    }
+    if (path === `/api/v2/worksheets/${WS}/level/validate`) return json(route, { valid: true, issues: [] })
+    if (path === `/api/v2/worksheets/${WS}/export/lb-report`) return a.report ? json(route, a.report) : json(route, { error: { code: 'CONFLICT', message: 'x', detail: {} } }, 409)
+    if (path === `/api/v2/worksheets/${WS}/versions`) return json(route, { status: 'draft', model_label: null, process_version_id: 'pv',
+      versions: [{ worksheet_id: WS, version_no: 'v1', status: 'draft', model_label: null, is_current: true }] })
+    if (path === `/api/v2/worksheets/${WS}/layout`) return json(route, { worksheet_id: WS, sku_id: 'sk1', latest_version_id: a.layout ? 'lv1' : null, is_latest: true, layout: a.layout ? { zones: [], version: ver } : null })
+    if (path === `/api/v2/worksheets/${WS}/layouts`) return json(route, { sku_id: 'sk1', pinned_version_id: a.layout ? 'lv1' : null, latest_version_id: null, versions: [] })
+    if (path === `/api/v2/worksheets/${WS}/objects`) return json(route, { worksheet_id: WS, objects: a.objects })
+    if (path === `/api/v2/worksheets/${WS}/drafts`) return json(route, { worksheet_id: WS, items: a.drafts })
+    if (path.startsWith('/api/v2/worksheet-drafts/') && method === 'PATCH') {
+      const d = a.drafts.find(x => x.id === path.split('/').pop())!
+      a.patched.push(body())
+      d.content = body().content
+      return json(route, d)
+    }
+    if (path === `/api/v2/worksheets/${WS}/work-rows/confirm`) { a.confirmed.push(body()); return json(route, { worksheet_id: WS, revision_no: 2, committed: a.drafts }) }
+    if (path === `/api/v2/worksheets/${WS}/work-rows`) {
+      const common = { narrative: null, narrative_en: null, hand: 'RH', wi_group: null, stages: {}, stale_reason: null, object_count_plan: null }
+      const items = [
+        ...a.rows.map((r, i) => ({ ...common, id: r.wi_row_id, kind: 'row', status: 'written', position: i + 1, total_tmu: (r.cycle as Json).total_tmu, frequency: r.frequency,
+          distance_status: r.distance_status, source: null, issues: a.issues[r.wi_row_id as string] ?? [], source_text: r.source_text ?? null, source_group_key: r.source_group_key ?? null, source_row_no: null })),
+        ...a.drafts.map((d, i) => ({ ...common, id: d.id, kind: 'draft', status: d.status, position: a.rows.length + i + 1, total_tmu: null, frequency: (d.content as Json).frequency,
+          distance_status: null, source: 'manual', issues: a.issues[d.id as string] ?? [], source_text: null, source_group_key: null, source_row_no: null })),
+      ]
+      return json(route, { worksheet_id: WS, revision_no: 1, layout_version_id: 'lv1', items,
+        summary: { total: items.length, written: a.rows.length, unconfirmed: a.drafts.length, pending: a.drafts.length, blocked_rows: 0, review_rows: 0, by_code: {} } })
+    }
+    if (path === `/api/v2/worksheets/${WS}` && method === 'PUT') { a.saved.push(body()); return json(route, sheet()) }
+    if (path === `/api/v2/worksheets/${WS}`) return json(route, sheet())
+    if (path === '/api/v2/minimost/calculate') {
+      const tmu = a.calc(body())
+      return tmu == null ? json(route, { error: { code: 'M_DISTANCE_RANGE', message: '[M_DISTANCE_RANGE] x', detail: { code: 'M_DISTANCE_RANGE' } } }, 422)
+        : json(route, { seq: 'GM', total_tmu: tmu, total_seconds: 1, tech_line: 'A1 B0 G1' })
+    }
+    if (path === '/api/v2/rule-sets/active') return json(route, { id: 'rs-1', code: 'MINIMOST_FACTORY_V2', name_zh: 'v2' })
+    if (path.startsWith('/api/v2/rule-sets/') && path.endsWith('/options')) return json(route, OPTS)
+    if (path === '/api/v2/wi-ai/status') return json(route, { enabled: false, available: false })
+    if (path === '/api/v2/audit-log') return json(route, { total: 0, items: [] })
+    if (method === 'GET') return json(route, [])
+    return json(route, { detail: `unexpected ${method} ${path}` }, 500)
+  })
+}
+
+/** 記下所有確認框；`answer.ok` 決定按確定或取消。 */
+function dialogs(page: Page, ok = false) {
+  const seen: string[] = []
+  const answer = { ok }
+  page.on('dialog', d => { seen.push(d.message()); void (answer.ok ? d.accept() : d.dismiss()) })
+  return { seen, answer }
+}
+const open = async (page: Page, a: Api, step: number) => { await install(page, a); await page.goto(`/cases/${WS}/step/${step}`) }
+const drawerOf = (page: Page) => page.getByTestId('row-drawer')
+async function openDrawer(page: Page, a: Api, edit: 'work-edit' | 'draft-edit'): Promise<Locator> {
+  await open(page, a, 4)
+  await page.getByTestId(edit).first().click()
+  await expect(drawerOf(page).getByTestId('summary-base-tmu')).not.toHaveText('—')
+  return drawerOf(page)
+}
+const nav = (page: Page, name: RegExp) => page.locator('nav').first().getByRole('button', { name })
+
+// ── 裁決 1：核准 ─────────────────────────────────────────────
+
+test('核准：工序關係有「要處理」、還有草稿沒寫入 → 再問一次；取消不送，確定才核准', async ({ page }) => {
+  const err = (id: string) => ({ code: 'E_X', message: '有問題', wi_row_id: id, params: {} })
+  const a = api({ rows: [row('r1', 10)], drafts: [draft('d1')], report: { errors: [err('r1'), err('r2')], warnings: [], rows: [], hints: [] } })
+  const d = dialogs(page)
+  await open(page, a, 6)
+  await page.getByTestId('step4-approve').click()
+  await expect.poll(() => d.seen.length).toBe(1)
+  expect(d.seen[0]).toContain('工序關係還有 2 項「要處理」')
+  expect(d.seen[0]).toContain('編輯區還有 1 列沒寫入工時表')
+  await expect(page.getByTestId('step4-approve')).toBeEnabled()
+  expect(a.published).toBe(0)
+  d.answer.ok = true
+  await page.getByTestId('step4-approve').click()
+  await expect.poll(() => a.published).toBe(1)
+})
+
+test('核准：都處理好了就不問；查不到工序關係的結果時要說，不當成沒問題', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10)], report: null })
+  const d = dialogs(page)
+  await open(page, a, 6)
+  await page.getByTestId('step4-approve').click()
+  await expect.poll(() => d.seen.length).toBe(1)
+  expect(d.seen[0]).toContain('查不到工序關係')
+  a.report = { errors: [], warnings: [{ code: 'W_X', message: '提醒', wi_row_id: 'r1', params: {} }], rows: [], hints: [] }
+  await expect(page.getByTestId('step4-approve')).toBeEnabled()
+  await page.getByTestId('step4-approve').click()
+  await expect.poll(() => a.published).toBe(1)
+  expect(d.seen).toHaveLength(1)
+})
+
+for (const [name, over, text] of [
+  ['沒有工作站設置', { layout: false }, '還沒有工作站設置'],
+  ['物件沒歸區', { objects: [{ vocab_item_id: 'v1', name_zh: '料盒', name_en: null, kind: 'location', roles: ['from'], row_count: 1, zone_id: null },
+    { vocab_item_id: 'v2', name_zh: '手', name_en: null, kind: 'hand', roles: ['to'], row_count: 1, zone_id: null }] }, '還有 1 個物件沒指定區域'],
+] as const) {
+  test(`核准：${name} → 只提醒，不擋也不再問`, async ({ page }) => {
+    const a = api({ rows: [row('r1', 10)], ...(over as Partial<Api>) })
+    const d = dialogs(page)
+    await open(page, a, 6)
+    await expect(page.getByTestId('approve-station-note')).toContainText(text)
+    await page.getByTestId('step4-approve').click()
+    await expect.poll(() => a.published).toBe(1)
+    expect(d.seen).toEqual([])
+  })
+}
+
+test('核准被擋：區域搬動後沒重算的列 → 說明是哪幾列，並帶到步驟 4', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10), row('r2', 10)], publishError: { code: 'DISTANCE_OUTDATED', outdated_count: 1, rows: [{ wi_row_id: 'r2', seq_no: 2 }] } })
+  await open(page, a, 6)
+  await page.getByTestId('step4-approve').click()
+  const err = page.getByTestId('approve-error')
+  await expect(err).toContainText(errorsZh.DISTANCE_OUTDATED as string)
+  await expect(err).toContainText('共 1 列要重算：#2')
+  await page.getByTestId('approve-error-go').click()
+  await expect(page.getByTestId('ws-step-4')).toHaveAttribute('aria-selected', 'true')
+})
+
+// ── 裁決 2、5：次數 ───────────────────────────────────────────
+
+test('次數請確認：只請人確認，不給採用；確認全部前再問一次並列出是哪幾列', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10)], drafts: [draft('d1'), draft('d2'), draft('d3')],
+    issues: { d1: [COUNT], d3: [hint('repeat_suggestion', { n: 4, slot: 'x4', evidence: '鎖 4 顆' })] } })
+  const d = dialogs(page)
+  await open(page, a, 4)
+  const first = page.getByTestId('draft-row').first()
+  await expect(first.getByTestId('draft-object-count')).toContainText('句子寫「拿 3 個把手」，這一列目前「這一句做幾次」是 1')
+  await expect(first.getByTestId('object-count-adopt')).toHaveCount(0)
+  await expect(first.getByTestId('object-count-skip')).toBeVisible()
+  await page.getByTestId('draft-confirm-all').click()
+  await expect.poll(() => d.seen).toEqual([zhTW.workbench.workRows.countsConfirm.replace('{{count}}', '2').replace('{{list}}', '2、4')])
+  expect(a.confirmed).toHaveLength(0)
+  d.answer.ok = true
+  await page.getByTestId('draft-confirm-all').click()
+  await expect.poll(() => a.confirmed.length).toBe(1)
+})
+
+test('次數都確認過：確認全部不多問', async ({ page }) => {
+  const a = api({ drafts: [draft('d1')], issues: { d1: [hint('multi_pickup', {})] } })
+  const d = dialogs(page)
+  await open(page, a, 4)
+  await page.getByTestId('draft-confirm-all').click()
+  await expect.poll(() => a.confirmed.length).toBe(1)
+  expect(d.seen).toEqual([])
+})
+
+// ── 裁決 3、第 9 項：單次／次數／小計與合計 ──────────────────────
+
+test('每列並列單次／次數／小計；句子的合計乘次數、不算 SIMO', async ({ page }) => {
+  const one = { source_text: '鎖附外殼', source_group_key: 'g1' }
+  const a = api({ rows: [row('r1', 61, { ...one, frequency: 4 }), row('r2', 59, one), row('r3', 1, { ...one, frequency: 7, simo_group_id: 'SIMO-1' })] })
+  await open(page, a, 4)
+  await expect(page.getByTestId('work-tmu')).toHaveText(['單次 61 TMU × 4 次＝小計 244 TMU', '單次 59 TMU × 1 次＝小計 59 TMU', '單次 1 TMU × 7 次＝小計 0 TMU（SIMO 不計）'])
+  await expect(page.getByTestId('work-group-total')).toContainText('合計 303 TMU')
+  await openSection(page, 'table')
+  await expect(page.getByTestId('row-subtotal')).toHaveText(['244', '59', '0'])
+  await page.screenshot({ path: test.info().outputPath('once-times-subtotal.png'), fullPage: true })
+})
+
+test('次數、小計、合計的規則', () => {
+  expect(['1', '0.5', '10000', '1.234'].map(x => frequencyOk(parseFrequency(x)))).toEqual([true, true, true, true])
+  expect(['', ' ', 'abc', '0', '-1', '10001', '1.2345', 'Infinity', '1e-10', '0.0004'].map(x => frequencyOk(parseFrequency(x)))).toEqual(Array(10).fill(false))
+  expect([subtotalTmu(121, 2.5, null), subtotalTmu(10, 3, 'S'), subtotalTmu(10, 3, ' '), subtotalTmu(null, 3, null), subtotalTmu(10, 0, null)]).toEqual([302.5, 0, 30, null, null])
+  expect([subtotalTmu(10, 20000, null), subtotalTmu(10, NaN, null), subtotalTmu(10, -1, null)], '超過上限的舊列照乘').toEqual([200000, null, null])
+  expect([sumTmu([1, 2]), sumTmu([1, null]), sumTmu([])]).toEqual([3, null, 0])
+})
+
+// ── 裁決 4：距離格名稱 ─────────────────────────────────────────
+
+test('距離格在編輯列叫取得／移動／返回，不用編號', async ({ page }) => {
+  const drawer = await openDrawer(page, api({ drafts: [draft('d1')] }), 'draft-edit')
+  await expect(drawer.getByTestId('slot-key')).toHaveText(['取得', 'B1', 'G', '移動', 'B2', 'P', '返回'])
+  await drawer.getByTestId('flow-seq').selectOption('CM')
+  await expect(drawer.getByTestId('slot-key')).toHaveText(['取得', 'B1', 'G', 'M', 'X', 'I', '返回'])
+})
+
+test('工時表畫面的文字（中英文）沒有距離格編號，三格名稱只有一組', () => {
+  const texts = (o: unknown): string[] => (typeof o === 'string' ? [o] : Object.values(o as object).flatMap(texts))
+  for (const r of [zhTW, en]) expect(texts(r.workbench).filter(x => /(^|[^\w{])(A[0-36]|M3)(?![\w×x])/.test(x))).toEqual([])
+  for (const [r, get, move, back] of [[zhTW, '取得', '移動', '返回'], [en, 'Get', 'Move', 'Return']] as const) {
+    const s = r.workbench.distance.slot
+    expect([s.a0, s.a3, s.m3, s.a6]).toEqual([get, move, move, back])
+    const like = (x: string, name: string) => expect(x.toLowerCase()).toContain(name.toLowerCase())
+    const { caption, modalTitle } = r.workbench.slot
+    for (const [xs, name] of [[[caption.aGrasp, modalTitle.a0, r.workbench.wiEditor.slotLabel.aGet], get], [[caption.aMove, modalTitle.a3, r.workbench.wiEditor.slotLabel.aPlace], move],
+      [[caption.aReturn, modalTitle.a6, r.workbench.wiEditor.slotLabel.aReturn], back]] as const) xs.forEach(x => like(x, name))
+  }
+})
+
+// ── 第 6、7 項：離開與確認全部 ──────────────────────────────────
+
+const LEAVES: Record<string, (p: Page) => Promise<unknown>> = {
+  側欄首頁: p => nav(p, /首頁/).click(),
+  側欄工時表: p => nav(p, /工時表/).click(),
+  返回清單: p => p.getByRole('button', { name: '← 返回工時表清單' }).click(),
+  上一頁: p => p.goBack(),
+}
+for (const [name, leave] of Object.entries(LEAVES)) for (const kind of ['表上未存檔', '抽屜未套用'] as const) {
+  test(`${name}離開工時表頁，${kind}：先問；取消留在原處、修改還在，確定才離開`, async ({ page }) => {
+    const a = api({ rows: [row('r1', 10)], drafts: [draft('d1')] })
+    const d = dialogs(page)
+    await install(page, a)
+    await page.goto('/users')
+    await page.evaluate(ws => { history.pushState(null, '', `/cases/${ws}/step/4`); dispatchEvent(new PopStateEvent('popstate')) }, WS)
+    if (kind === '表上未存檔') {
+      await openSection(page, 'table')
+      await page.getByTestId('row-freq').fill('3')
+      await expect(page.getByTestId('ws-unsaved')).toBeVisible()
+    } else {
+      await page.getByTestId('draft-edit').click()
+      await drawerOf(page).getByTestId('summary-freq').fill('3')
+      await expect(drawerOf(page).getByTestId('drawer-apply')).toBeEnabled()
+    }
+    await leave(page)
+    await expect.poll(() => d.seen).toEqual([kind === '表上未存檔' ? zhTW.cases.page.unsavedConfirm : zhTW.workbench.drawer.discardConfirm])
+    await expect.poll(() => new URL(page.url()).pathname).toBe(`/cases/${WS}/step/4`)
+    await expect(kind === '表上未存檔' ? page.getByTestId('row-freq') : drawerOf(page).getByTestId('summary-freq')).toHaveValue('3')
+    d.answer.ok = true
+    await leave(page)
+    await expect(page.getByTestId('case-context-bar')).toHaveCount(0)
+    expect(d.seen).toHaveLength(2)
+  })
+}
+
+test('沒有修改就直接離開，不問', async ({ page }) => {
+  const d = dialogs(page)
+  await openDrawer(page, api({ drafts: [draft('d1')] }), 'draft-edit')
+  await nav(page, /首頁/).click()
+  await expect(page.getByTestId('case-context-bar')).toHaveCount(0)
+  expect(d.seen).toEqual([])
+})
+
+for (const edit of ['draft-edit', 'work-edit'] as const) {
+  test(`抽屜（${edit === 'draft-edit' ? '草稿' : '已寫入的列'}）有沒套用的修改：確認全部先擋並說明是哪一列；關掉抽屜就能寫入`, async ({ page }) => {
+    const a = api({ rows: [row('r1', 10)], drafts: [draft('d1')] })
+    const d = dialogs(page, true)
+    const drawer = await openDrawer(page, a, edit)
+    await drawer.getByTestId('summary-freq').fill('3')
+    await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+    await page.getByTestId('draft-confirm-all').click()
+    await expect(page.getByTestId('draft-msg')).toContainText(`第 ${edit === 'draft-edit' ? 2 : 1} 列在右側有還沒套用的修改`)
+    expect([a.confirmed.length, d.seen.length]).toEqual([0, 0])
+    await drawer.getByTestId('drawer-cancel').click()
+    await page.getByTestId('draft-confirm-all').click()
+    await expect.poll(() => a.confirmed.length).toBe(1)
+  })
+}
+
+// ── 第 8 項：次數輸入 ──────────────────────────────────────────
+
+for (const edit of ['draft-edit', 'work-edit'] as const) {
+  test(`次數輸入（${edit === 'draft-edit' ? '草稿' : '已寫入的列'}抽屜）：負數、0、空白、太大都擋並說明，不自動改成 1；小數可以用`, async ({ page }) => {
+    const a = api({ rows: [row('r1', 10)], drafts: [draft('d1')] })
+    const drawer = await openDrawer(page, a, edit)
+    const input = drawer.getByTestId('summary-freq')
+    for (const bad of ['-2', '0', '', '10001', '1.2345']) {
+      await input.fill(bad)
+      await expect(input).toHaveValue(bad)
+      await expect(drawer.getByTestId('summary-freq-error')).toContainText('次數要大於 0')
+      await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+    }
+    await input.fill('1.5')
+    await expect(drawer.getByTestId('summary-freq-error')).toHaveCount(0)
+    await drawer.getByTestId('drawer-apply').click()
+    if (edit === 'draft-edit') await expect.poll(() => (a.patched[0]?.content as Json | undefined)?.frequency).toBe(1.5)
+    else await expect(page.getByTestId('work-tmu').first()).toHaveText('單次 10 TMU × 1.5 次＝小計 15 TMU')
+  })
+}
+
+test('次數輸入（工時表）：不能用的次數儲存時擋下並說明第幾列；改好才送出', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10), row('r2', 10)] })
+  await open(page, a, 4)
+  await openSection(page, 'table')
+  const input = page.getByTestId('row-freq').nth(1)
+  const save = page.getByRole('button', { name: '儲存', exact: true })
+  await input.fill('-3')
+  await expect(page.getByTestId('row-freq-error')).toBeVisible()
+  await expect(page.getByTestId('row-subtotal').nth(1)).toHaveText('—')
+  await expect(page.getByText(/合計 — TMU/)).toBeVisible()
+  await save.click()
+  await expect(page.getByText('第 2 列的次數不能用（要大於 0、不超過 10000，小數最多三位）')).toBeVisible()
+  expect(a.saved).toHaveLength(0)
+  await input.fill('2.5')
+  await save.click()
+  await expect.poll(() => a.saved.length).toBe(1)
+  expect((a.saved[0].rows as Json[]).map(r => r.frequency)).toEqual([1, 2.5])
+})
+
+test('手動新增：次數不能用時「加入」停用', async ({ page }) => {
+  await open(page, api(), 2)
+  await expect(page.getByTestId('editor-add')).toBeEnabled()
+  await page.getByTestId('summary-freq').fill('0')
+  await expect(page.getByTestId('editor-add')).toBeDisabled()
+})
+
+// ── 第 10、11、12 項 ──────────────────────────────────────────
+
+test('伸手距離填負數：說明不能填，改成正數就消失', async ({ page }) => {
+  const drawer = await openDrawer(page, api({ drafts: [draft('d1')] }), 'draft-edit')
+  await drawer.getByTestId('flow-item-A1').getByRole('button').first().click()
+  await page.getByTestId('a-distance-cm-input').fill('-5')
+  await expect(page.getByTestId('a-distance-negative')).toHaveText(zhTW.workbench.aDistance.negative)
+  await page.getByTestId('a-distance-cm-input').fill('4')
+  await expect(page.getByTestId('a-distance-negative')).toHaveCount(0)
+})
+
+test('草稿抽屜：試算失敗時說明原因（已翻譯），算得出來就消失', async ({ page }) => {
+  const a = api({ drafts: [draft('d1')], calc: c => ((c.a0 as Json).reach_cm === 5 ? null : 10) })
+  const drawer = await openDrawer(page, a, 'draft-edit')
+  const pick = async (tmu: number) => {
+    await drawer.getByTestId('flow-item-A1').getByRole('button').first().click()
+    await page.getByTestId(`a-distance-row-${tmu}`).click()
+    await page.locator('[data-slot-modal]').getByRole('button', { name: '✕' }).click()
+  }
+  await pick(1)
+  await expect(drawer.getByTestId('drawer-calc-error')).toHaveText(zhTW.workbench.drawer.calcFailed.replace('{{reason}}', errorsZh.M_DISTANCE_RANGE as string))
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+  await pick(6)
+  await expect(drawer.getByTestId('drawer-calc-error')).toHaveCount(0)
+})
+
+test('距離有值、只是狀態沒標：不寫「缺移動距離」', async ({ page }) => {
+  const miss = (detail: Json): Json => ({ code: 'distance_missing', severity: 'block', field: 'distance_status', detail })
+  const a = api({ rows: [row('r1', 10, { distance_status: null }), row('r2', 10, { distance_status: null })], issues: { r1: [miss({ reason: 'not_marked' })], r2: [miss({})] } })
+  await open(page, a, 4)
+  await expect(page.getByTestId('work-issue-distance_missing')).toHaveText(['距離狀態未標示', '缺移動距離'])
+})
+
+// ── 複查後補的 ─────────────────────────────────────────────
+
+test('抽屜改到一半，從表上刪掉那一列：離開只問一次「有未存檔」，不再問抽屜', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10), row('r2', 10)] })
+  const d = dialogs(page, true)
+  const drawer = await openDrawer(page, a, 'work-edit')
+  await drawer.getByTestId('summary-freq').fill('3')
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  await openSection(page, 'table')
+  await page.getByTestId('row-freq').first().locator('xpath=ancestor::tr').getByRole('button').last().click()
+  await expect(page.getByTestId('row-freq')).toHaveCount(1)
+  d.seen.length = 0
+  await nav(page, /首頁/).click()
+  await expect(page.getByTestId('case-context-bar')).toHaveCount(0)
+  expect(d.seen).toEqual([zhTW.cases.page.unsavedConfirm])
+})
+
+test('抽屜正在改的草稿被刪掉：離開不問', async ({ page }) => {
+  const a = api({ drafts: [draft('d1'), draft('d2')] })
+  const d = dialogs(page, true)
+  const drawer = await openDrawer(page, a, 'draft-edit')
+  await drawer.getByTestId('summary-freq').fill('3')
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  a.drafts = a.drafts.slice(1)  // 刪除成功後清單重讀
+  await page.route('**/api/v2/worksheet-drafts/d1', r => (r.request().method() === 'DELETE' ? r.fulfill({ status: 204, body: '' }) : r.fallback()))
+  await page.getByTestId('draft-row').first().getByRole('button', { name: '刪除' }).click()
+  await expect(page.getByTestId('draft-row')).toHaveCount(1)
+  await expect(drawerOf(page)).toHaveCount(0)
+  d.seen.length = 0
+  await nav(page, /首頁/).click()
+  await expect(page.getByTestId('case-context-bar')).toHaveCount(0)
+  expect(d.seen).toEqual([])
+})
+
+test('切到另一份還沒載入或找不到的工時表：離開不說「有未存檔」', async ({ page }) => {
+  const d = dialogs(page)
+  await open(page, api({ rows: [row('r1', 10)] }), 4)
+  await openSection(page, 'table')
+  await expect(page.getByTestId('row-freq')).toHaveCount(1)
+  const OTHER = '99999999-0000-0000-0000-000000000000'
+  let release = () => {}
+  const held = new Promise<void>(r => { release = r })
+  await page.route(`**/api/v2/worksheets/${OTHER}**`, async r => { await held; await json(r, { error: { code: 'NOT_FOUND', message: 'x', detail: {} } }, 404) })
+  const go = (path: string) => page.evaluate(x => { history.pushState(null, '', x); dispatchEvent(new PopStateEvent('popstate')) }, path)
+  await go(`/cases/${OTHER}/step/4`)
+  await expect(page.getByTestId('row-freq')).toHaveCount(0)
+  await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
+  await nav(page, /首頁/).click()
+  await expect(page.getByTestId('case-context-bar')).toHaveCount(0)
+  await go(`/cases/${OTHER}/step/4`)
+  release()
+  await expect(page.getByTestId('ws-not-found')).toBeVisible()
+  await nav(page, /首頁/).click()
+  await expect(page.getByTestId('ws-not-found')).toHaveCount(0)
+  expect(d.seen).toEqual([])
+})
+
+test('抽屜有沒套用的修改：按「核准」先擋並說明是哪一列；關掉抽屜就能核准', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10), row('r2', 10)] })
+  await page.setViewportSize({ width: 1920, height: 1000 })  // 窄畫面時抽屜蓋住步驟 6 的分頁
+  const d = dialogs(page, true)
+  await open(page, a, 4)
+  await page.getByTestId('work-edit').nth(1).click()
+  const drawer = drawerOf(page)
+  await drawer.getByTestId('summary-freq').fill('3')
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  await page.getByTestId('ws-step-6').click()
+  await page.getByTestId('step4-approve').click()
+  await expect(page.getByTestId('approve-drawer-pending')).toContainText('第 2 列在右側有還沒套用的修改')
+  expect([a.published, d.seen.length]).toEqual([0, 0])
+  await drawer.getByTestId('drawer-cancel').click()
+  await expect(page.getByTestId('approve-drawer-pending')).toHaveCount(0)  // 不必再按一次核准
+  await page.getByTestId('step4-approve').click()
+  await expect.poll(() => a.published).toBe(1)
+})
+
+test('抽屜擋住核准的提示：在抽屜按「套用」後也會消失；再改到一半不會自己跳出來', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10), row('r2', 10)] })
+  await page.setViewportSize({ width: 1920, height: 1000 })
+  await open(page, a, 4)
+  await page.getByTestId('work-edit').nth(1).click()
+  const drawer = drawerOf(page)
+  await drawer.getByTestId('summary-freq').fill('3')
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  await page.getByTestId('ws-step-6').click()
+  await page.getByTestId('step4-approve').click()
+  await expect(page.getByTestId('approve-drawer-pending')).toBeVisible()
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(page.getByTestId('approve-drawer-pending')).toHaveCount(0)
+  await drawer.getByTestId('summary-freq').fill('4')
+  await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+  await expect(page.getByTestId('approve-drawer-pending')).toHaveCount(0)
+})
+
+test('抽屜並列單次／次數／小計；SIMO 的小計是 0；超過上限的舊列照乘', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10, { frequency: 3 }), row('r2', 10, { frequency: 3, simo_group_id: 'S' }), row('r3', 10, { frequency: 20000 })] })
+  const drawer = await openDrawer(page, a, 'work-edit')
+  await expect(drawer.getByTestId('summary-bar')).toContainText(/單次 TMU.*次數（這一句做幾次）.*小計 TMU/s)
+  await expect(drawer.getByTestId('summary-subtotal')).toHaveText('30')
+  await page.getByTestId('work-edit').nth(1).click()
+  await expect(drawer.getByTestId('summary-subtotal')).toHaveText('0')
+  await openSection(page, 'table')
+  await expect(page.getByTestId('row-subtotal')).toHaveText(['30', '0', '200000'])
+  await expect(page.getByText(/合計 200030 TMU/)).toBeVisible()
+})
+
+test('作業分組的合計：有次數不能用的列就顯示「—」', async ({ page }) => {
+  await open(page, api({ rows: [row('r1', 10), row('r2', 10)] }), 4)
+  await openSection(page, 'table')
+  for (const i of [0, 1]) await page.getByTestId('row-freq').nth(i).locator('xpath=ancestor::tr').getByRole('checkbox').first().check()
+  await page.getByPlaceholder(zhTW.workbench.wiEditor.wiNamePlaceholder).fill('上料')
+  await page.getByRole('button', { name: zhTW.workbench.wiEditor.addToWi }).click()
+  await openSection(page, 'outline')
+  const outline = page.getByTestId('section-outline')
+  await expect(outline).toContainText('20.0 TMU')
+  await page.getByTestId('row-freq').first().fill('0')
+  await expect(outline).toContainText('— TMU')
+})
+
+test('區域對不上的訊息：英文單數與複數、不把原因說死', async () => {
+  expect(en.cases.detail.distanceOutdatedRows_one).toContain('{{count}} row needs')
+  expect(errorsZh.DISTANCE_OUTDATED).toContain('例如')
+  for (const r of [zhTW, en]) expect(`${r.cases.step4.noStation}${r.cases.step4.unzoned}`).not.toMatch(/仍可核准|can still approve/)
+  for (const code of ['X_SECONDS_REQUIRED', 'A_NEGATIVE', 'A_RETURN_COMPONENT'] as const) expect(errorsZh[code]).toBeTruthy()
+})

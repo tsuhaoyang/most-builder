@@ -7,6 +7,7 @@ import { ApiError } from '../../shared/api/client'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { useWiStore, levelSnapshot } from '../wi-workbench/store'
 import { useRowNarr } from '../wi-workbench/useRowNarr'
+import { badFrequencyRows, MAX_FREQUENCY } from '../wi-workbench/frequency'
 import { buildSaveBody } from '../wi-workbench/savePayload'
 import { useSaveWorkspace } from '../wi-workbench/useSaveWorkspace'
 import { useLevelStore } from './store'
@@ -245,6 +246,8 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
     try {
       const wi = useWiStore.getState()
       const tableUnsaved = wi.dirty || (wi.levelBaseline !== null && wi.levelBaseline !== levelSnapshot())
+      const bad = tableUnsaved ? badFrequencyRows(wi.rows) : []
+      if (bad.length) { setSaveErr(t('workbench.frequencyRows', { list: bad.join(t('workbench.drafts.listSep')), max: MAX_FREQUENCY })); return }
       if (tableUnsaved) await saveWorksheetFirst()
       const ps = usePrecedenceStore.getState()
       // 舊的排（level）的工時表：就算沒改任何線，按儲存也是「改用新方式」（換算不出線時不自動轉，免得把排資料清成空的）

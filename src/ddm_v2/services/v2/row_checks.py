@@ -45,6 +45,7 @@ from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion
 from ddm_v2.models.v2.zone import SkuObjectZone
 from ddm_v2.services.v2 import distance_service as dist
 from ddm_v2.services.v2 import object_count_plan as ocp
+from ddm_v2.services.v2.no_distance import distances
 
 Severity = Literal["block", "auto", "hint"]
 RowKind = Literal["draft", "row"]
@@ -389,6 +390,13 @@ class NameFragment:
         return Issue(self.code, self.severity, f"{next(iter(left))}_vocab_id", {"fragments": left}) if left else None
 
 
+def _has_distances(row: RowView) -> bool:
+    """距離有值，只是狀態還沒標：不可以說「缺距離」。草稿有任何一格是 0（多半是算不出來）就還是缺。"""
+    cycle = row.content.get("cycle") or {}
+    filled = [any(distances(s, cycle.get(s)) or ()) for s in ("a0", "m3" if row.seq == "CM" else "a3", "a6")]
+    return any(filled) if row.kind == "row" else all(filled)
+
+
 class DistanceMissing:
     code, severity = "distance_missing", "block"
 
@@ -409,7 +417,7 @@ class DistanceMissing:
         if row.seq == "GM" and row.has_location() and row.vocab("to_vocab_id") is None:
             # 句子沒寫「到哪裡」（AI 推定的位置不採用，ADR-043 D4）：打開「到哪裡」讓人補
             return Issue(self.code, self.severity, "to_vocab_id", {"reason": "to_missing"})
-        return Issue(self.code, self.severity, "distance_status")
+        return Issue(self.code, self.severity, "distance_status", {"reason": "not_marked"} if _has_distances(row) else {})
 
 
 class ComputeStale:

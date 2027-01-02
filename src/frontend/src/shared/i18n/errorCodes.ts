@@ -52,6 +52,7 @@ export const ERROR_CODES = [
   'LEVEL_VALIDATION_REQUIRED',
   // 距離完成檢查（ADR-038 D6）
   'DISTANCE_STATUS_MISSING',
+  'DISTANCE_OUTDATED',
   // 版本流轉（BL-ENG-25）
   'WORKSHEET_NOT_LATEST',
   'WORKSHEET_EMPTY',
@@ -118,6 +119,9 @@ export const ERROR_CODES = [
   'LB_NOT_CONFIGURED',
 ] as const
 
+/** 引擎試算的錯誤碼（不在 registry.py，隨 422 帶出）中，畫面會直接顯示、有翻譯的。 */
+export const ENGINE_CODES = ['M_DISTANCE_RANGE', 'X_SECONDS_REQUIRED', 'A_NEGATIVE', 'A_RETURN_COMPONENT'] as const
+
 export type ErrorCode = (typeof ERROR_CODES)[number]
 
 /**
@@ -130,5 +134,5 @@ export type ErrorCode = (typeof ERROR_CODES)[number]
  * 缺 key 或多 key 會讓 tsc 報錯。
  */
 export type ErrorCatalog = {
-  [K in ErrorCode]: string | Record<string, string>
+  [K in ErrorCode | (typeof ENGINE_CODES)[number]]: string | Record<string, string>
 }

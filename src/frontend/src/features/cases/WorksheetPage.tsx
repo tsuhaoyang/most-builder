@@ -3,10 +3,11 @@
 // 步驟可自由切換（不是精靈）；每頁底部有「下一步」，分頁標題旁顯示該步是否完成。
 // 步驟 1–4 由 WiWorkbench 畫（切到 5／6 時 WiWorkbench 仍掛著，表上的未存檔修改與編輯器內容不會消失；
 // 重新掛載的 Level 也不會用伺服器資料蓋掉未存檔修改，見 useWorksheetWorkspace）。
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
+import { pendingLeave, useLeaveAsk } from '../../shared/leaveGuard'
 import { useWiStore } from '../wi-workbench/store'
 import { isDistanceUnmarked } from '../wi-workbench/drafts/logic'
 import { useLevelStore } from '../level-system/store'
@@ -14,7 +15,7 @@ import { usePrecedenceStore } from '../level-system/precedenceStore'
 import { useWorksheet } from '../wi-workbench/api'
 import { ApiError } from '../../shared/api/client'
 import { useDraftObjects, useDrafts } from '../wi-workbench/drafts/api'
-import { useWorksheetLayout, useWorksheetLayouts, useWorksheetObjects } from '../wi-workbench/distance/api'
+import { unzonedObjects, useWorksheetLayout, useWorksheetLayouts, useWorksheetObjects } from '../wi-workbench/distance/api'
 import { useWorkRows } from '../wi-workbench/drafts/workRowsApi'
 import { canEdit, useMe } from '../../shared/auth/useMe'
 import { WiWorkbench } from '../wi-workbench/WiWorkbench'
@@ -47,7 +48,7 @@ function useProgress(ws: string) {
   // 沒有草稿物件時改看已寫入列的物件：手不歸區；零件只有當目標物（去它放的地方拿）才要歸區
   const wsList = Array.isArray(wsObjs?.objects) ? wsObjs!.objects.filter((o) => o.kind !== 'hand') : null
   const useWs = (objList?.length ?? 0) === 0 && wsList != null && wsList.length > 0
-  const wsUnzoned = (wsList ?? []).filter((o) => !o.zone_id && (o.kind !== 'part' || o.roles.includes('object'))).length
+  const wsUnzoned = unzonedObjects(wsList ?? []).length
   const unzoned = useWs ? wsUnzoned : draftUnzoned
   const objectTotal = useWs ? wsList!.length : (objList?.length ?? 0)
   const workItems = Array.isArray(work?.items) ? work!.items : null
@@ -148,11 +149,12 @@ export function WorksheetPage() {
   // 離開工時表頁（使用者已確認放棄修改）→ 下次打開一定從伺服器重讀，不讓放棄的修改復活。
   // 切步驟不會卸載本頁，所以不影響「切步驟不遺失未存檔修改」。
   useEffect(() => () => { useWiStore.setState({ loadedWsId: null }); usePrecedenceStore.getState().reset() }, [])
+  useLeaveAsk(useCallback(() => (useWiStore.getState().hasUnsaved() ? t('cases.page.unsavedConfirm') : null), [t]))
   // 重新整理／關閉分頁前提醒（網址路由後重新整理會停留原處，更該擋掉不小心丟修改）
   // listener 一直掛著，handler 內才讀 store（避免依賴 render 時的快照）
   useEffect(() => {
     const h = (e: BeforeUnloadEvent) => {
-      if (!useWiStore.getState().hasUnsaved()) return
+      if (!pendingLeave().length) return
       e.preventDefault()
       e.returnValue = ''
     }
@@ -180,10 +182,7 @@ export function WorksheetPage() {
   const showSaveAs = p.locked
   const canSaveAs = canEdit(me) && !!layoutQ.data?.sku_id
 
-  const goList = () => {
-    if (useWiStore.getState().hasUnsaved() && !window.confirm(t('cases.page.unsavedConfirm'))) return
-    window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'case' }))
-  }
+  const goList = () => window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'case' }))  // 要不要先問由 App 的 goTab 管
   const label = (s: WorksheetStep) => t(`cases.page.step${s}`)
 
   if (notFound) {

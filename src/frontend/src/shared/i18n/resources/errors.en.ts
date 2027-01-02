@@ -81,6 +81,11 @@ const errorsEn: ErrorCatalog = {
   WORKSHEET_EMPTY: 'The worksheet has no actions yet, so it cannot be approved. Enter actions in step 2 and write them to the worksheet in step 4 first',
   WORKSHEET_NOT_LATEST: 'This is not the latest version of its line; only the latest ({{latest_version_no}}) can be approved',
   DISTANCE_STATUS_MISSING: 'Some actions have no distance status yet, so it cannot be approved. Go to step 4 "Distance" to fix them',
+  DISTANCE_OUTDATED: 'Some rows keep a distance that no longer matches the current station layout (for example an object area, the layout version or the default fixture changed and the row was not recomputed), so it cannot be approved. In step 4 "Distance", press "Compute distances" and apply, or check the value and mark it "Manual"',
+  M_DISTANCE_RANGE: 'The distance of this motion is beyond the limit of the time table. Check whether it was entered wrongly; if it is right, ask the IE to decide',
+  X_SECONDS_REQUIRED: 'The selected process time (X) needs its seconds, above 0',
+  A_NEGATIVE: 'A distance or an angle cannot be negative',
+  A_RETURN_COMPONENT: 'The return only counts the reach distance; it cannot have a twist angle or steps',
   // ── Candidate objects (ADR-040 D2) ──────────────────────────────────────
   VOCAB_CANDIDATE_OTHER_SKU: 'A row uses a candidate object from another SKU; pick the object again',
   VOCAB_MERGE_INVALID: 'A candidate can only be merged into an approved term of a compatible kind (parts and places with each other; tools only with tools; hands only with hands)',

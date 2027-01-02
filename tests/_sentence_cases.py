@@ -230,13 +230,13 @@ CASES: tuple[Case, ...] = (
     _c("Pick up a dozen screws at a time", "P screws", 0, "1", "0"),
     _c("Pick up 4 to 6 long black screws at once", "P screws", 0, "1", "0"),
     _c("一次拿一個螺絲", "P 螺絲", 0, "1"),
-    _c("一次拿一個螺絲放到 4 個孔", "P 螺絲/D 螺絲", 0, "1 1", to="4 個孔"),
+    _c("一次拿一個螺絲放到 4 個孔", "P 螺絲/D 螺絲", 0, "1 1", "0", to="4 個孔"),
     _c("一次拿起 1 個螺絲", "P 螺絲", 0, "1"),
     _c("Pick up one screw at a time", "P screws", 0, "1"),
 
-    # ── 沒寫「一次」：不提示（維持原規則）──
-    _c("Pick up 6 labels", "P labels", 0, "1"),
-    _c("Install 12 DIMMs", "D DIMMs", 0, "1"),
+    # ── 沒寫「一次」：不給採用，請人確認次數（2027-01-02 裁決第 2 題）；次數已經對的不提醒 ──
+    _c("Pick up 6 labels", "P labels", 0, "1", "0"),
+    _c("Install 12 DIMMs", "D DIMMs", 0, "1", "0"),
     _c("拿 5 個螺絲", "P 螺絲", 0, "5", excel=5),
 
     # ── 名稱說的是數量、範圍、全部或其餘：不能拿來看懂句子 ──

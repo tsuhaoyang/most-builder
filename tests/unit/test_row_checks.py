@@ -51,6 +51,21 @@ def test_distance_missing_only_when_everything_is_zoned():
     assert codes(_draft(content={"distance_status": "manual"}), _ctx()) == []
 
 
+def test_a_row_with_distances_is_not_said_to_lack_them():
+    """取消「此動作無距離」後距離回來、狀態還沒標：原因是 not_marked，畫面不可以寫「缺移動距離」。"""
+    full = {"seq": "GM", "a0": {"reach_cm": 30}, "a3": {"reach_cm": 20}, "a6": {"reach_cm": 10}}
+    part = {**full, "a3": {"reach_cm": 0, "foot_cm": 0}}
+    press = {"seq": "CM", "a0": {"reach_cm": 30}, "m3": {"m_components": [{"verb_code": "m_push", "distance_cm": 5}]}, "a6": {"reach_cm": 1}}
+
+    def reason(kind: str, cycle: dict) -> object:
+        (issue,) = rc.checks(rc.RowView(id=uuid.uuid4(), kind=kind, status="written", content={"hand": "RH", "cycle": cycle}), _ctx())  # type: ignore[arg-type]
+        assert (issue.code, issue.field, issue.severity) == ("distance_missing", "distance_status", "block"), "照樣擋"
+        return issue.detail.get("reason")
+
+    assert [reason("row", c) for c in (full, part, press, {"seq": "GM"})] == ["not_marked", "not_marked", "not_marked", None]
+    assert [reason("draft", c) for c in (full, part, press, {"seq": "GM"})] == ["not_marked", None, "not_marked", None]
+
+
 def test_worksheet_rows_skip_distance_and_zoning_when_not_required():
     row = rc.RowView(id=uuid.uuid4(), kind="row", status="written", content={})
     assert codes(row, _ctx(required=False)) == []

@@ -4,7 +4,7 @@
 // CM＝使用手｜從哪裡｜A1｜B1｜G｜目標物｜元件｜M｜到哪裡｜X｜I｜A3。
 // （Howard 2026-12-11：CM 只要「從哪裡／到哪裡」兩個位置；X、I 發生在「到哪裡」，舊版另一欄「哪裡」拿掉）
 // 格位內容由呼叫端（WiWorkbench）的格位視窗編輯（含 DSX 建議距離），這裡只負責排版、詞彙選擇與摘要。
-// 前端不算 TMU：tmu／tech 由後端 calculate 傳入；有效 TMU＝tmu×頻率只是顯示用乘法。
+// 前端不算 TMU：tmu／tech 由後端 calculate 傳入；小計＝單次×次數只是顯示用乘法，SIMO 為 0。
 import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PickerDialog, type PickerOption } from '../../../shared/ui/PickerDialog'
@@ -12,6 +12,8 @@ import { TMU_SEC } from '../../../shared/config'
 import { migrateSeqState, type CycleState } from '../cycle'
 import type { Vocab } from '../api'
 import { FIELD_KINDS, type VocabKind } from '../../../shared/vocab/kinds'
+import { subtotalTmu } from '../frequency'
+import { FrequencyInput } from './FrequencyInput'
 
 export type SlotKey = 'a0' | 'b1' | 'g' | 'a3' | 'b4' | 'p' | 'm' | 'x' | 'i' | 'a6'
 type NvKey = 'obj' | 'from' | 'to' | 'component' | 'where'
@@ -115,7 +117,7 @@ export function FlowRow({
   const vopts = (field: string) => byField.get(field) ?? EMPTY
   const pickNv = (nvKey: NvKey, id: string) => setCur((c) => ({ ...c, nv: { ...c.nv, [nvKey]: id } }))
 
-  const effTmu = tmu != null ? Math.round(tmu * (cur.freq || 1) * 1000) / 1000 : null
+  const effTmu = subtotalTmu(tmu, cur.freq, null)
   const isSimo = (cur.simoGroup || '').trim() !== ''
   const summary: Array<{ label: string; node: ReactNode; wide?: boolean }> = [
     { label: t('workbench.summary.seq'),
@@ -123,14 +125,11 @@ export function FlowRow({
     { label: t('workbench.summary.hand'), node: <span>{t(handKey(cur.handCode))}</span> },
     { label: t('workbench.summary.baseTmu'), node: <b className="text-base text-[#1a73e8]" data-testid="summary-base-tmu">{tmu ?? '—'}</b> },
     { label: t('workbench.summary.frequency'),
-      node: <input type="number" min={1} className="border rounded w-14 px-1 py-0 text-sm" value={cur.freq}
-        data-testid="summary-freq" onChange={(e) => set({ freq: parseInt(e.target.value) || 1 })} /> },
-    { label: t('workbench.summary.effTmu'), node: <b className="text-base text-red-600">{effTmu ?? '—'}</b> },
+      node: <FrequencyInput value={cur.freq} onChange={(freq) => set({ freq })} className="border rounded w-16 px-1 py-0 text-sm" testId="summary-freq" /> },
+    { label: t('workbench.summary.subtotal'), node: <b className="text-base text-red-600" data-testid="summary-subtotal">{subtotalTmu(tmu, cur.freq, cur.simoGroup) ?? '—'}</b> },
     { label: t('workbench.summary.ctSeconds'), node: <span>{effTmu != null ? (effTmu * TMU_SEC).toFixed(3) : '—'}</span> },
     { label: t('workbench.summary.simo'),
       node: <span className={isSimo ? 'text-orange-600 font-bold' : ''}>{isSimo ? t('workbench.summary.simoYes') : t('workbench.summary.simoNo')}</span> },
-    { label: t('workbench.summary.includedTotal'),
-      node: effTmu == null ? <span>—</span> : isSimo ? <span className="line-through text-slate-400">0</span> : <span>{effTmu}</span> },
     { label: t('workbench.summary.miSentence'), node: <span className="text-xs text-slate-600" data-testid="summary-mi">{miSentence || '—'}</span>, wide: true },
   ]
 
@@ -170,6 +169,8 @@ export function FlowRow({
     </div>
   )
 
+  // 距離格在所有畫面都叫「取得／移動／返回」，不用編號（2027-01-02 裁決第 4 題）；其他格照舊
+  const keyOf = (it: SlotItem) => (it.slotKey === 'a0' || it.slotKey === 'a3' || it.slotKey === 'a6' ? t(`workbench.distance.slot.${it.slotKey}`) : it.key)
   const slotBlock = (it: SlotItem) => {
     const clr = SLOT_COLORS[it.param] ?? SLOT_COLORS.A
     const st = byKey.get(it.slotKey) ?? { isFilled: false, abbrev: '—' }
@@ -179,9 +180,9 @@ export function FlowRow({
           className={`relative flex min-h-[82px] min-w-[84px] max-w-[120px] flex-col overflow-hidden rounded-md border-2 cursor-pointer
             select-none text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md active:scale-95 ${st.isFilled ? clr.filled : clr.empty}`}>
           <span className={`flex items-center justify-between px-2 py-1 text-[10px] font-semibold leading-none ${clr.strip}`}>
-            <span data-testid="slot-key">{it.key}</span>
+            <span data-testid="slot-key">{keyOf(it)}</span>
             {st.isFilled && (
-              <span role="button" aria-label={t('workbench.slot.clearAria', { key: it.key })}
+              <span role="button" aria-label={t('workbench.slot.clearAria', { key: keyOf(it) })}
                 className="rounded px-1 text-[10px] leading-none text-white/90 hover:bg-black/10"
                 onClick={(e) => { e.preventDefault(); e.stopPropagation(); onClearSlot(it.slotKey) }}>✕</span>
             )}

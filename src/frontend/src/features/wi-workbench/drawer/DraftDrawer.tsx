@@ -6,12 +6,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
+import { useLeaveAsk } from '../../../shared/leaveGuard'
 import { useActiveRuleSet } from '../../../shared/api/useActiveRuleSet'
 import { useRuleSetOptions, useVocab } from '../api'
 import { buildPayload, clearedDistances, defaultCycle, distancesOf, payloadToState, zeroDistance, zeroPayloadDistance } from '../cycle'
 import { isPatchingDraft, useComputingDistances, usePatchDraft, usePatchingDraft, useDrafts, type WiDraft, type WiDraftContent } from '../drafts/api'
 import { useReviewRow, useWorkRows } from '../drafts/workRowsApi'
 import { canMarkNoDistance, clearedByMark, contentOf, editorContent, editorWouldSimplify, sameCycle } from '../drafts/logic'
+import { frequencyOk } from '../frequency'
 import { ClearedNote } from '../distance/ClearedNote'
 import { CycleEditor } from '../editor/CycleEditor'
 import { RowDrawer } from './RowDrawer'
@@ -45,13 +47,11 @@ export interface DraftDrawerProps {
   editable: boolean
   onNavigate: (id: string) => void
   onClose: () => void
-  /** 給呼叫端一個函式：離開這一列前要先問的話（沒有未套用的修改就是 null）；從表上點別列「編輯」時由呼叫端問 */
-  onLeaveAskChange?: (ask: () => string | null) => void
   /** 送出失敗，但使用者已經換到別列或關掉抽屜：由外層顯示 */
   onApplyFailed: (failure: { id: string; position: string; reason: string }) => void
 }
 
-export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate, onClose, onLeaveAskChange, onApplyFailed }: DraftDrawerProps) {
+export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate, onClose, onApplyFailed }: DraftDrawerProps) {
   const { t, i18n } = useTranslation()
   const active = useActiveRuleSet()
   const { data: opts } = useRuleSetOptions(active.data?.code)
@@ -71,6 +71,7 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   const distance = form?.distance ?? ''
   const computing = useComputingDistances(worksheetId)
   const [tmu, setTmu] = useState<number | null>(null)
+  const [calcError, setCalcError] = useState<unknown>(null)
   const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
   // 送出的結果只在還停在那一列時顯示；已經換列或關掉抽屜時，失敗要由外層說（送出期間可以離開）
   const position = String(workRows?.items.find(r => r.id === draftId)?.position ?? '?')
@@ -87,7 +88,7 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   // 沒動格位就不必等試算（內容原封保留）；動了格位要等這一次的結果，不能用上一次的
   const payload = opts ? buildPayload(cur, opts.code) : null
   const payloadKey = JSON.stringify(payload)
-  useEffect(() => { setTmu(null) }, [payloadKey])
+  useEffect(() => { setTmu(null); setCalcError(null) }, [payloadKey])
   // 標「無距離」清成 0 不算改格位：不必等試算，編輯器放不下的內容也不會被簡化
   const noDistance = distance === 'not_applicable'
   const roundTrip = opts && latest ? buildPayload(noDistance || distancesSeen ? zeroDistance(latest.cur) : latest.cur, opts.code) : undefined
@@ -95,15 +96,17 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
     ? clearedDistances({ ...clearedByMark(draft), ...clearedDistances(hidden && opts ? distancesOf(buildPayload(hidden, opts.code)) : null, {}) }, distancesOf(payload)) : {}
   const cycleChanged = !!payload && !sameCycle(payload, roundTrip)
   // 要離開的當下才判斷送出了沒：按「套用」的同一瞬間就離開，畫面還沒更新，不能說成「要放棄」
-  const ask = useCallback(() => (!dirty ? null
-    : t(isPatchingDraft(qc, worksheetId, draftId) ? 'workbench.drawer.leaveSavingConfirm' : 'workbench.drawer.discardConfirm')), [dirty, qc, worksheetId, draftId, t])
-  useEffect(() => { onLeaveAskChange?.(ask) }, [ask, onLeaveAskChange])
+  const gone = !draft  // 已經刪掉：沒有東西可以套用，不必問
+  const ask = useCallback(() => (!dirty || gone ? null
+    : t(isPatchingDraft(qc, worksheetId, draftId) ? 'workbench.drawer.leaveSavingConfirm' : 'workbench.drawer.discardConfirm')), [dirty, gone, qc, worksheetId, draftId, t])
+  useLeaveAsk(ask, draftId)
 
   const committed = draft?.status === 'committed'
   const canEdit = editable && !committed
   // 重算距離時（含清單重讀完成前）手上的內容是舊的，先不能套用；重讀失敗也一樣
   const waiting = computing || isRefetchError
-  const canApply = canEdit && !saving && (tmu != null || !cycleChanged) && dirty && !conflicts.length && !waiting
+  const canApply = canEdit && !saving && (tmu != null || !cycleChanged) && dirty && !conflicts.length && !waiting && frequencyOk(cur.freq)
+  const cannotApply = calcError && dirty && cycleChanged ? t('workbench.drawer.calcFailed', { reason: resolveErrorMessage(calcError, i18n) }) : null
 
   // 只在畫面上還在、未寫入的列之間切換（點開後才被刪掉或寫入的跳過）
   const existing = new Set((data?.items ?? []).filter(d => d.status !== 'committed').map(d => d.id))
@@ -176,7 +179,7 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
         </div>
       )}
       <CycleEditor cur={cur} setCur={setCur} opts={opts} vocab={vocab} editable={canEdit}
-        onTmu={v => setTmu(v)} />
+        onTmu={(v, _tech, e) => { setTmu(v); setCalcError(e ?? null) }} />
       <div className="flex flex-wrap items-center gap-3 border-t pt-2 text-sm">
         <label className="flex items-center gap-1">
           <span className="text-slate-500">{t('workbench.wiEditor.jobLabel')}</span>
@@ -208,7 +211,8 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
         {t(computing ? 'workbench.drawer.waitCompute' : 'workbench.drawer.waitFailed')}
         {!computing && <button type="button" className="ml-2 rounded border border-amber-400 bg-white px-2 py-0.5" data-testid="drawer-reload"
           onClick={() => void refetch()}>{t('workbench.drafts.reload')}</button>}</p>}
-      {msg && <p role="status" data-testid="drawer-msg"
+      {cannotApply ? <p role="alert" data-testid="drawer-calc-error" className="text-xs text-red-600">{cannotApply}</p>
+        : msg && <p role="status" data-testid="drawer-msg"
         className={`text-xs ${msg.kind === 'ok' ? 'text-emerald-700' : 'text-red-600'}`}>{msg.text}</p>}
     </fieldset>
   )

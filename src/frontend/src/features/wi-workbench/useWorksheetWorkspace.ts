@@ -15,7 +15,7 @@ export function useWorksheetWorkspace(worksheetId: string) {
       setRows([])
       setRevisionMeta({ revisionNo: null, contentHash: null })
       useLevelStore.getState().hydrate({}, {}, 0)
-      useWiStore.setState({ loadedWsId: null })
+      useWiStore.setState({ loadedWsId: null, levelBaseline: null })  // 沒有內容可比：不能拿上一份的 level 說「有未存檔」
       return
     }
     // ADR-039 D5：工時表頁的步驟之間切換時，其他步驟的元件（例：Level）會再掛載一次這個 hook。

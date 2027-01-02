@@ -1,10 +1,11 @@
 """v2 worksheet 持久化契約：存整份 WI（rows = wi_row + cycle + level）。"""
 from __future__ import annotations
 
+import math
 import uuid
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from ddm_v2.schemas.v2.most import CycleIn
 
@@ -49,6 +50,20 @@ class ClearedDistanceIn(BaseModel):
     a6: Annotated[list[_Cm], Field(min_length=2, max_length=2)] | None = None
 
 
+def _three_decimals(v: float) -> float:
+    if not math.isfinite(v):
+        raise ValueError("次數必須是有限的數字")
+    if 0 < v < 0.0005:  # 欄位會存成 0（上下限由 Field 檢查，這裡只補這一段）
+        raise ValueError("次數四捨五入到三位小數後必須大於 0")
+    if abs(v * 1000 - round(v * 1000)) >= 1e-6:
+        raise ValueError("次數的小數最多三位")
+    return v
+
+
+# 這一句做幾次：草稿（`WiDraftContent`）與工時表列共用同一套規則；小數最多三位（欄位是 Numeric(10,3)，多的會被靜默改掉）
+Frequency = Annotated[float, AfterValidator(_three_decimals), Field(gt=0, le=10_000)]
+
+
 class WiRowSaveIn(BaseModel):
     id: uuid.UUID                       # 前端生成的穩定 id（F4）
     seq_no: int
@@ -60,7 +75,7 @@ class WiRowSaveIn(BaseModel):
     to_vocab_id: uuid.UUID | None = None
     tool_vocab_id: uuid.UUID | None = None
     component_vocab_id: uuid.UUID | None = None  # ADR-040 V2：元件（目標物身上被操作的部位）
-    frequency: float = 1
+    frequency: Frequency = 1
     simo_group_id: str | None = None            # SIMO 標記＋配對資訊（ADR-020：非空＝該列貢獻 0；主列不標記）
     simo_with_row_id: uuid.UUID | None = None   # 輸入形式（E5 配對，service 僅標記從屬列）
     narrative: str | None = None        # 敘述（前端合成；存 most_cycles.narrative_zh，供匯出 METHOD）

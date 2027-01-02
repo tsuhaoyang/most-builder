@@ -7,10 +7,12 @@ import { useTranslation } from 'react-i18next'
 import { useActiveRuleSet } from '../../../shared/api/useActiveRuleSet'
 import { TMU_SEC } from '../../../shared/config'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
+import { useLeaveAsk } from '../../../shared/leaveGuard'
 import { useCalculate, useRuleSetOptions, useVocab } from '../api'
 import { buildPayload, clearedDistances, defaultCycle, distancesOf, mDistances, payloadToState, putBackDistances, type CycleState, type Distances } from '../cycle'
 import { canMarkNoDistance, editorWouldSimplify, sameCycle } from '../drafts/logic'
 import { useWorkRows } from '../drafts/workRowsApi'
+import { frequencyOk } from '../frequency'
 import { ClearedNote } from '../distance/ClearedNote'
 import { CycleEditor } from '../editor/CycleEditor'
 import { useWiStore, type Row } from '../store'
@@ -56,11 +58,9 @@ export interface WorksheetRowDrawerProps {
   editable: boolean
   onNavigate: (id: string) => void
   onClose: () => void
-  /** 給呼叫端一個函式：離開這一列前要先問的話（沒有未套用的修改就是 null）；從表上點別列「編輯」時由呼叫端問 */
-  onLeaveAskChange?: (ask: () => string | null) => void
 }
 
-export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavigate, onClose, onLeaveAskChange }: WorksheetRowDrawerProps) {
+export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavigate, onClose }: WorksheetRowDrawerProps) {
   const { t, i18n } = useTranslation()
   const calc = useCalculate()
   const active = useActiveRuleSet()
@@ -86,8 +86,9 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
   useEffect(() => { busy.current = false; setApplying(false); return () => { visit.current += 1 } }, [rowId])
 
   const noDistanceOk = canMarkNoDistance({ seq: cur.seq, to: cur.nv.to })
-  const leaveAsk = useCallback(() => (dirty ? t('workbench.drawer.discardConfirm') : null), [dirty, t])
-  useEffect(() => { onLeaveAskChange?.(leaveAsk) }, [leaveAsk, onLeaveAskChange])
+  const gone = !row  // 已經刪掉：沒有東西可以套用，不必問
+  const leaveAsk = useCallback(() => (dirty && !gone ? t('workbench.drawer.discardConfirm') : null), [dirty, gone, t])
+  useLeaveAsk(leaveAsk, rowId)
   // 格位一改，舊的試算就不算數：等這次的結果回來才能套用（防抖期間不會用到上一次的 TMU）
   const payloadKey = opts ? JSON.stringify(buildPayload(cur, opts.code)) : ''
   const [calcError, setCalcError] = useState<unknown>(null)
@@ -99,7 +100,7 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
   const now = distancesOf(kept ?? (opts ? buildPayload(cur, opts.code) : null))
   const marked = noDistance || distance === 'manual'
   const cleared = marked ? clearedFrom(hidden, cur, now) : {}
-  const canApply = editable && dirty && !applying && !calc.isPending && (tmu != null || unchanged) && !conflicts.length
+  const canApply = editable && dirty && !applying && !calc.isPending && (tmu != null || unchanged) && !conflicts.length && frequencyOk(cur.freq)
   const cannotApply = calcError && dirty && !unchanged ? t('workbench.drawer.calcFailed', { reason: resolveErrorMessage(calcError, i18n) }) : null
   const live = useMemo(() => order.filter(id => id === rowId || rows.some(r => r.id === id)), [order, rows, rowId])
   const idx = live.indexOf(rowId)
