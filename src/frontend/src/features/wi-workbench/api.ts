@@ -81,7 +81,8 @@ export const useTemplates = () =>
 
 // 後端權威計算：前端不自算 TMU
 export const useCalculate = () =>
-  useMutation({ mutationFn: (cycle: unknown) => apiPost<CalcResult>('/api/v2/minimost/calculate', cycle) })
+  // 試算不改資料：離線時等連線恢復自動算完
+  useMutation({ networkMode: 'online', mutationFn: (cycle: unknown) => apiPost<CalcResult>('/api/v2/minimost/calculate', cycle) })
 
 export interface SaveResult {
   worksheet_id: string

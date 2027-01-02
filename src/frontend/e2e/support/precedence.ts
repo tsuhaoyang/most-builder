@@ -42,8 +42,8 @@ export async function getPrec(request: APIRequestContext, wsId: string): Promise
 /** 開「工序關係」頁（DEV 掛勾 __ddmTest；沒有就由呼叫端 skip）。 */
 export async function openPrecedence(page: Page, wsId: string, nodes: number): Promise<boolean> {
   await page.goto('/')
-  // 掛勾在 main.tsx 以動態 import 安裝，頁面 load 完的當下可能還沒好
-  const hasHook = await page.waitForFunction(() => !!(window as unknown as Record<string, unknown>).__ddmTest, undefined, { timeout: 5000 })
+  // 掛勾在 main.tsx 以動態 import 安裝，頁面 load 完的當下可能還沒好；登入檢查放行前 App 也還沒掛載，切頁事件會沒人接，所以一併等導覽列
+  const hasHook = await page.waitForFunction(() => !!(window as unknown as Record<string, unknown>).__ddmTest && !!document.querySelector('nav'), undefined, { timeout: 5000 })
     .then(() => true, () => false)
   if (!hasHook) return false
   await page.evaluate((id) => {

@@ -121,7 +121,8 @@ export function WorksheetRowDrawer({ worksheetId, order, rowId, editable, onNavi
       catch (e) { if (visit.current === at) setMsg({ text: resolveErrorMessage(e, i18n), kind: 'err' }); return }
       finally { if (visit.current === at) { busy.current = false; setApplying(false) } }
       if (visit.current !== at) return
-      if (useWiStore.getState().rows.find(r => r.id === row.id) !== row) {
+      const now = useWiStore.getState()
+      if (now.writing[worksheetId] || now.rows.find(r => r.id === row.id) !== row) {
         setMsg({ text: t('workbench.drawer.changedMeanwhile'), kind: 'err' })
         return
       }

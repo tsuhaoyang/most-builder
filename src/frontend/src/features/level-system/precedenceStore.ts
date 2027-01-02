@@ -53,7 +53,8 @@ interface PrecState {
   undoOnce: (order: string[]) => boolean
   setCycle: (ids: string[]) => void
   /** 儲存成功：目前模型成為新基準 */
-  markSaved: (revision: number) => void
+  /** `sent`：送出的內容；存檔期間又改的仍算未存 */
+  markSaved: (revision: number, sent: PModel) => void
   /** 位置存好了。只有「送出去的那份位置」還是現在的位置才清掉未存標記（送出期間又拖動過就維持未存）。 */
   markLayoutSaved: (sent: Layout) => void
   reset: () => void
@@ -149,7 +150,7 @@ export const usePrecedenceStore = create<PrecState>((set, get) => ({
   },
 
   setCycle: (ids) => set({ cycle: ids }),
-  markSaved: (revision) => set(s => ({ baseline: canon(s.model), loadedRevision: revision, mode: 'explicit', deriveIssue: null, cycle: [], undo: [] })),
+  markSaved: (revision, sent) => set({ baseline: canon(sent), loadedRevision: revision, mode: 'explicit', deriveIssue: null, cycle: [], undo: [] }),
   markLayoutSaved: (sent) => set(s => (s.layout === sent ? { layoutDirty: false } : {})),
   reset: () => set({ ...init, model: emptyModel(), layout: {}, undo: [], cycle: [] }),
 }))

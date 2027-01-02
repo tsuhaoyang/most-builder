@@ -25,6 +25,7 @@ import {
   HAND_HINTS, nameFragments, noteKeys, parseIssues, parsedIncomplete, quantityChangedTo, quantityNote, semanticMismatchCodes, visibleIssues, wiGroupTruncated, type BlockedGroup, type ObjectCountHint,
 } from './logic'
 import { useAdoptObjectCount, useConfirmAll, useDismissHint, useWorkRows, workRowsKey, type DismissableHint, type ObjectCountPlan, type WorkRow } from './workRowsApi'
+import { rereadWorksheet } from '../useSaveWorkspace'
 
 type Filter = 'all' | 'todo' | 'review' | 'unconfirmed' | 'edited' | 'stale' | 'blocked'
 const FILTERS: Filter[] = ['all', 'todo', 'review', 'unconfirmed', 'edited', 'stale']
@@ -230,7 +231,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     return { once, times, simo, subtotal: subtotalTmu(once, times, wi?.simoGroup) }
   }
   const countAdviceKey = (h: ObjectCountHint) => dynKey(i18n, 'workbench.drafts.countAdvice',
-    h.advice === 'confirm' && (h.rows ?? 1) > 1 ? 'confirm_rows' : !h.screw_fix ? (h.advice === 'choose_fix' && h.n == null ? 'choose_fix_any' : h.advice) : h.advice === 'ask_rows' ? 'ask_rows_fix' : h.advice === 'ask' ? (h.evidence.length ? 'ask_fix' : 'ask_fix_excel') : h.advice)
+    h.advice === 'confirm' && h.other_object ? 'confirm_other' : h.advice === 'confirm' && (h.rows ?? 1) > 1 ? 'confirm_rows' : !h.screw_fix ? (h.advice === 'choose_fix' && h.n == null ? 'choose_fix_any' : h.advice) : h.advice === 'ask_rows' ? 'ask_rows_fix' : h.advice === 'ask' ? (h.evidence.length ? 'ask_fix' : 'ask_fix_excel') : h.advice)
   const handNames = (r: WorkRow) => {
     const x = (r.issues.find(i => i.code === 'hand_differs')?.detail ?? {}) as { said?: string; hand?: string }
     const name = (v?: string) => t(`workbench.hand.${v === 'LH' || v === 'RH' || v === 'BH' ? v : 'none'}`)
@@ -301,9 +302,9 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   }
 
   async function doConfirmAll() {
-    const { revisionNo, hasUnsaved } = useWiStore.getState()
+    const { revisionNo, hasUnsaved, levelOnlyUnsaved } = useWiStore.getState()
     // 寫入後會重新讀回工時表；表上還沒存檔的修改會被蓋掉，所以先擋
-    if (hasUnsaved()) { setMsg({ text: t('workbench.drafts.saveFirst'), kind: 'warn' }); return }
+    if (hasUnsaved()) { setMsg({ text: t(levelOnlyUnsaved() ? 'workbench.drafts.saveFirstLevel' : 'workbench.drafts.saveFirst'), kind: 'warn' }); return }
     const rev = revisionNo ?? wr.data?.revision_no
     if (rev == null) { setMsg({ text: t('workbench.drafts.noRevision'), kind: 'err' }); return }
     // 抽屜裡改了還沒套用：寫入的會是舊內容，先擋（不默默略過）
@@ -316,12 +317,13 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     if (filter === 'blocked') setFilter('all')  // 上次被擋的篩選不留著（不然成功後表看起來是空的）
     try {
       const out = await confirmAll.mutateAsync(rev)
-      useWiStore.getState().setRevisionMeta({ revisionNo: out.revision_no })
-      qc.invalidateQueries({ queryKey: ['worksheet', worksheetId] })
+      // 版號只跟著讀回的內容一起更新：先寫新版號、讀回卻失敗時，下次存檔會把剛寫入的列刪掉
+      const reread = rereadWorksheet(qc, worksheetId)
       qc.invalidateQueries({ queryKey: ['versions'] })
       setPicked(new Set())
       setMsg({ text: t('workbench.drafts.committed', { count: out.committed.length, rev: out.revision_no }), kind: 'ok' })
       onCommitted()
+      await reread
     } catch (e) {
       const f = flaggedRows(e)
       if (f.ids.length) {
@@ -585,7 +587,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
             blocked: (summary?.blocked_rows ?? 0) + (summary?.review_rows ?? 0) })}
         </span>
         <button type="button" data-testid="draft-confirm-all" disabled={busy || !(summary?.unconfirmed)}
-          onClick={() => void doConfirmAll()}
+          onClick={() => void useWiStore.getState().runWrite(worksheetId, doConfirmAll)}
           className="ml-auto px-3 py-1.5 bg-emerald-600 text-white rounded-lg disabled:opacity-40 text-sm">
           {confirmAll.isPending ? t('workbench.drafts.committing') : t('workbench.workRows.confirmAll', { count: summary?.unconfirmed ?? 0 })}
         </button>

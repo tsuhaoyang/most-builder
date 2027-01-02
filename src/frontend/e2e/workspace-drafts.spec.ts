@@ -463,7 +463,7 @@ test('寫入遇到版本衝突：提示重新載入，草稿維持已確認，�
   await install(page, fake)
   await enterWorkspace(page)
   await page.getByTestId('draft-confirm-all').click()
-  await expect(page.getByTestId('draft-msg')).toContainText('已被其他人更新')
+  await expect(page.getByTestId('draft-msg')).toContainText('剛在別處更新過')
   await expect(page.getByTestId('draft-row')).toHaveAttribute('data-status', 'confirmed')
   await page.getByTestId('draft-confirm-all').click()
   await expect(page.getByTestId('draft-msg')).toContainText('已寫入 1 列')

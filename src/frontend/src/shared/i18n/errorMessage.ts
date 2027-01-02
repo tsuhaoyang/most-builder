@@ -64,6 +64,9 @@ function extractEnvelope(err: unknown): { code: string | null; detail: Record<st
   return { code: null, detail: {} }
 }
 
+/** fetch 沒有拿到回應（斷線、伺服器沒開）：各瀏覽器都丟 TypeError，訊息不同。 */
+const isOffline = (err: unknown): boolean => err instanceof TypeError && /fetch|network|load failed/i.test(err.message)
+
 /** 後端預設語言 message（fallback 用）：不做翻譯，原文顯示（ADR-034 I4）。 */
 function backendMessage(err: unknown): string {
   if (err instanceof ApiError) return err.humanMessage
@@ -84,7 +87,7 @@ export function resolveErrorMessage(err: unknown, i18nOrT?: I18nInstance | TFunc
   const i18n: I18nInstance = resolveI18n(i18nOrT)
 
   const { code, detail } = extractEnvelope(err)
-  if (!code) return backendMessage(err)
+  if (!code) return isOffline(err) ? i18n.t('workbench.sync.offline') : backendMessage(err)
 
   // detail 的結構化參數即插值來源（resource / 自然鍵 / action 等）。
   const params = detail as Record<string, unknown>

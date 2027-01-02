@@ -2,6 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../shared/api/client'
 import type { components } from '../../../shared/types/api'
+import { rereadWorksheet } from '../useSaveWorkspace'
 
 type S = components['schemas']
 export type ZoneCategory = S['ZoneCategoryOut']
@@ -119,9 +120,10 @@ export function useDistanceMutations(ws: string) {
       mutationFn: (b: { base_revision: number; computed_at: string; wi_row_ids: string[] }) =>
         apiPost<{ revision_no?: number; rows: Array<{ wi_row_id: string }> }>(
           `/api/v2/worksheets/${ws}/distance-suggestions/apply`, b),
-      onSettled: () => {
+      onSettled: (_out, error) => {
         void qc.invalidateQueries({ queryKey: keys.suggestions(ws) })
-        void qc.invalidateQueries({ queryKey: ['worksheet', ws] })
+        // 讀回新內容才算做完（工時表頁到這時才解鎖）
+        return error ? qc.invalidateQueries({ queryKey: ['worksheet', ws] }) : rereadWorksheet(qc, ws)
       },
     }),
     publishSettings: useMutation({

@@ -8,12 +8,9 @@ import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { useWiStore, levelSnapshot } from '../wi-workbench/store'
 import { useRowNarr } from '../wi-workbench/useRowNarr'
 import { badFrequencyRows, MAX_FREQUENCY } from '../wi-workbench/frequency'
-import { buildSaveBody } from '../wi-workbench/savePayload'
-import { useSaveWorkspace } from '../wi-workbench/useSaveWorkspace'
-import { useLevelStore } from './store'
+import { rereadWorksheet, useSaveWorkspace } from '../wi-workbench/useSaveWorkspace'
 import { usePrecedenceStore } from './precedenceStore'
 import { putPrecedence, putPrecedenceLayout, useLbReport, usePrecedence } from './api'
-import { derive } from './logic'
 import {
   addEdge, atomicViolations, fromApi, makeAtomic, makeGroup, removeEdge, removeFromAtomic, removeFromGroup,
   stats, toPutBody, looseKey, leavingHints, atomicQuantityIssues, type PModel, type QtyInfo,
@@ -38,7 +35,7 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
   const loadedWsId = useWiStore(s => s.loadedWsId)
   const revisionNo = useWiStore(s => s.revisionNo)
   const rowNarr = useRowNarr()
-  const save = useSaveWorkspace(activeWs)
+  const { saveTable } = useSaveWorkspace(activeWs)
 
   const model = usePrecedenceStore(s => s.model)
   const baseline = usePrecedenceStore(s => s.baseline)
@@ -59,7 +56,7 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
   const [selection, setSelection] = useState<Selection>(null)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [toast, setToast] = useState<Toast | null>(null)
-  const [saving, setSaving] = useState(false)
+  const saving = useWiStore(s => !!s.writing[activeWs])
   const [saveErr, setSaveErr] = useState<string | null>(null)
   const [dismissed, setDismissed] = useState<Set<string>>(new Set())
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -209,7 +206,7 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
     const h = (ev: KeyboardEvent) => {
       const tg = ev.target as HTMLElement | null
       if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA' || tg.tagName === 'SELECT')) return
-      if (!editable || view !== 'graph') return
+      if (!editable || useWiStore.getState().writing[activeWs] || view !== 'graph') return  // 儲存中不改（按鍵不受畫面鎖住影響）
       if ((ev.key === 'Delete' || ev.key === 'Backspace') && selection?.type === 'edge') {
         ev.preventDefault()
         edit(m => removeEdge(m, selection.pred, selection.row))
@@ -225,24 +222,14 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
   }, [editable, view, selection, edit])
 
   // ── 儲存 ──
-  async function saveWorksheetFirst(): Promise<boolean> {
-    const { rows: rs } = useWiStore.getState()
-    const lv = useLevelStore.getState()
-    const payload = derive(rs, lv.levelMap, lv.groupMeta, rowNarr)
-    const distanceSent = new Set(rs.filter(r => r.distanceStatusChanged).map(r => r.id))
-    await save.saveBody(buildSaveBody(rs, payload, useWiStore.getState().revisionNo))
-    useWiStore.getState().markClean(distanceSent)
-    return true
-  }
-
   async function doSave() {
-    setSaveErr(null); setSaving(true)
+    setSaveErr(null)
     try {
       const wi = useWiStore.getState()
       const tableUnsaved = wi.dirty || (wi.levelBaseline !== null && wi.levelBaseline !== levelSnapshot())
       const bad = tableUnsaved ? badFrequencyRows(wi.rows) : []
       if (bad.length) { setSaveErr(t('workbench.frequencyRows', { list: bad.join(t('workbench.drafts.listSep')), max: MAX_FREQUENCY })); return }
-      if (tableUnsaved) await saveWorksheetFirst()
+      if (tableUnsaved) await saveTable()
       const ps = usePrecedenceStore.getState()
       // 舊的排（level）的工時表：就算沒改任何線，按儲存也是「改用新方式」（換算不出線時不自動轉，免得把排資料清成空的）
       const convert = ps.mode === 'level' && !ps.deriveIssue
@@ -250,16 +237,26 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
         const rev = useWiStore.getState().revisionNo ?? ps.loadedRevision
         if (rev == null) throw new Error('missing revision')
         const res = await putPrecedence(activeWs, toPutBody(ps.model, orderNow(), rev))
-        useWiStore.getState().setRevisionMeta({ revisionNo: res.revision_no })
-        ps.markSaved(res.revision_no)
+        const now = usePrecedenceStore.getState()
+        // 途中換到別份，或離開又回來重新載入過：畫面不是送出的那份，標成已存的話下次會把剛存的線刪掉
+        if (useWiStore.getState().loadedWsId === activeWs && now.loadedWs === activeWs && now.model === ps.model) {
+          useWiStore.setState({ revisionNo: res.revision_no, notice: null })
+          ps.markSaved(res.revision_no, ps.model)
+        }
         qc.setQueryData(['precedence', activeWs], res)  // 先換掉快取，免得重讀前用舊資料把剛存的蓋回去
       }
       usePrecedenceStore.getState().clearUndo()  // 存好了：舊快照會把剛存的狀態蓋回去
       setDismissed(new Set())
-      for (const k of ['worksheet', 'precedence', 'lb-report', 'versions', 'wi-preview']) qc.invalidateQueries({ queryKey: [k, ...(k === 'wi-preview' || k === 'versions' ? [] : [activeWs])] })
+      for (const k of ['versions', 'wi-preview']) void qc.invalidateQueries({ queryKey: [k] })
+      void qc.invalidateQueries({ queryKey: ['lb-report', activeWs] })
+      void qc.invalidateQueries({ queryKey: ['precedence', activeWs] })  // 上面已換成存好的內容
+      const reread = rereadWorksheet(qc, activeWs)  // 讀回才解鎖
       say(t('levelSystem.prec.saveOk'), true)
+      await reread
     } catch (e) {
-      setSaveErr(t('levelSystem.prec.saveFailed', { message: resolveErrorMessage(e, i18n) }))
+      const conflict = e instanceof ApiError && e.code === 'WORKSHEET_REVISION_CONFLICT'
+      if (conflict) useWiStore.setState({ notice: { ws: activeWs, kind: 'conflict' } })
+      setSaveErr(conflict ? t('workbench.sync.conflict') : t('levelSystem.prec.saveFailed', { message: resolveErrorMessage(e, i18n) }))
       // 後端指出有問題的動作（環、atomic 跨 group）：用紅框標出來
       if (e instanceof ApiError) {
         const d = e.detail as { detail?: { wi_row_ids?: unknown }; wi_row_ids?: unknown } | null
@@ -269,7 +266,7 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
           if (typeof ids[0] === 'string') { setSelection({ type: 'node', id: ids[0] }); setView('graph') }
         }
       }
-    } finally { setSaving(false) }
+    }
   }
 
   // ── 檢查結果（已儲存內容）──
@@ -315,8 +312,8 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
           </>
         )}
         {editable && (
-          <button type="button" data-testid="jobs-save" disabled={saving || save.isPending}
-            className="px-3 py-1 rounded text-xs border bg-sky-600 text-white border-sky-600 hover:bg-sky-700 disabled:opacity-50" onClick={doSave}>
+          <button type="button" data-testid="jobs-save" disabled={saving}
+            className="px-3 py-1 rounded text-xs border bg-sky-600 text-white border-sky-600 hover:bg-sky-700 disabled:opacity-50" onClick={() => { void useWiStore.getState().runWrite(activeWs, doSave) }}>
             {saving ? t('levelSystem.prec.saving') : t('levelSystem.prec.save')}
           </button>
         )}

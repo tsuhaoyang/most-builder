@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTextTranslations } from './textTranslations'
-import { useRuleSetOptions, useVocab, useSaveWorksheet, type DefaultRuleSetInfo } from './api'
+import { useRuleSetOptions, useVocab, type DefaultRuleSetInfo } from './api'
 import { useWiStore, type Row } from './store'
 import { useMe, canEdit, isAdmin } from '../../shared/auth/useMe'
 import { failuresOf, useWorkspace, type WorksheetStep } from '../../shared/workspace'
 import { TMU_SEC } from '../../shared/config'
 import { useActiveRuleSet } from '../../shared/api/useActiveRuleSet'
 import { RuleSetUnavailable } from '../../shared/ui/RuleSetUnavailable'
-import { apiPost } from '../../shared/api/client'
+import { ApiError, apiPost } from '../../shared/api/client'
 import { defaultCycle, buildPayload, type CycleState } from './cycle'
 import { WorkTable } from './drafts/WorkTable'
 import { ComputeStep, ParsedStep, StationStep, WorksheetObjectsReadonly, ZoningStep } from './drafts/Substeps'
@@ -22,8 +22,7 @@ import { WorksheetRowDrawer } from './drawer/WorksheetRowDrawer'
 import { editorContent, isDistanceUnmarked, resetDistanceRows } from './drafts/logic'
 import { resolveErrorMessage } from '../../shared/i18n/errorMessage'
 import { useLevelStore } from '../level-system/store'
-import { derive } from '../level-system/logic'
-import { buildSaveBody } from './savePayload'
+import { useSaveWorkspace } from './useSaveWorkspace'
 import { badFrequencyRows, frequencyOk, MAX_FREQUENCY, subtotalTmu, sumTmu } from './frequency'
 import { FrequencyInput } from './editor/FrequencyInput'
 import { pendingDrawer } from '../../shared/leaveGuard'
@@ -77,7 +76,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   const { data: vocab = [] } = useVocab()
   const rowNarr = useRowNarr()   // 顯示時重算，不入 state（切語言後舊列才會跟著變）
   const activeWs = useWorkspace(s => s.activeWs)
-  const save = useSaveWorksheet(activeWs)
+  const { saveTable } = useSaveWorkspace(activeWs)
   const qc = useQueryClient()
   const { data: wsData } = useWorksheetWorkspace(activeWs)
   // 作業名稱的英文（翻譯記憶，機器翻譯待覆核；ADR-040 D4 V5）
@@ -273,26 +272,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
     const bad = badFrequencyRows(rows)
     if (bad.length) { setSaveMsg(t('workbench.frequencyRows', { list: bad.join(t('workbench.drafts.listSep')), max: MAX_FREQUENCY })); return }
     setSaveMsg(t('workbench.wiEditor.saving'))
-    const lv = useLevelStore.getState()
-    const d = derive(rows, lv.levelMap, lv.groupMeta, rowNarr)
-    const baseRevision = useWiStore.getState().revisionNo
-    const body = buildSaveBody(rows, d, baseRevision)
-    // 存檔進行中使用者又改了距離狀態的列，旗標要留著（下次存檔再送）
-    const distanceSent = new Set(rows.filter(r => r.distanceStatusChanged).map(r => r.id))
     try {
-      const res = await save.mutateAsync(body)
-      if (typeof res.revision_no === 'number') {
-        useWiStore.getState().setRevisionMeta({
-          revisionNo: res.revision_no,
-          contentHash: res.content_hash ?? null,
-        })
-      }
-      // 存檔成功＝表與 level 都已存（讀回的資料若結構相同，hydrate 不會重跑，所以這裡明確清除）
-      useWiStore.getState().markClean(distanceSent)
-      qc.invalidateQueries({ queryKey: ['wi-preview'] })
-      qc.invalidateQueries({ queryKey: ['versions'] })
-      qc.invalidateQueries({ queryKey: ['worksheet', activeWs] })
-      qc.invalidateQueries({ queryKey: workRowsKey(activeWs) })  // 步驟 4 的檢查跟著存檔後的內容
+      const { res, reread } = await saveTable()
       const savedMsg = t('workbench.wiEditor.saved', {
         rows: res.rows.length,
         tmu: res.total_tmu,
@@ -302,14 +283,11 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
       // ADR-038 D6（W7b）：已確認的距離，改了距離輸入就被後端退回未標示 → 提示使用者
       const reset = resetDistanceRows(rows, res.rows as Array<{ wi_row_id: string; distance_status?: string | null }>)
       setSaveMsg(reset.length ? `${savedMsg} ${t('workbench.drafts.distanceReset', { count: reset.length })}` : savedMsg)
+      await reread
     } catch (e) {
-      const err = e as Error & { code?: string | null; humanMessage?: string; status?: number }
-      if (err.status === 409 && err.code === 'WORKSHEET_REVISION_CONFLICT') {
-        setSaveMsg(t('workbench.wiEditor.saveConflict'))
-        qc.invalidateQueries({ queryKey: ['worksheet', activeWs] })
-      } else {
-        setSaveMsg(t('workbench.wiEditor.saveFailed', { message: err.humanMessage || err.message }))
-      }
+      const conflict = e instanceof ApiError && e.code === 'WORKSHEET_REVISION_CONFLICT'
+      if (conflict) useWiStore.setState({ notice: { ws: activeWs, kind: 'conflict' } })
+      setSaveMsg(conflict ? t('workbench.sync.conflict') : t('workbench.wiEditor.saveFailed', { message: resolveErrorMessage(e, i18n) }))
     }
   }
 
@@ -614,7 +592,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
         )}
 
         <div className="flex gap-2 mt-3 items-center">
-          <button disabled={!editable || !rows.length || save.isPending} onClick={doSave}
+          <button disabled={!editable || !rows.length} onClick={() => { void useWiStore.getState().runWrite(activeWs, doSave) }}
             className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg disabled:opacity-40">{t('workbench.wiEditor.save')}</button>
           <span className="text-xs text-slate-500">{saveMsg}</span>
         </div>

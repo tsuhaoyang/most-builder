@@ -699,3 +699,426 @@ test('工時表的 CT(秒) 和小計一致：乘次數、SIMO 為 0，加起來�
   await expect(page.getByTestId('row-subtotal')).toHaveText(['200', '0', '50'])
   await expect(page.getByTestId('row-ct')).toHaveText(['7.20', '0.00', '1.80'])
 })
+
+// ── 存檔期間的修改不可遺失（PR #132 的 CI 查出）：寫入並讀回前鎖住 ─────────────
+
+/** 扣住第一個符合的請求（先照常處理，回應等 `release`），之後的放行。 */
+async function hold(page: Page, url: string, method: string) {
+  let release = () => {}
+  const gate = new Promise<void>(r => { release = r })
+  const s = { hits: 0, release: () => release() }
+  await page.route(url, async r => {
+    if (r.request().method() !== method || s.hits++) return r.fallback()
+    await gate
+    return r.fallback()
+  })
+  return s
+}
+const SHEET = `**/api/v2/worksheets/${WS}`
+const saveButton = (page: Page) => page.getByRole('button', { name: '儲存', exact: true })
+
+test('存檔期間鎖住到讀回新內容為止；之後改的算未存檔，下一次用新版號存得進去', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10)] })
+  const d = dialogs(page)
+  await open(page, a, 4)
+  await openSection(page, 'table')
+  const freq = page.getByTestId('row-freq')
+  await freq.fill('3')
+  const put = await hold(page, SHEET, 'PUT')
+  await saveButton(page).click()
+  await expect.poll(() => put.hits).toBe(1)
+  await expect(page.getByTestId('ws-writing')).toHaveText(zhTW.cases.page.writing)
+  await expect(freq).toBeDisabled()
+  expect(await page.getByTestId('ws-body').evaluate(e => (e as HTMLElement).inert)).toBe(true)  // 拖曳與不是按鈕的區塊也擋
+  await page.getByTestId('ws-step-3').click()  // 步驟分頁不鎖；切走再回來仍是鎖住
+  await page.getByTestId('ws-step-4').click()
+  await expect(freq).toBeDisabled()
+  a.rows = [row('r1', 10, { frequency: 3 })]
+  const reread = await hold(page, SHEET, 'GET')
+  put.release()
+  await expect.poll(() => reread.hits).toBe(1)
+  await expect(freq).toBeDisabled()  // 存好了但還沒讀回：仍鎖
+  reread.release()
+  await expect(page.getByTestId('ws-writing')).toHaveCount(0)
+  await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
+  await expect(freq).toHaveValue('3')
+  await freq.fill('4')
+  await expect(page.getByTestId('ws-unsaved')).toBeVisible()
+  await nav(page, /首頁/).click()
+  await expect.poll(() => d.seen).toEqual([zhTW.cases.page.unsavedConfirm])
+  await expect(freq).toHaveValue('4')
+  await saveButton(page).click()
+  await expect.poll(() => a.saved.length).toBe(2)
+  expect(a.saved.map(b => [b.base_revision, (b.rows as Json[])[0].frequency])).toEqual([[1, 3], [2, 4]])
+})
+
+test('存檔失敗：解鎖，改的內容還在而且仍是未存檔', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10)] })
+  await open(page, a, 4)
+  await openSection(page, 'table')
+  await page.getByTestId('row-freq').fill('3')
+  await page.route(SHEET, r => r.request().method() === 'PUT' ? json(r, { error: { code: 'X', message: 'x', detail: {} } }, 500) : r.fallback())
+  await saveButton(page).click()
+  await expect(page.getByText(/儲存失敗/)).toBeVisible()
+  await expect(page.getByTestId('row-freq')).toBeEnabled()
+  await expect(page.getByTestId('row-freq')).toHaveValue('3')
+  await expect(page.getByTestId('ws-unsaved')).toBeVisible()
+})
+
+test('全部確認並寫入的期間也鎖住，已寫入的列不會在這時被改', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10)], drafts: [draft('d1')] })
+  await open(page, a, 4)
+  await openSection(page, 'table')
+  const post = await hold(page, `${SHEET}/work-rows/confirm`, 'POST')
+  await page.getByTestId('draft-confirm-all').click()
+  await expect.poll(() => post.hits).toBe(1)
+  await expect(page.getByTestId('row-freq')).toBeDisabled()
+  post.release()
+  await expect(page.getByTestId('row-freq')).toBeEnabled()
+})
+
+test('工序關係存檔期間鎖住（含鍵盤復原）；表與線一起存時兩次版號接得上', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10), row('r2', 10)] })
+  await install(page, a)
+  const puts: Json[] = []
+  let prec: Json = { mode: 'explicit', revision_no: 1, edges: [], groups: [], atomics: [] }
+  // 工時表與工序關係共用同一個版號
+  const rev = () => 1 + a.saved.length + puts.length
+  await page.route(SHEET, async r => {
+    if (r.request().method() === 'PUT') a.saved.push(r.request().postDataJSON() as Json)
+    return json(r, { worksheet_id: WS, status: 'draft', total_tmu: 0, rows: a.rows, default_rule_set: null, revision_no: rev(), content_hash: null, distance_check_required: false })
+  })
+  await page.route(`${SHEET}/precedence`, r => {
+    if (r.request().method() === 'PUT') { const b = r.request().postDataJSON() as Json; puts.push(b); prec = { ...prec, edges: b.edges, groups: b.groups, atomics: b.atomics } }
+    return json(r, { ...prec, revision_no: rev() })
+  })
+  await page.goto(`/cases/${WS}/step/4`)
+  await openSection(page, 'table')
+  await page.getByTestId('row-freq').first().fill('2')
+  await page.getByTestId('ws-step-5').click()
+  await expect(page.locator('[data-testid="prec-page"][data-loaded="true"]')).toBeVisible()
+  for (const id of ['r1', 'r2']) await page.getByTestId(`prec-row-${id}`).click()
+  await page.getByTestId('prec-mk-group').click()
+  const put = await hold(page, `${SHEET}/precedence`, 'PUT')
+  await page.getByTestId('jobs-save').click()
+  await expect.poll(() => put.hits).toBe(1)
+  await expect(page.getByTestId('prec-undo')).toBeDisabled()
+  await expect(page.getByTestId('jobs-save')).toHaveText(zhTW.levelSystem.prec.saving)
+  await page.keyboard.press('Control+z')
+  put.release()
+  await expect(page.getByTestId('ws-writing')).toHaveCount(0)
+  await expect(page.getByTestId('prec-dirty')).toHaveCount(0)
+  await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
+  expect([a.saved[0].base_revision, puts[0].expected_revision_no, (puts[0].groups as Json[]).length]).toEqual([1, 2, 1])
+  // 之後的修改算未存檔，版號接著用
+  await page.getByTestId('prec-row-r1').click()
+  await page.getByTestId('prec-rm-group').click()
+  await expect(page.getByTestId('prec-dirty')).toBeVisible()
+  await page.getByTestId('jobs-save').click()
+  await expect.poll(() => puts.length).toBe(2)
+  expect([puts[1].expected_revision_no, a.saved.length]).toEqual([3, 1])
+})
+
+/** 有版號的假後端：版號不符回 409；工時表與工序關係共用版號。`fail`＝讀工時表失敗，`offline`＝全部斷線。 */
+async function versioned(page: Page, a: Api) {
+  await install(page, a)
+  const s = { rev: 1, rows: 0, puts: [] as Json[], precPuts: [] as Json[], fail: false, offline: false, prec: { mode: 'explicit', edges: [], groups: [], atomics: [] } as Json }
+  const conflict = (r: Route) => json(r, { error: { code: 'WORKSHEET_REVISION_CONFLICT', message: 'x', detail: { code: 'WORKSHEET_REVISION_CONFLICT' } } }, 409)
+  const sheet = () => ({ worksheet_id: WS, status: 'draft', total_tmu: 0, rows: a.rows, default_rule_set: null, revision_no: s.rev, content_hash: null, distance_check_required: false })
+  await page.route(SHEET, r => {
+    if (s.offline) return r.abort('internetdisconnected')
+    if (r.request().method() === 'GET') return s.fail ? json(r, { error: { code: 'X', message: 'x', detail: {} } }, 500) : json(r, sheet())
+    const b = r.request().postDataJSON() as Json
+    s.puts.push(b)
+    if (b.base_revision !== s.rev) return conflict(r)
+    s.rev += 1
+    a.rows = (b.rows as Json[]).map(x => row(x.id as string, 10, { frequency: x.frequency }))
+    return json(r, sheet())
+  })
+  await page.route(`${SHEET}/precedence`, r => {
+    if (s.offline) return r.abort('internetdisconnected')
+    if (r.request().method() === 'PUT') {
+      const b = r.request().postDataJSON() as Json
+      s.precPuts.push(b)
+      if (b.expected_revision_no !== s.rev) return conflict(r)
+      s.rev += 1
+      s.prec = { ...s.prec, edges: b.edges, groups: b.groups, atomics: b.atomics }
+    }
+    return json(r, { ...s.prec, revision_no: s.rev })
+  })
+  await page.route(`${SHEET}/work-rows/confirm`, r => {
+    s.rev += 1
+    const committed = a.drafts
+    a.rows = [...a.rows, ...committed.map(d => row(`w-${d.id as string}`, 10))]
+    a.drafts = []
+    return json(r, { worksheet_id: WS, revision_no: s.rev, committed })
+  })
+  return s
+}
+const go = (page: Page, path: string) => page.evaluate(x => { history.pushState(null, '', x); dispatchEvent(new PopStateEvent('popstate')) }, path)
+const precLoaded = (page: Page) => expect(page.locator('[data-testid="prec-page"][data-loaded="true"]')).toBeVisible()
+async function group(page: Page, ...ids: string[]) {
+  for (const id of ids) await page.getByTestId(`prec-row-${id}`).click()
+  await page.getByTestId('prec-mk-group').click()
+}
+
+test('存檔衝突（步驟 4）：修改留著、再存仍是衝突；按「重新載入」先確認，才換成伺服器的內容', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10)] })
+  const s = await versioned(page, a)
+  const d = dialogs(page)
+  await page.goto(`/cases/${WS}/step/4`)
+  await openSection(page, 'table')
+  const freq = page.getByTestId('row-freq')
+  await freq.fill('3')
+  s.rev = 5
+  a.rows = [row('r1', 10, { frequency: 7 })]
+  await saveButton(page).click()
+  await expect.poll(() => s.puts.length).toBe(1)
+  await page.waitForTimeout(500)
+  await expect(freq).toHaveValue('3')
+  await saveButton(page).click()
+  await expect.poll(() => s.puts.map(b => b.base_revision)).toEqual([1, 1])
+  await expect(page.getByTestId('ws-unsaved')).toBeVisible()
+  const notice = page.getByTestId('ws-sync-notice')
+  await expect(notice).toContainText('沒有存檔')
+  await expect(page.getByTestId('ws-reload')).toHaveText('重新載入（放棄我的修改）')
+  await page.getByTestId('ws-reload').click()
+  await expect.poll(() => d.seen).toEqual([zhTW.workbench.sync.reloadConfirm])
+  await expect(freq).toHaveValue('3')
+  // 讀不到就不放棄修改
+  d.answer.ok = true
+  s.fail = true
+  await page.getByTestId('ws-reload').click()
+  await expect(notice).toContainText('重新載入失敗')
+  await expect(freq).toHaveValue('3')
+  s.fail = false
+  await page.getByTestId('ws-reload').click()
+  await expect(freq).toHaveValue('7')
+  await expect(notice).toHaveCount(0)
+  await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
+  await freq.fill('8')
+  await saveButton(page).click()
+  await expect.poll(() => s.rev).toBe(6)
+  await expect(freq).toHaveValue('8')
+})
+
+test('存檔衝突（步驟 5）：表與線的修改都留著；重新載入後換成伺服器的內容', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10), row('r2', 10)] })
+  const s = await versioned(page, a)
+  dialogs(page, true)
+  await page.goto(`/cases/${WS}/step/4`)
+  await openSection(page, 'table')
+  await page.getByTestId('row-freq').first().fill('3')
+  await page.getByTestId('ws-step-5').click()
+  await precLoaded(page)
+  await group(page, 'r1', 'r2')
+  s.rev = 5
+  a.rows = [row('r1', 10, { frequency: 7 }), row('r2', 10)]
+  await page.getByTestId('jobs-save').click()
+  await expect.poll(() => s.puts.length).toBe(1)
+  await page.waitForTimeout(500)
+  await expect(page.getByTestId('prec-dirty')).toBeVisible()
+  await page.getByTestId('ws-step-4').click()
+  await expect(page.getByTestId('row-freq').first()).toHaveValue('3')
+  await page.getByTestId('ws-step-5').click()
+  await expect(page.getByTestId('ws-sync-notice')).toHaveAttribute('data-kind', 'conflict')
+  await page.getByTestId('ws-reload').click()
+  await expect(page.getByTestId('ws-sync-notice')).toHaveCount(0)
+  await precLoaded(page)
+  await expect(page.getByTestId('prec-dirty')).toHaveCount(0)
+  await page.getByTestId('ws-step-4').click()
+  await expect(page.getByTestId('row-freq').first()).toHaveValue('7')
+  await page.getByTestId('ws-step-5').click()
+  await group(page, 'r1', 'r2')
+  await page.getByTestId('jobs-save').click()
+  await expect.poll(() => s.precPuts.map(b => b.expected_revision_no)).toEqual([5])
+})
+
+test('只有線的存檔衝突（步驟 5）：線留著、顯示衝突', async ({ page }) => {
+  const s = await versioned(page, api({ rows: [row('r1', 10), row('r2', 10)] }))
+  await page.goto(`/cases/${WS}/step/5`)
+  await precLoaded(page)
+  await group(page, 'r1', 'r2')
+  s.rev = 5
+  await page.getByTestId('jobs-save').click()
+  await expect(page.getByTestId('prec-save-error')).toContainText('沒有存檔')
+  await expect(page.getByTestId('ws-sync-notice')).toHaveAttribute('data-kind', 'conflict')
+  await expect(page.getByTestId('prec-dirty')).toBeVisible()
+})
+
+test('全部確認成功但讀回失敗：說明畫面沒更新；之後存檔不會刪掉剛寫入的列', async ({ page }) => {
+  const a = api({ rows: [row('r1', 10)], drafts: [draft('d1')] })
+  const s = await versioned(page, a)
+  dialogs(page, true)
+  await page.goto(`/cases/${WS}/step/4`)
+  await openSection(page, 'table')
+  await expect(page.getByTestId('row-freq')).toHaveCount(1)
+  s.fail = true
+  await page.getByTestId('draft-confirm-all').click()
+  await expect.poll(() => s.rev).toBe(2)
+  await expect(page.getByTestId('row-freq')).toBeEnabled()
+  await page.waitForTimeout(1500)
+  await page.getByTestId('row-freq').fill('3')
+  await saveButton(page).click()
+  await expect.poll(() => s.puts.map(b => b.base_revision)).toEqual([1])  // 舊版號 → 409，不會蓋掉
+  expect(a.rows.length).toBe(2)
+  s.fail = false
+  await page.getByTestId('ws-reload').click()
+  await expect(page.getByTestId('row-freq')).toHaveCount(2)
+  await expect(page.getByTestId('ws-sync-notice')).toHaveCount(0)
+})
+
+test('寫入後讀回失敗的說明：全部確認、存檔都不可只顯示成功；讀回後消失', async ({ page }) => {
+  const s = await versioned(page, api({ rows: [row('r1', 10)], drafts: [draft('d1')] }))
+  await page.goto(`/cases/${WS}/step/4`)
+  await openSection(page, 'table')
+  await expect(page.getByTestId('row-freq')).toHaveCount(1)
+  s.fail = true
+  await page.getByTestId('draft-confirm-all').click()
+  const notice = page.getByTestId('ws-sync-notice')
+  await expect(notice).toHaveText(`${zhTW.workbench.sync.stale}${zhTW.workbench.sync.reload}`)
+  s.fail = false
+  await page.getByTestId('ws-reload').click()  // 沒有修改：不必確認
+  await expect(page.getByTestId('row-freq')).toHaveCount(2)
+  await expect(notice).toHaveCount(0)
+  await page.getByTestId('row-freq').first().fill('3')
+  s.fail = true
+  await saveButton(page).click()
+  await expect(notice).toHaveAttribute('data-kind', 'stale')
+  await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
+  await expect(page.getByTestId('row-freq').first()).toBeEnabled()
+})
+
+test('全部確認途中換到另一份工時表：另一份不鎖，存檔用自己的版號', async ({ page }) => {
+  await versioned(page, api({ rows: [row('r1', 10)], drafts: [draft('d1')] }))
+  const OTHER = '99999999-2222-3333-4444-555555555555'
+  const puts: Json[] = []
+  await page.route(`**/api/v2/worksheets/${OTHER}`, r => {
+    if (r.request().method() === 'PUT') puts.push(r.request().postDataJSON() as Json)
+    return json(r, { worksheet_id: OTHER, status: 'draft', total_tmu: 0, rows: [row('o1', 10)], default_rule_set: null, revision_no: 7 + puts.length, content_hash: null, distance_check_required: false })
+  })
+  await page.goto(`/cases/${WS}/step/4`)
+  await openSection(page, 'table')
+  await expect(page.getByTestId('row-freq')).toHaveCount(1)
+  const post = await hold(page, `${SHEET}/work-rows/confirm`, 'POST')
+  await page.getByTestId('draft-confirm-all').click()
+  await expect.poll(() => post.hits).toBe(1)
+  await go(page, `/cases/${OTHER}/step/4`)
+  await openSection(page, 'table')
+  await page.getByTestId('row-freq').fill('3')
+  const done = page.waitForResponse('**/work-rows/confirm')
+  post.release()
+  await done
+  await page.waitForTimeout(300)
+  await saveButton(page).click()
+  await expect.poll(() => puts.map(b => b.base_revision)).toEqual([7])
+  await expect(page.getByTestId('ws-sync-notice')).toHaveCount(0)
+})
+
+test('離線按「儲存」：說明連不上、解鎖、修改還在；恢復後不會自己送出，再按才存', async ({ page, context }) => {
+  const s = await versioned(page, api({ rows: [row('r1', 10), row('r2', 10)] }))
+  await page.goto(`/cases/${WS}/step/4`)
+  await openSection(page, 'table')
+  const freq = page.getByTestId('row-freq').first()
+  await freq.fill('3')
+  s.offline = true
+  await context.setOffline(true)
+  await saveButton(page).click()
+  await expect(page.getByText(/儲存失敗：連不上伺服器/)).toBeVisible()
+  await expect(freq).toBeEnabled()
+  await expect(freq).toHaveValue('3')
+  await expect(page.getByTestId('ws-unsaved')).toBeVisible()
+  s.offline = false
+  await context.setOffline(false)
+  await page.waitForTimeout(500)
+  expect(s.puts.length).toBe(0)
+  await saveButton(page).click()
+  await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
+  expect(s.puts.length).toBe(1)
+})
+
+test('工序關係存檔途中離開再回來：剛存的 group 還在，再存一次不會清掉', async ({ page }) => {
+  const s = await versioned(page, api({ rows: ['r1', 'r2', 'r3', 'r4'].map(x => row(x, 10)) }))
+  dialogs(page, true)
+  await page.goto(`/cases/${WS}/step/5`)
+  await precLoaded(page)
+  await group(page, 'r1', 'r2')
+  const put = await hold(page, `${SHEET}/precedence`, 'PUT')
+  await page.getByTestId('jobs-save').click()
+  await expect.poll(() => put.hits).toBe(1)
+  await nav(page, /首頁/).click()
+  await expect(page.getByTestId('case-context-bar')).toHaveCount(0)
+  await go(page, `/cases/${WS}/step/5`)
+  await precLoaded(page)
+  put.release()
+  await expect.poll(() => s.rev).toBe(2)
+  await page.waitForTimeout(800)
+  await group(page, 'r3', 'r4')
+  await page.getByTestId('jobs-save').click()
+  await expect.poll(() => s.precPuts.length).toBe(2)
+  expect((s.precPuts[1].groups as Json[]).length).toBe(2)
+  expect(s.precPuts[1].expected_revision_no).toBe(2)
+})
+
+test('存檔等太久沒有回應：解鎖、修改還在，說明可能已存；後來真的存好了就消失', async ({ page }) => {
+  await page.clock.install()
+  const s = await versioned(page, api({ rows: [row('r1', 10)] }))
+  await page.goto(`/cases/${WS}/step/4`)
+  await openSection(page, 'table')
+  await page.getByTestId('row-freq').fill('3')
+  const put = await hold(page, SHEET, 'PUT')
+  await saveButton(page).click()
+  await expect.poll(() => put.hits).toBe(1)
+  await expect(page.getByTestId('row-freq')).toBeDisabled()
+  await page.clock.runFor(61_000)
+  await expect(page.getByTestId('ws-sync-notice')).toContainText('可能已經寫入')
+  await expect(page.getByTestId('row-freq')).toBeEnabled()
+  await expect(page.getByTestId('row-freq')).toHaveValue('3')
+  await expect(page.getByTestId('ws-unsaved')).toBeVisible()
+  put.release()
+  await expect.poll(() => s.rev).toBe(2)
+  await expect(page.getByTestId('ws-sync-notice')).toHaveCount(0)
+  await expect(page.getByTestId('ws-unsaved')).toHaveCount(0)
+})
+
+test('只有工序關係沒存時，步驟 4 的說明與「確認全部」都指到步驟 5', async ({ page }) => {
+  await versioned(page, api({ rows: [row('r1', 10), row('r2', 10)], drafts: [draft('d1')] }))
+  await page.goto(`/cases/${WS}/step/5`)
+  await precLoaded(page)
+  await group(page, 'r1', 'r2')
+  await page.getByTestId('ws-step-4').click()
+  await expect(page.getByTestId('ws-guide')).toContainText(zhTW.cases.guide.s4UnsavedLevel)
+  await page.getByTestId('draft-confirm-all').click()
+  await expect(page.getByText(zhTW.workbench.drafts.saveFirstLevel)).toBeVisible()
+})
+
+test('次數請確認：數量說的是另一個物件時用中性的說法，不顯示合計', async ({ page }) => {
+  const a = api({ drafts: [draft('d1'), draft('d2')],
+    issues: { d1: [hint('object_count', { n: null, advice: 'confirm', reason: null, screw_fix: false, frequency: 1, repeat: 1, evidence: ['再擦拭主板 3 次'], rows: 2, total: 2, other_object: true })] } })
+  await open(page, a, 4)
+  const said = page.getByTestId('draft-row').first().getByTestId('draft-object-count')
+  await expect(said).toContainText('句子寫「再擦拭主板 3 次」。如果這一列不是這個動作，按「略過」；是的話，請確認次數。')
+  await expect(said).not.toContainText('合計')
+})
+
+test('步驟 5 先存表再存線：存表途中換到另一份，不會把另一份的線寫進這一份', async ({ page }) => {
+  const s = await versioned(page, api({ rows: [row('r1', 10), row('r2', 10)] }))
+  dialogs(page, true)
+  const OTHER = '99999999-2222-3333-4444-555555555555'
+  await page.route(`**/api/v2/worksheets/${OTHER}`, r => json(r, { worksheet_id: OTHER, status: 'draft', total_tmu: 0, rows: [row('o1', 10)], default_rule_set: null, revision_no: 2, content_hash: null, distance_check_required: false }))
+  await page.route(`**/api/v2/worksheets/${OTHER}/precedence`, r => json(r, { mode: 'level', edges: [], groups: [], atomics: [], revision_no: 2 }))
+  await page.goto(`/cases/${WS}/step/4`)
+  await openSection(page, 'table')
+  await page.getByTestId('row-freq').first().fill('3')
+  await page.getByTestId('ws-step-5').click()
+  await precLoaded(page)
+  const put = await hold(page, SHEET, 'PUT')
+  await page.getByTestId('jobs-save').click()
+  await expect.poll(() => put.hits).toBe(1)
+  await go(page, `/cases/${OTHER}/step/5`)
+  await precLoaded(page)
+  put.release()
+  await expect.poll(() => s.rev).toBeGreaterThan(1)
+  await page.waitForTimeout(800)
+  expect(s.precPuts).toEqual([])
+})

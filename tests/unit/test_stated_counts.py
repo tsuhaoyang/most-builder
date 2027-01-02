@@ -547,3 +547,57 @@ def test_half_counts_do_not_add_up_to_whole_ones():
 def test_rows_of_something_else_that_happen_to_add_up_are_asked_about(text, rows):
     """AI 漏拆按壓、標籤：剩下的列合計剛好是 3 只是巧合。"""
     assert _ask(*_rows(*rows), text=text).notes
+
+
+# ── 一句有好幾個數量：說的是別的物件時只換措辭，提醒與否、掛哪一列不變 ──
+
+def _unlinked(obj, kind, freq=1):
+    """主板連到地點類：不能當目標物，這一列沒有連物件，只留下解析時的文字。"""
+    m = _m(obj, kind, freq=freq)
+    return replace(m, content={**m.content, "object_vocab_id": None})
+
+
+def _others(text, *rows):
+    """每一列的提醒說的是不是別的物件；沒有提醒的列不在裡面。"""
+    notes = _ask(*rows, text=text).notes
+    return {i: notes[m.id].get("other_object", False) for i, m in enumerate(rows) if m.id in notes}
+
+
+@pytest.mark.parametrize("text,rows,others", [
+    ("擦拭機殼 2 次，再擦拭主板 3 次", [*["機殼 D"] * 2, *["主板 D"] * 3], {0: True, 2: True}), ("掃描條碼 2 次，按壓按鈕 1 次", [*["條碼 D"] * 2, KNOB], {2: True}),
+    ("Wipe the case 2 times, then wipe the board 3 times", [*["case D"] * 2, *["board D"] * 3], {0: True, 2: True}),
+    ("Scan the barcode 2 times, press the button 1 time", [*["barcode D"] * 2, "button M"], {2: True}),
+    # 自己的數量、子句沒寫物件、重複整段：照原本的說法
+    ("擦拭機殼 2 次，擦拭主板 3 次", ["機殼 M", "主板 M"], {0: False, 1: False}), ("拿標籤貼到機殼，按壓 3 次", ["標籤 M"], {0: False}),
+    ("拿螺絲放到治具，重複 3 次", ["螺絲 D"], {0: False}), ("按壓按鈕 2 次，按壓開關 2 次", [*[KNOB] * 4, *["開關 M"] * 2], {0: False}),
+    ("按壓左邊按鈕 2 次和右邊按鈕 3 次", [KNOB] * 2, {0: False}), ("Press the left button 2 times and the right button 3 times", ["button M 2"], {0: False}),
+])
+def test_a_count_of_another_object_only_changes_the_words(text, rows, others):
+    assert _others(text, *_rows(*rows)) == others
+
+
+def test_an_unlinked_row_is_known_by_its_words():
+    rows = [*_rows(*["機殼 D"] * 2), *[_unlinked("主板", "D") for _ in range(3)]]
+    assert _others("擦拭機殼 2 次，再擦拭主板 3 次", *rows) == {0: True, 2: True}
+    assert _others("擦拭機殼 2 次", _bare("D")) == {0: False}, "沒有物件的列不知道是什麼，照原本的說法"
+
+
+@pytest.mark.parametrize("text,rows,real", [
+    ("掃描條碼 2 次，放回", ["條碼 D"] * 2, [0, 1]), ("掃描條碼 2 次，放回", ["條碼 P", "條碼 D"], [1]), ("Scan the barcode 2 times, put it back", ["barcode D"] * 2, [0, 1]),
+    ("左手扶住機殼，右手拿抹布，擦拭機殼 2 次", ["機殼 D", "抹布 P", "抹布 D"], [2]), ("左手扶住機殼，右手拿抹布，擦拭機殼 2 次", ["機殼 H", "抹布 P", "抹布 M"], [2]),
+])
+def test_the_row_that_really_does_it_is_asked_about_until_it_was_looked_at(text, rows, real):
+    """「每個數量只問自己物件的列」試過又退回：這些句子會變成不提醒，或提醒掛到扶機殼的列。只處理別的列，真正那一列仍要提醒。"""
+    now = _rows(*rows)
+    others = [i for i in range(len(now)) if i not in real]
+    for mine in real:
+        left = [replace(m, dismissed=True) if i != mine else m for i, m in enumerate(now)]
+        assert _asked(text, *left) == {mine}
+    assert _asked(text, *[replace(m, dismissed=True) if i in others else m for i, m in enumerate(now)]) & set(real)
+
+
+def test_the_words_for_another_object_do_not_lead_to_a_change():
+    for f in ("zh-TW", "en"):
+        (line,) = [x for x in (FRONTEND / f"{f}.ts").read_text(encoding="utf-8").splitlines() if x.strip().startswith("confirm_other:")]
+        assert re.findall(r"{{(\w+)}}", line) == ["evidence"]
+        assert not re.search(r"刪|編輯|合計|改成|delete|remove|edit|total|change", line, re.IGNORECASE)

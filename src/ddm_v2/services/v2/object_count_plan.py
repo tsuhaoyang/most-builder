@@ -703,6 +703,7 @@ class _Sentence:
         for m in self.members:  # 舊句型（一次拿 N 個、鎖 N 顆）也會要人改這一列
             load[m.id] += bool((m in self.fixes and (self.w.locks or self.excel_n)) or (self.picks and (None in self.counted or self.keys[m.id] in self.counted)))
         found: dict[uuid.UUID, list[str]] = {}
+        others: set[uuid.UUID] = set()  # 只影響措辭：句中這個數量說的是另一個物件
         groups: dict[uuid.UUID, dict[str, Any]] = {}  # 同一組有好幾列時：幾列、合計幾次。不說「拆多了」：多的列可能是真的動作
         for c in counts:
             rows = rows_of[c]
@@ -715,12 +716,22 @@ class _Sentence:
                     if not (m.written or m.dismissed or ((m.frequency_touched or m.repeat_touched) and (load[m.id] == 1 or fits & m.counts)))]
             if todo:
                 found.setdefault(todo[0].id, []).append(self.w.clause_at(c.start))
+                if self._names_another(c, todo[0]):
+                    others.add(todo[0].id)
                 same = [m for m in rows if self._group(m) == self._group(todo[0])]
                 if len(same) > 1:
                     groups[todo[0].id] = {"rows": len(same), "total": round(sum(m.total for m in same), 3)}
         by_id = {m.id: m for m in self.members}
         return {i: {**self._note(by_id[i], "confirm", None, n=None, evidence=list(dict.fromkeys(ev))[:5])[i],
-                    "repeat": max((by_id[i].repeat_of(s) for s in by_id[i].cycle), default=1), **groups.get(i, {})} for i, ev in found.items()}
+                    "repeat": max((by_id[i].repeat_of(s) for s in by_id[i].cycle), default=1), **groups.get(i, {}),
+                    **({"other_object": True} if i in others else {})} for i, ev in found.items()}
+
+    def _names_another(self, c: StatedCount, m: Member) -> bool:
+        """數量所在的子句寫了物件，但不是這一列的。**只用來選提醒的措辭**，不可拿來決定要不要提醒、掛在哪一列。"""
+        text, after = self.w.text, _STOP.search(self.w.text, c.end)
+        clause = text[max((x.end() for x in _STOP.finditer(text, 0, c.start)), default=0): after.start() if after else len(text)]
+        return bool(m.names) and re.search(_alt(m.names), clause) is None \
+            and re.search(_alt(n for x in self.members for n in x.names), clause) is not None
 
     def _has_own_rule(self, c: StatedCount) -> bool:
         """這個數字已經由舊句型（一次拿、鎖附、雙手）處理，或不是要做幾次（名稱裡的數字、怎麼拿）。"""

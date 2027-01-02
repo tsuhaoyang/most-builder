@@ -186,8 +186,8 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
     try { await m.compute.mutateAsync(); setPicked(new Set()) } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }) }
   }
   async function apply() {
-    const { revisionNo, hasUnsaved } = useWiStore.getState()
-    if (hasUnsaved()) { setMsg({ kind: 'warn', text: t('workbench.drafts.saveFirst') }); return }
+    const { revisionNo, hasUnsaved, levelOnlyUnsaved } = useWiStore.getState()
+    if (hasUnsaved()) { setMsg({ kind: 'warn', text: t(levelOnlyUnsaved() ? 'workbench.drafts.saveFirstLevel' : 'workbench.drafts.saveFirst') }); return }
     if (revisionNo == null || !computedAt) { setMsg({ kind: 'warn', text: t('workbench.distance.suggest.recompute') }); return }
     setMsg(null); setFlags({})
     try {
@@ -219,7 +219,8 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
         next = { payload: zeroed, tmu: total_tmu, clearedDistance: { ...row.clearedDistance, ...clearedDistances(distancesOf(row.payload), {}) } }
       } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }); return }
       // 等後端算的時候這一列又被改過（內容或狀態）：不蓋掉，請人再按一次
-      if (useWiStore.getState().rows.find(r => r.id === row.id) !== row) {
+      const now = useWiStore.getState()
+      if (now.writing[ws] || now.rows.find(r => r.id === row.id) !== row) {
         setMsg({ kind: 'err', text: t('workbench.drawer.changedMeanwhile') })
         return
       }
@@ -243,7 +244,7 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
               {m.compute.isPending ? t('workbench.distance.suggest.computing') : t('workbench.distance.suggest.compute')}
             </button>
             <button type="button" className="text-xs px-2 py-1 bg-emerald-600 text-white rounded disabled:opacity-40" data-testid="distance-apply"
-              disabled={picked.size === 0 || m.apply.isPending} onClick={apply}>
+              disabled={picked.size === 0 || m.apply.isPending} onClick={() => void useWiStore.getState().runWrite(ws, apply)}>
               {t('workbench.distance.suggest.apply', { count: picked.size })}
             </button>
           </>
