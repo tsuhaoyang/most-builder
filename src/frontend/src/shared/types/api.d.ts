@@ -3145,6 +3145,20 @@ export interface components {
             /** Owner Employee No */
             owner_employee_no?: string | null;
         };
+        /**
+         * ClearedDistanceIn
+         * @description 標「此動作無距離」時清掉的距離（公分）：A＝[伸手, 腳步]，M＝各分量。
+         */
+        ClearedDistanceIn: {
+            /** A0 */
+            a0?: number[] | null;
+            /** A3 */
+            a3?: number[] | null;
+            /** M3 */
+            m3?: number[] | null;
+            /** A6 */
+            a6?: number[] | null;
+        };
         /** CloneDraftIn */
         CloneDraftIn: {
             /** New Code */
@@ -4892,7 +4906,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "repeat_suggestion" | "object_count" | "multi_pickup";
+            code: "repeat_suggestion" | "object_count" | "pick_missing" | "multi_pickup" | "name_fragment" | "hand_unclear" | "hand_differs";
         };
         /** RowEventOut */
         RowEventOut: {
@@ -4935,7 +4949,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_semantic_mismatch" | "ai_possible_duplicate" | "repeat_suggestion" | "object_count" | "multi_pickup";
+            code: "object_not_zoned" | "parse_incomplete" | "ai_unknown_code" | "distance_missing" | "compute_stale" | "ai_semantic_mismatch" | "ai_possible_duplicate" | "repeat_suggestion" | "object_count" | "pick_missing" | "multi_pickup" | "name_fragment" | "hand_unclear" | "hand_differs" | "hand_missing";
             /**
              * Severity
              * @enum {string}
@@ -5600,6 +5614,11 @@ export interface components {
          */
         WiDraftPatchIn: {
             content: components["schemas"]["WiDraftContent"];
+            /**
+             * Distances Seen
+             * @default false
+             */
+            distances_seen: boolean;
         };
         /** WiRowSaveIn */
         WiRowSaveIn: {
@@ -5641,6 +5660,7 @@ export interface components {
             wi_group?: string | null;
             /** Distance Status */
             distance_status?: ("confirmed" | "manual" | "not_applicable") | null;
+            cleared_distance?: components["schemas"]["ClearedDistanceIn"] | null;
             cycle: components["schemas"]["CycleIn"];
             level?: components["schemas"]["LevelFieldsIn"];
         };

@@ -555,9 +555,23 @@
 - **建議做法**：先確認原因。若成立，使用者切過語言後，忽略較早送出的 `/me` 結果。
 - **對應文件**：[ADR-032](decisions/ADR-032-bilingual-ui-and-data-label-layer.md)。
 
-## BL-ENG-41 — 「此動作無距離」的列仍可能帶非 0 的距離寫入（待 Howard 決定）
+## BL-ENG-41 — 「此動作無距離」的列仍可能帶非 0 的距離寫入（已結案）
 
 - **領域**：`wi-workbench`
-- **現況**（2027-01-02）：標「此動作無距離」後，計算不改 A、M 的值，列上原有的非 0 距離（例：AI 估計的 99）會照樣寫入工時表並計入工時。人標的當下看得到那個值；改版前直接確認時也是如此。
-- **待決定**：ADR-049 D5 定義無距離＝手真的沒移動（A0），是否應一律把 A、M 視為 0。決定前不實作。
-- **對應文件**：[ADR-040](decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md) 2027-01-01 追記、[ADR-049](decisions/ADR-049-quantity-and-frequency-definitions.md) D5。
+- **裁決**（Howard 2027-01-02）：標「此動作無距離」的列，距離一律視為 0。已寫入工時表的舊列不回填，只在再次標記或編輯時套用。
+- **對應文件**：[ADR-040](decisions/ADR-040-zone-first-parse-candidate-objects-bilingual.md) 2027-01-02 裁決、[ADR-049](decisions/ADR-049-quantity-and-frequency-definitions.md) D5。
+
+## BL-ENG-42 — 工具拿、放各一列時，部分寫法不提醒確認次數
+
+- **領域**：`wi-workbench`、`nlp-compiler`
+- 狀態：待辦（2027-01-02 複查發現；工時與改動前相同，不是退步）
+- 現況：「拿 2 支起子，放到治具」「拿 2 支起子，用完插回工具架」，AI 拆成拿、放兩列且動作相同時，系統當成「一支一列」，次數維持 1，沒有「次數請確認」。「放回、歸位、歸還」會提醒；「插回、擺回、放到工具架」不會。
+- 影響：實際是拿、放各一列時少算一半。
+- 位置：`src/ddm_v2/services/v2/wi_draft_service.py` 的 `_RETURNS`。
+
+## BL-ENG-43 — 取消「無距離」後才標「手動」時，沒有說明原本的距離
+
+- **領域**：`spatial-distance`
+- 狀態：待辦（2027-01-02 複查發現；數值依 ADR-040 正確，只缺說明）
+- 現況：草稿標「此動作無距離」→ 取消 → 還沒重算就標「手動」，距離維持畫面上的 0，但「原本 … cm」的說明已經不在。
+- 建議：取消後、重算前保留原值供顯示。

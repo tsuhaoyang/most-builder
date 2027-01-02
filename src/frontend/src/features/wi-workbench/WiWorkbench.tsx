@@ -100,14 +100,15 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   // ADR-041 F3：編輯草稿改在右側抽屜（列表不動）；記下正在看的草稿與可切換的順序
   const [drawer, setDrawer] = useState<{ kind: 'draft' | 'row'; id: string; order: string[] } | null>(null)
   // 抽屜裡有未套用（或還在儲存）的修改時要問的話：從表上點別列的「編輯」時先問（ADR-041 §2.2）
-  const drawerAsk = useRef<string | null>(null)
-  const onDrawerAsk = useCallback((ask: string | null) => { drawerAsk.current = ask }, [])
+  const drawerAsk = useRef<(() => string | null) | null>(null)
+  const onDrawerAsk = useCallback((ask: () => string | null) => { drawerAsk.current = ask }, [])
   // 送出後離開了那一列才失敗：抽屜已經不能說，由這裡通知，直到使用者關掉
   const rowFailures = useWorkspace(s => s.rowFailures)
   const failedHere = failuresOf(rowFailures, activeWs)
   const openDrawer = (next: { kind: 'draft' | 'row'; id: string; order: string[] }) => {
     if (drawer?.kind === next.kind && drawer.id === next.id) { setDrawer(next); return }  // 同一列：未套用的修改還在，不能清掉要問的話
-    if (drawer && drawerAsk.current && !window.confirm(drawerAsk.current)) return
+    const q = drawer ? drawerAsk.current?.() : null
+    if (q && !window.confirm(q)) return
     drawerAsk.current = null
     setDrawer(next)
   }
@@ -374,7 +375,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           </div>
         )}
         {editable && inputMode === 'sentence' && activeWs && (
-          <SentenceInput worksheetId={activeWs} handCode={cur.handCode} wiGroup={curWiGroup} />
+          <SentenceInput worksheetId={activeWs} wiGroup={curWiGroup} />
         )}
         {editable && inputMode === 'upload' && activeWs && (
           // 解析與寫入都用這份工時表的規則版本（建 job 時後端也會驗）
@@ -542,7 +543,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                         onChange={() => toggleSelect(r.id)} />
                     </td>
                     <td className="p-1">{i + 1}</td>
-                    <td className="p-1">{r.handCode}</td>
+                    <td className="p-1">{r.handCode || '—'}</td>
                     <td className="p-1 max-w-xs truncate"
                       title={r.sourceText ? t('workbench.workRows.group.source', { text: r.sourceText }) : undefined}>{rowNarr(r)}</td>
                     {/* ADR-035 D10 F7：作業（wi_group）欄——可直接編輯，共用同一 datalist */}
@@ -706,7 +707,7 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                       {groupRows.map((r, idx) => (
                         <div key={r.id} className="flex items-center gap-3 px-4 py-1.5 text-sm hover:bg-slate-50">
                           <span className="text-xs text-slate-400 w-5 shrink-0">{idx + 1}.</span>
-                          <span className="text-xs text-slate-500 shrink-0">{r.handCode}</span>
+                          <span className="text-xs text-slate-500 shrink-0">{r.handCode || '—'}</span>
                           <span className="flex-1 truncate text-xs">{rowNarr(r)}</span>
                           <span className="text-xs text-blue-600 shrink-0">{r.tmu} TMU</span>
                         </div>

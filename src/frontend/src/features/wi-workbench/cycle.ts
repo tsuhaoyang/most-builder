@@ -19,7 +19,8 @@ export interface CycleState {
   nv: { obj: string; from: string; to: string; component: string; where: string }
   a0: ASlot; b1: string | null; g: string; gMod: Record<string, boolean>; gRepeat: number
   a3: ASlot; b4: string | null; p_base: string; p_addons: string[]; precision: boolean; pRepeat: number
-  m: { verb: string; distance: number; angle: number; rev: number; dia: number }
+  /** `all`：原本有好幾段 M 時各段的距離（編輯器只顯示第一段；`mDistances`）。buildPayload 不讀取 */
+  m: { verb: string; distance: number; angle: number; rev: number; dia: number; all?: number[] }
   x: string; x_sec: number; xRepeat: number; i: string
   a6: ASlot
 }
@@ -98,6 +99,56 @@ export function cmToBandValue(cm: number, bands: ABand[]): number {
 }
 
 const A = (s: ASlot) => ({ reach_cm: s.reach || 0, twist_deg: s.twist || 0, foot_cm: s.foot || 0 })
+
+/** 標「此動作無距離」＝距離一律是 0（Howard 2027-01-02）：清掉伸手、腳步與 M 的移動距離；手轉角度、動作、重複次數不動。 */
+export function zeroDistance(c: CycleState): CycleState {
+  const a = (s: ASlot): ASlot => ({ ...s, reach: 0, foot: 0 })
+  return { ...c, a0: a(c.a0), a3: a(c.a3), a6: a(c.a6), m: c.m.verb ? withMDistances(c.m, mDistances(c.m).map(() => 0)) : c.m }
+}
+/** M 各段的距離；人改過顯示的那一段就只剩那一段（編輯器放不下其他段）。 */
+export const mDistances = (m: CycleState['m']): number[] => (m.all && m.all[0] === m.distance ? m.all : [m.distance])
+export const withMDistances = (m: CycleState['m'], v: number[]): CycleState['m'] => ({ ...m, distance: v[0], ...(m.all ? { all: v } : {}) })
+
+/** 同上，直接改存檔格式的 cycle：編輯器放不下的內容（多個 M 分量、人工指定值）原樣保留。與後端 `no_distance.zero_distances` 一致。 */
+export function zeroPayloadDistance(p: unknown): Record<string, unknown> {
+  const out = { ...((p ?? {}) as Record<string, unknown>) }
+  for (const k of ['a0', 'a3', 'a6']) if (out[k]) out[k] = { ...(out[k] as object), reach_cm: 0, foot_cm: 0 }
+  const m3 = out.m3 as { m_components?: object[] } | null | undefined
+  if (m3?.m_components?.length) out.m3 = { ...m3, m_components: m3.m_components.map(x => ({ ...x, distance_cm: 0 })) }
+  return out
+}
+
+/** 各格的距離（公分）：A＝[伸手, 腳步]，M＝各分量。鍵與後端 `slot_values` 相同。 */
+export type Distances = Partial<Record<'a0' | 'a3' | 'm3' | 'a6', number[]>>
+export function distancesOf(p: unknown): Distances {
+  const c = (p ?? {}) as Record<string, { reach_cm?: number; foot_cm?: number; m_components?: Array<{ distance_cm?: number }> } | null | undefined>
+  const out: Distances = {}
+  for (const k of ['a0', 'a3', 'a6'] as const) if (c[k]) out[k] = [c[k]?.reach_cm || 0, c[k]?.foot_cm || 0]
+  if (c.m3?.m_components?.length) out.m3 = c.m3.m_components.map(x => x.distance_cm || 0)
+  return out
+}
+/** `was` 裡有距離、現在是 0 的格位：標「無距離」清掉的。 */
+export function clearedDistances(was: Distances | null | undefined, now: Distances): Distances {
+  return Object.fromEntries(Object.entries(was ?? {}).filter(([k, v]) =>
+    Array.isArray(v) && v.some(x => x > 0) && !(now[k as keyof Distances] ?? []).some(x => x > 0)))
+}
+
+/** 只換 A、M 的距離數值，值相同的格位原樣不動；M 分量數不同的不換。 */
+export function setDistances(p: unknown, want: Distances): Record<string, unknown> {
+  const out = { ...((p ?? {}) as Record<string, unknown>) }
+  const now = distancesOf(p)
+  for (const [k, v] of Object.entries(want)) {
+    if (k === 'm3' && !now.m3) continue
+    const old = now[k as keyof Distances] ?? [0, 0]
+    if (v.length !== old.length || v.every((x, i) => x === old[i])) continue
+    const slot = out[k] as { m_components?: object[] } | null | undefined
+    out[k] = k === 'm3' ? { ...slot, m_components: slot?.m_components?.map((x, i) => (v[i] === old[i] ? x : { ...x, distance_cm: v[i] })) }
+      : { twist_deg: 0, ...slot, reach_cm: v[0], foot_cm: v[1] }
+  }
+  return out
+}
+/** 把標「無距離」清掉的距離放回去，只放現在仍是 0 的格位。 */
+export const putBackDistances = (p: unknown, was: Distances | null | undefined) => setDistances(p, clearedDistances(was, distancesOf(p)))
 
 export function buildPayload(c: CycleState, ruleSetCode: string): Record<string, unknown> {
   const gm = c.seq === 'GM'

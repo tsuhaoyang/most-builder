@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ddm_v2.schemas.v2.most import CycleIn
 
@@ -35,6 +35,18 @@ class LevelFieldsIn(BaseModel):
 # ADR-038 D6：每列距離狀態。confirmed＝系統算出或 DSX 查到、經人確認；manual＝人工填；
 # not_applicable＝此動作無距離。None＝沒標示。
 DistanceStatus = Literal["confirmed", "manual", "not_applicable"]
+_Cm = Annotated[float, Field(ge=0, le=100_000, allow_inf_nan=False)]
+
+
+class ClearedDistanceIn(BaseModel):
+    """標「此動作無距離」時清掉的距離（公分）：A＝[伸手, 腳步]，M＝各分量。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    a0: Annotated[list[_Cm], Field(min_length=2, max_length=2)] | None = None
+    a3: Annotated[list[_Cm], Field(min_length=2, max_length=2)] | None = None
+    m3: Annotated[list[_Cm], Field(min_length=1, max_length=50)] | None = None
+    a6: Annotated[list[_Cm], Field(min_length=2, max_length=2)] | None = None
 
 
 class WiRowSaveIn(BaseModel):
@@ -55,6 +67,8 @@ class WiRowSaveIn(BaseModel):
     wi_group: str | None = Field(default=None, max_length=200)  # 作業名稱（ADR-035 D10）
     # ADR-038 D6：未帶＝保留該列既有值（id 沿用時）；帶 null＝清除
     distance_status: DistanceStatus | None = None
+    # 標「無距離」（或之後改「手動」）的列清掉了哪些距離，記進處理紀錄供日後放回；未帶＝不知道（舊用戶端）
+    cleared_distance: ClearedDistanceIn | None = None
     cycle: CycleIn
     level: LevelFieldsIn = Field(default_factory=LevelFieldsIn)
 

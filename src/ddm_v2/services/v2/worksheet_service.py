@@ -28,16 +28,18 @@ from ddm_v2.most_engine.narrative import HAND_NAMES, build_narrative
 from ddm_v2.most_engine.narrative_en import build_narrative_en
 from ddm_v2.most_engine.providers import build_label_map, load_options_from_db
 from ddm_v2.most_engine.rule_set_data import TMU_TO_SEC
-from ddm_v2.schemas.v2.most import cycle_in_to_engine, resolve_cycle_rule_set
+from ddm_v2.schemas.v2.most import CycleIn, cycle_in_to_engine, resolve_cycle_rule_set
 from ddm_v2.schemas.v2.worksheet import WiRowSaveIn, WorksheetSaveIn
 from ddm_v2.services.v2 import precedence_service as precedence
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2.access_rules import can_access
 from ddm_v2.services.v2.audit_service import log_audit
 from ddm_v2.services.v2.level_validation_service import assert_publishable, validate_and_persist
+from ddm_v2.services.v2.no_distance import ZERO_SLOTS, distances, zero_distances
+from ddm_v2.services.v2.no_distance_history import KEY, MARKED, Cleared, latest_cleared, still_cleared
 from ddm_v2.services.v2.outbox_service import enqueue_worksheet_saved
 from ddm_v2.services.v2.policy_service import level_summary, modeling_summary
-from ddm_v2.services.v2.row_checks import distance_unmarked_clause
+from ddm_v2.services.v2.row_checks import NO_DISTANCE, distance_unmarked_clause
 from ddm_v2.services.v2.rule_set_service import get_active_rule_set_code
 from ddm_v2.services.v2.worksheet_revision import (
     bump_worksheet_revision,
@@ -272,10 +274,6 @@ async def save_worksheet(
     if "allowance_percent" in payload.model_fields_set:
         ws.allowance_percent = payload.allowance_percent
 
-    # ── 逐列計算（rule-set／vocab／引擎／敘述／SIMO 正規化）：與 preview 共用（ADR-035 D10 B3）──
-    computed, ctx = await compute_rows_for_save(session, ws, payload)
-    rs_row = ctx.rs_row
-
     # 存檔前記下既有列的來源（ADR-038 W1：整份取代原本會把每一列都重寫成 manual，
     # 匯入列與 AI 寫入列一存檔就失去出處）。id 沿用的列保留原來源；新 id 才是 manual。
     prior = {
@@ -304,6 +302,16 @@ async def save_worksheet(
 
     # ADR-041 §3：存檔前後逐列比對，記處理紀錄（內容改動、工序關係改動、新增、刪除）
     before_views = await row_views(session, worksheet_id)
+    # 標「此動作無距離」的列距離一律是 0（2027-01-02 裁決）：新標的、或標著又被編輯的列才清；沒動到的舊列不回填
+    status_of = {r.id: _distance_status_for_save(r, prior.get(r.id), prior_cycles.get(r.id)) for r in payload.rows}
+    old_cleared = await latest_cleared(session, worksheet_id, before_views.keys())
+    saved = [_apply_mark(r, status_of[r.id], before_views.get(r.id), old_cleared.get(r.id)) for r in payload.rows]
+    payload = payload.model_copy(update={"rows": [r for r, _c in saved]})
+
+    # ── 逐列計算（rule-set／vocab／引擎／敘述／SIMO 正規化）：與 preview 共用（ADR-035 D10 B3）──
+    computed, ctx = await compute_rows_for_save(session, ws, payload)
+    rs_row = ctx.rs_row
+
     # 新列的 id 由前端產生：不能借用別張工時表的列 id（處理紀錄以列 id 為鍵）
     await rr.assert_row_ids_free(session, worksheet_id, [r.id for r in payload.rows if r.id not in before_views])
 
@@ -324,13 +332,14 @@ async def save_worksheet(
         computed=computed,
         rs_row=rs_row,
         origin_of=lambda r: _origin_from_prior(prior.get(r.id)),
-        distance_status_of=lambda r: _distance_status_for_save(r, prior.get(r.id), prior_cycles.get(r.id)),
+        distance_status_of=lambda r: status_of[r.id],
     )
     await session.flush()
     if explicit:
         await precedence.restore_edges(session, worksheet_id, kept_edges, {r.id for r in payload.rows})
     await _record_save(session, worksheet_id, before_views, await row_views(session, worksheet_id),
-                       actor=edited_by or "unknown", stage=record_stage)
+                       actor=edited_by or "unknown", stage=record_stage,
+                       old_cleared=old_cleared, cleared={r.id: c for r, c in saved})
     return await finalize_content_change(session, ws, edited_by=edited_by)
 
 
@@ -365,17 +374,20 @@ async def row_views(session: AsyncSession, worksheet_id: uuid.UUID) -> dict[uuid
 
 async def _record_save(
     session: AsyncSession, worksheet_id: uuid.UUID, before: dict, after: dict, *, actor: str, stage: rr.Stage,
+    old_cleared: dict[uuid.UUID, Cleared], cleared: dict[uuid.UUID, Cleared],
 ) -> None:
     for rid, (content, level) in after.items():
         old = before.get(rid)
+        # 標「無距離」清掉的距離有變才記（含變成沒有），讀取時最近一筆就是現況
+        note = {KEY: cleared[rid]} if cleared[rid] != old_cleared.get(rid, {}) else {}
         if old is None:
             await rr.record(session, row_id=rid, worksheet_id=worksheet_id, stage="input", outcome="done",
-                            actor=actor, detail={"source": "worksheet"})
+                            actor=actor, detail={"source": "worksheet", **note})
             continue
         changes = rr.diff(old[0], content)
-        if changes:
+        if changes or note:
             await rr.record(session, row_id=rid, worksheet_id=worksheet_id, stage=stage, outcome="done",
-                            actor=actor, changes=changes, detail={"fields": sorted(changes)})
+                            actor=actor, changes=changes, detail={"fields": sorted(changes), **note})
         lchanges = rr.diff(old[1], level)
         if lchanges:
             await rr.record(session, row_id=rid, worksheet_id=worksheet_id, stage="level", outcome="done",
@@ -450,6 +462,40 @@ def _distance_status_for_save(row_in: WiRowSaveIn, prior: Any, prior_cycle: dict
         if before != after:
             return None
     return prior.distance_status
+
+
+def _apply_mark(r: WiRowSaveIn, status: str | None, before: tuple[dict, dict] | None, old: Cleared | None) -> tuple[WiRowSaveIn, Cleared]:
+    """「無距離」的列：把距離清成 0，並回傳清掉了哪些值（標著無距離或之後改手動的列才有）。
+
+    清掉的值以畫面送來的為準；這裡自己清的記當時的值。沒送的舊用戶端：沒動到的列沿用上次的紀錄，動過的當成沒有紀錄。
+    """
+    if status not in MARKED:
+        return r, {}
+    touched = _touched(r, status, before)
+    was: Cleared = {} if touched else dict(old or {})
+    if KEY in r.model_fields_set:
+        was = r.cleared_distance.model_dump(exclude_none=True) if r.cleared_distance else {}
+    cycle = r.cycle.model_dump(mode="json")
+    if status == NO_DISTANCE and touched and (zero := zero_distances(cycle)) != cycle:
+        was |= {s: v for s in ZERO_SLOTS if any(v := distances(s, cycle.get(s)))}
+        cycle = zero
+        r = r.model_copy(update={"cycle": CycleIn.model_validate(zero)})
+    return r, still_cleared(was, cycle)
+
+
+def _touched(r: WiRowSaveIn, status: str | None, before: tuple[dict, dict] | None) -> bool:
+    """這次存檔有沒有動到這一列的內容（整份存檔會帶全部的列；同動於與工序關係不算）。"""
+    if before is None:
+        return True
+
+    def view(content: dict[str, Any], cycle: dict[str, Any]) -> dict[str, Any]:
+        full = CycleIn.model_validate(cycle).model_dump(mode="json", exclude={"rule_set_code", "frequency", "simo_group_id"}) if cycle else {}
+        return {**{k: content.get(k) or None for k in _CONTENT_COLS if k != "simo_group_id"}, "frequency": float(content["frequency"] or 1),
+                **{f"cycle.{k}": v for k, v in full.items()}}
+
+    old = before[0]
+    return bool(rr.diff(view(old, {k.removeprefix("cycle."): v for k, v in old.items() if k.startswith("cycle.")}),
+                        view({**{k: getattr(r, k, None) for k in _CONTENT_COLS}, "distance_status": status}, r.cycle.model_dump(mode="json"))))
 
 
 def persist_computed_rows(
@@ -587,6 +633,9 @@ async def read_worksheet(session: AsyncSession, worksheet_id: uuid.UUID) -> dict
                         "general_role": lv.general_role, "merge_lock": lv.merge_lock,
                         "action_type": lv.action_type, "machine_unattended": lv.machine_unattended} if lv else None,
         })
+    cleared = await latest_cleared(session, worksheet_id, [wr.id for wr in wrs if wr.distance_status in MARKED])
+    for r in rows:  # 標「無距離」清掉的距離：給人看「原本多少」、改回未標示時放回；不計入 content_hash
+        r[KEY] = cleared.get(uuid.UUID(r["wi_row_id"])) or None
     total = round(total, 3)
     normal_seconds = round(total * TMU_TO_SEC, 4)
     allowance = float(ws.allowance_percent) if ws.allowance_percent is not None else None
@@ -795,11 +844,12 @@ async def clone_worksheet(session: AsyncSession, worksheet_id: uuid.UUID, actor:
         return t if t is not None and vk.allowed(f, keeper_kind.get(t, "")) else v
 
     new_id_of: dict[uuid.UUID, uuid.UUID] = {}
+    cleared = await latest_cleared(session, worksheet_id, [wr.id for wr in wrs if wr.distance_status in MARKED])
     for wr in wrs:
         new_row_id = uuid.uuid4()
         new_id_of[wr.id] = new_row_id
         await rr.record(session, row_id=new_row_id, worksheet_id=new_ws.id, stage="input", outcome="done",
-                        actor=actor or "unknown", ref_id=wr.id, detail={"source": "clone", "from_worksheet": str(ws.id)})
+                        actor=actor or "unknown", ref_id=wr.id, detail={"source": "clone", "from_worksheet": str(ws.id), **({KEY: c} if (c := cleared.get(wr.id)) else {})})
         session.add(WiRow(id=new_row_id, worksheet_id=new_ws.id, seq_no=wr.seq_no,
                           sub_activity=wr.sub_activity, key_parts=wr.key_parts, hand=wr.hand,
                           object_vocab_id=_vid("object_vocab_id", wr.object_vocab_id),

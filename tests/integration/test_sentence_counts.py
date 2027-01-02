@@ -26,7 +26,7 @@ from ddm_v2.models.v2.wi_draft import WiDraftRow
 
 pytestmark = pytest.mark.integration
 
-QUANTITY_HINTS = {"object_count", "repeat_suggestion"}
+QUANTITY_HINTS = {"object_count", "repeat_suggestion", "pick_missing"}
 ALIGN_GM = {**PLACE_GM, "slots": {**PLACE_GM["slots"], "s5": {"base": "p_place_none", "addon": []}}}
 HOLD_GM = {**PICK_GM, "slots": {**PICK_GM["slots"], "s5_P": None, "s5": {"base": "p_hold", "addon": []}}}
 MOTION = {"P": PICK_GM, "L": PICK_GM, "B": PICK_GM, "D": PLACE_GM, "A": ALIGN_GM, "H": HOLD_GM, "F": SCREW_FIX_CM,

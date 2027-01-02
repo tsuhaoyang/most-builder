@@ -103,6 +103,8 @@ class WiDraftPatchIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     content: WiDraftContent
+    # 抽屜裡標了「此動作無距離」、還沒存就改標「手動」：畫面上的 0 是人看著認可的，系統不再重填
+    distances_seen: bool = False
 
 
 class WiDraftOut(BaseModel):
@@ -296,7 +298,7 @@ class DraftComputeOut(BaseModel):
 IssueSeverity = Literal["block", "auto", "hint"]
 IssueCode = Literal["object_not_zoned", "parse_incomplete", "ai_unknown_code", "distance_missing", "compute_stale",
                     "ai_semantic_mismatch", "ai_possible_duplicate", "repeat_suggestion", "object_count",
-                    "multi_pickup"]
+                    "pick_missing", "multi_pickup", "name_fragment", "hand_unclear", "hand_differs", "hand_missing"]
 WorkRowKind = Literal["draft", "row"]
 WorkRowStatus = Literal["pending", "confirmed", "written"]
 
@@ -395,7 +397,8 @@ class RowReviewOut(BaseModel):
     recorded: bool
 
 
-DismissableHint = Literal["repeat_suggestion", "object_count", "multi_pickup"]  # 可略過的提示（單一來源；服務層由此取清單）
+DismissableHint = Literal["repeat_suggestion", "object_count", "pick_missing", "multi_pickup", "name_fragment", "hand_unclear",
+                          "hand_differs"]  # 可略過的提示（單一來源；服務層由此取清單）
 
 
 class RowDismissIn(BaseModel):

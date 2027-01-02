@@ -25,6 +25,8 @@ def _ctx(zoned=(), required=True, fp=None):
 def _draft(**kw):
     base = dict(id=uuid.uuid4(), kind="draft", status="pending", content={})
     base.update(kw)
+    if isinstance(base["content"], dict):
+        base["content"] = {"hand": "RH", **base["content"]}  # 手別的檢查另外測
     return rc.RowView(**base)
 
 
@@ -314,7 +316,31 @@ def test_no_issue_block_and_auto_do_not_need_review():
 
 def test_ai_review_codes_are_exactly_the_hint_specifications():
     """新增 hint 檢查時必須決定它算不算「待處理」：漏加會在這裡失敗。"""
-    assert rc.AI_REVIEW_CODES == {s.code for s in rc.SPECIFICATIONS if s.severity == "hint"}
+    assert rc.AI_REVIEW_CODES == {s.code for s in rc.SPECIFICATIONS if s.severity == "hint"} - {"hand_missing"}
+    assert "hand_missing" in {s.code for s in rc.SPECIFICATIONS}, "只讓人看得出來，不算待處理"
+
+
+def _hand(hand, said=None, unclear=False, source=None, dismissed=(), **kw):
+    return [c for c, _s in codes(_draft(content={"hand": hand, "distance_status": "manual"}, compute_fingerprint="f",
+                                        parse_snapshot={"hand": {"source": source, "said": said, "unclear": unclear},
+                                                        "dismissed": list(dismissed)}, **kw), _ctx(fp="f"))]
+
+
+def test_a_missing_hand_is_shown_and_a_hand_that_differs_from_the_sentence_is_pointed_out():
+    assert _hand(None) == ["hand_missing"] and _hand("RH") == []
+    assert _hand(None, unclear=True) == ["hand_unclear"] and _hand("RH", unclear=True) == []
+    assert _hand("RH", said="LH", source="given") == ["hand_differs"]
+    assert _hand("LH", said="LH", source="given") == [] == _hand("RH", said="LH", source="sentence")
+    assert _hand("RH", said="LH", source="given", human_edited=True) == [], "人改過內容就不再顯示"
+    assert _hand("RH", said="LH", source="given", dismissed=["hand_differs"]) == []
+    assert _hand(None, unclear=True, dismissed=["hand_unclear"]) == []
+
+
+def test_a_cut_off_name_is_shown_until_the_field_is_filled():
+    snap = {"name_fragment": {"to": "子鎖"}}
+    row = lambda **c: [x for x, _s in codes(_draft(content={"distance_status": "manual", **c}, compute_fingerprint="f",  # noqa: E731
+                                                   parse_snapshot=snap), _ctx(fp="f"))]
+    assert "name_fragment" in row() and "name_fragment" not in row(to_vocab_id=str(A))
 
 
 def test_ai_review_codes_match_the_frontend_list():

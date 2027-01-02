@@ -186,7 +186,7 @@ test('「無距離」文案 zh-TW／en 都有、title 用白話定義', () => {
     ]) expect(typeof keys(res, path), path.join('.')).toBe('string')
   }
   expect(keys(zhTW as unknown as Record<string, unknown>, ['workbench', 'drawer', 'distanceNotApplicableTitle']))
-    .toBe('這個動作手不移動（原地操作），不需要算距離')
+    .toBe('這個動作手不移動（原地操作），距離一律算 0')
 })
 
 test('數量提示（ADR-049 A4）：採用改 X 格 repeat_count 並把 frequency 設回 1、改成這一句做 N 次只改 frequency；提示格式不對當沒有；兩個提示算待處理但不算被擋下', () => {
@@ -226,7 +226,7 @@ test('次數提醒的說明、不能採用的原因、不改的原因：兩語�
   // 請人確認的文字不可以建議一個數字；鎖附的說明不提特定工具
   for (const r of [zhTW, en]) {
     const a = r.workbench.drafts.countAdvice
-    for (const k of ['ask', 'ask_fix', 'ask_fix_excel', 'ask_rows', 'ask_rows_fix'] as const) expect(a[k]).not.toContain('{{n}}')
+    for (const k of ['ask', 'ask_fix', 'ask_fix_excel', 'ask_rows', 'ask_rows_fix', 'ask_tool_rows'] as const) expect(a[k]).not.toContain('{{n}}')
     for (const text of [a.repeat, a.ask_fix, a.ask_rows_fix, r.workbench.drafts.quantity.reason.screw_fix_repeat]) expect(text).not.toMatch(/起子|電批|driver/)
     expect(r.workbench.drafts.multiPickup).not.toMatch(/這一句做幾次|Times this sentence/)
   }
@@ -250,7 +250,7 @@ test('Excel 數量未預填的說明：次數已不是 1、或鎖附那一格已
   expect(shown(fix(4))).toEqual([false])
   expect(shown(fix(3))).toEqual([false])  // 人已經設過重複
   expect(shown(fix(), fix(), fix(), fix())).toEqual([true, true, true, true])
-  for (const reason of ['ai_expanded', 'object_count_not_frequency']) {
+  for (const reason of ['ai_expanded', 'tool_rows_unsure', 'object_count_not_frequency']) {
     expect(shown(...Array.from({ length: 4 }, () => pick(reason)))).toEqual([true, true, true, true])
     expect(shown(pick(reason, 4))).toEqual([false])
   }

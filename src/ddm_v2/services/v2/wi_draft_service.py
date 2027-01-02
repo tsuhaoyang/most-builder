@@ -19,12 +19,13 @@ import logging
 import math
 import re
 import uuid
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import func, or_, select
@@ -35,12 +36,17 @@ from ddm_v2.models.v2.rule_set import RuleSet
 from ddm_v2.models.v2.wi_draft import WiDraftRow
 from ddm_v2.models.v2.worksheet import MostWorksheet, ProcessVersion, WiRow
 from ddm_v2.nlp.contracts import CycleDraft, ParseRunResult
-from ddm_v2.nlp.quantities import names_a_tool
+from ddm_v2.nlp.hands import Hand, hands_of_rows, mentions_hand
+from ddm_v2.nlp.quantities import names_a_tool, restore_tool_name
+from ddm_v2.schemas.v2.most import CycleIn
 from ddm_v2.schemas.v2.wi_draft import WiDraftContent, WiDraftCreateItem
 from ddm_v2.schemas.v2.worksheet import LevelFieldsIn, WiRowSaveIn, WorksheetSaveIn
 from ddm_v2.services.v2 import object_count_plan as ocp
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2 import vocab_kinds as vk
+from ddm_v2.services.v2.no_distance import ZERO_SLOTS, m_verbs, put_back, zero_distances
+from ddm_v2.services.v2.no_distance_history import KEY, MARKED, still_cleared
+from ddm_v2.services.v2.row_checks import NO_DISTANCE
 from ddm_v2.services.v2.rule_set_service import get_active_rule_set_code
 from ddm_v2.services.v2.worksheet_revision import bump_worksheet_revision, canonical_json, sha256_hex
 
@@ -362,6 +368,9 @@ async def add_drafts(
     out: list[WiDraftRow] = []
     for i, item in enumerate(items):
         next_sort += 1
+        content = item.content.model_dump(mode="json")
+        if content["distance_status"] == NO_DISTANCE:
+            content["cycle"] = zero_distances(content["cycle"])
         draft = WiDraftRow(
             id=uuid.uuid4(),
             worksheet_id=worksheet_id,
@@ -370,7 +379,7 @@ async def add_drafts(
             sort_order=next_sort,
             source=source,
             status="pending",
-            content=item.content.model_dump(mode="json"),
+            content=content,
             ai_candidates=ai_candidates[i] if ai_candidates is not None else None,
             ai_parse_run_id=ai_parse_run_id,
             import_row_id=import_row_ids[i] if import_row_ids is not None else None,
@@ -384,8 +393,11 @@ async def add_drafts(
         session.add(draft)
         out.append(draft)
     await session.flush()
-    for d in out:
+    for d, item in zip(out, items, strict=True):
         await _record_created(session, d, actor=actor)
+        if d.content["distance_status"] == NO_DISTANCE:
+            typed = slot_values(item.content.model_dump(mode="json")["cycle"])
+            d.parse_snapshot = {**(d.parse_snapshot or {}), "no_distance": cleared_mark({}, typed, slot_values(d.content["cycle"]))}
     return out
 
 
@@ -419,14 +431,15 @@ async def _record_created(session: AsyncSession, d: WiDraftRow, *, actor: str) -
 
 
 async def patch_draft(
-    session: AsyncSession, draft_id: uuid.UUID, content: WiDraftContent, *, actor: str
+    session: AsyncSession, draft_id: uuid.UUID, content: WiDraftContent, *, actor: str, distances_seen: bool = False,
 ) -> WiDraftRow:
+    """`distances_seen`：在畫面上標了「無距離」、還沒存就改標「手動」——目前的 A、M 距離（0）是人看著認可的。"""
     draft = await _get_draft(session, draft_id, for_update=True)
     if draft.status == "committed":
         raise DraftStateConflict("已寫入工時表的草稿不能修改")
     ws = await _get_worksheet(session, draft.worksheet_id)
     await _require_editable(session, ws)
-    await _write_content(session, draft, content.model_dump(mode="json"), actor=actor)
+    await _write_content(session, draft, content.model_dump(mode="json"), actor=actor, distances_seen=distances_seen)
     await session.flush()
     return draft
 
@@ -440,20 +453,82 @@ async def set_frequency(session: AsyncSession, draft: WiDraftRow, n: int, *, act
 
 
 async def _write_content(session: AsyncSession, draft: WiDraftRow, content: dict[str, Any], *, actor: str,
-                         detail: dict[str, Any] | None = None) -> None:
-    """改草稿內容：記處理紀錄、退回待確認、記誰改的。"""
+                         detail: dict[str, Any] | None = None, distances_seen: bool = False) -> None:
+    """改草稿內容：記處理紀錄、退回待確認、記誰改的。「此動作無距離」的規則（2027-01-02 裁決）：
+
+    - 標著：A、M 的距離一律是 0，清掉的值記在 `parse_snapshot.no_distance.was`；
+    - 改成「手動」（或別的狀態）：目前的 A、M 距離算人認可的（`kept`），系統不再重填；
+    - 取消（狀態清空）：人填過的距離還原，其餘由系統重算。
+    """
     before = dict(draft.content or {})
-    draft.content = content
-    changes = rr.diff(_content_view(before), _content_view(draft.content))
-    if changes:
-        await rr.record(session, row_id=draft.id, worksheet_id=draft.worksheet_id, stage="human_edit", outcome="done",
-                        actor=actor, changes=changes, detail={"fields": sorted(changes), **(detail or {})})
+    was_status, status = before.get("distance_status"), content.get("distance_status")
+    snap = dict(draft.parse_snapshot or {})
+    mark = dict(snap.get("no_distance") or {})
+    target, old = content, slot_values(before.get("cycle") or {})
+    # 換了 M 的動作：舊動作的移動距離不適用，不放回去
+    other_m = m_verbs((before.get("cycle") or {}).get("m3")) != m_verbs((content.get("cycle") or {}).get("m3"))
+    # 取消標記、還沒重算就改標「手動」：畫面上的 0 一樣是人看著標的
+    undone = was_status is None and mark.get("recompute") is True
+    accepts = status not in (None, NO_DISTANCE) and (was_status == NO_DISTANCE or distances_seen or undone)
+    if status == NO_DISTANCE or (accepts and distances_seen):
+        # 送來的 0 可能只是畫面上已經清掉的：先放回原值，剩下的差別才是人改的
+        sent = slot_values(content.get("cycle") or {})
+        content = {**content, "cycle": put_back(content.get("cycle") or {}, {s: old[s] for s in ZERO_SLOTS if not any(sent[s]) and not (s == "m3" and other_m)})}
+    # 人這次改過的格位：標記以前記的原值不再適用（之後取消標記不可還原成更早的值）
+    given = slot_values(content.get("cycle") or {})
+    changed = {s for s in ZERO_SLOTS if given[s] != old[s]}
+    if (changed or other_m) and mark:
+        mark = {**mark, "slots": [s for s in mark.get("slots") or [] if s not in changed],
+                "was": {s: v for s, v in (mark.get("was") or {}).items() if s not in changed and not (s == "m3" and other_m)}}
+    if status == NO_DISTANCE or (accepts and distances_seen):
+        target = {**content, "cycle": zero_distances(content["cycle"])} if status == NO_DISTANCE else target
+        mark = cleared_mark(mark, slot_values(content["cycle"]), slot_values(target["cycle"]))
+    if accepts:
+        mark = {**mark, "kept": {s: v for s, v in slot_values(target.get("cycle") or {}).items() if s in ZERO_SLOTS and v}}
+    elif status is None and was_status is not None and mark:
+        typed = await _typed_distances(session, draft, mark.get("was") or {})
+        now = slot_values(content.get("cycle") or {})
+        target = {**content, "cycle": put_back(content.get("cycle") or {}, {s: v for s, v in typed.items() if not any(now[s])})}
+        mark = {"slots": [s for s in mark.get("slots") or [] if s not in typed], "recompute": True}
+    if mark:
+        if is_unfilled_incomplete(draft) and not rr.diff(_content_view({"cycle": before.get("cycle")}), _content_view({"cycle": content.get("cycle")})):
+            snap["cycle_hash"] = cycle_hash(target["cycle"])  # 只清了距離，不算「人補過」：解析不完整的把關不變
+        draft.parse_snapshot = {**snap, "no_distance": mark}
+    draft.content = target
+    # 標記帶來的距離變動不是人核對過格位：和人改的其他內容分開記（`row_checks.substantive_edits`、`slots_edited` 都不算它）
+    by_person = rr.diff(_content_view(before), _content_view(content))
+    by_mark = rr.diff(_content_view(content), _content_view(target))
+    if by_mark and "distance_status" in by_person:
+        by_mark["distance_status"] = by_person.pop("distance_status")
+    for part, extra in ((by_person, detail or {}), (by_mark, {"no_distance": True})):
+        if part:
+            await rr.record(session, row_id=draft.id, worksheet_id=draft.worksheet_id, stage="human_edit", outcome="done",
+                            actor=actor, changes=part, detail={"fields": sorted(part), **extra})
     # 改了內容就要重新確認
     draft.status = "pending"
     draft.confirmed_by = None
     draft.confirmed_at = None
     draft.updated_by = actor
     draft.updated_at = _now()
+
+
+def cleared_mark(mark: dict[str, Any], old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """`parse_snapshot.no_distance`：`slots`＝標「無距離」清成 0 的格位（取消後由系統重算，不當成人填的 0），`was`＝清掉的值（給人看、取消時還原）。"""
+    gone = {s: old[s] for s in ZERO_SLOTS if any(old[s]) and not any(new[s])}
+    slots = {*(mark.get("slots") or []), *gone}
+    return {"slots": [s for s in ZERO_SLOTS if s in slots], "was": {**(mark.get("was") or {}), **gone}, "recompute": True}
+
+
+async def _typed_distances(session: AsyncSession, draft: WiDraftRow, was: dict[str, Any]) -> dict[str, Any]:
+    """標「無距離」之前的距離裡，人填的那幾格。沒有解析值的列（手動新增）：不是上次系統填的就是人填的。"""
+    from ddm_v2.services.v2.draft_distance_service import slots_edited
+
+    if not was:
+        return {}
+    snap = draft.parse_snapshot or {}
+    applied = (snap.get("distance") or {}).get("applied") or {}
+    edited = {s for _id, s in await slots_edited(session, draft.worksheet_id, [draft.id])}
+    return {s: v for s, v in was.items() if s in edited or ("parsed_slots" not in snap and applied.get(s) != v)}
 
 
 def _content_view(content: dict[str, Any]) -> dict[str, Any]:
@@ -608,6 +683,15 @@ async def commit_drafts(
         except PydanticValidationError as exc:
             raise DraftContentInvalid(d.id, f"草稿內容不合格：{exc.error_count()} 個錯誤") from exc
         cycle = content.cycle.model_copy(update={"rule_set_code": code})
+        if content.distance_status == NO_DISTANCE and (old := cycle.model_dump(mode="json")) != (new := zero_distances(old)):
+            # 2027-01-02 裁決之前標的草稿：寫入時補清，留紀錄
+            cycle = CycleIn.model_validate(new)
+            d.content = {**d.content, "cycle": new}
+            snap = dict(d.parse_snapshot or {})
+            d.parse_snapshot = {**snap, "no_distance": cleared_mark(snap.get("no_distance") or {}, slot_values(old), slot_values(new))}
+            await rr.record(session, row_id=d.id, worksheet_id=worksheet_id, stage="compute", outcome="done", actor=rr.SYSTEM,
+                            changes=rr.diff(_content_view({"cycle": old}), _content_view({"cycle": new})),
+                            detail={"by": actor, "no_distance": True}, touch_stage=False)
         # ADR-041 §3.2 D1：一列一生一個 id——寫入後的工時表列沿用草稿 id
         row_id = d.id
         new_rows.append(
@@ -661,8 +745,11 @@ async def commit_drafts(
         d.committed_at = now
         d.updated_by = actor
         d.updated_at = now
+        # 草稿標「無距離」清掉的距離：跟著寫進工時表的那一筆紀錄
+        was = ((d.parse_snapshot or {}).get("no_distance") or {}).get("was") or {} if d.content["distance_status"] in MARKED else {}
+        left = still_cleared(was, d.content["cycle"])
         await rr.record(session, row_id=d.id, worksheet_id=worksheet_id, stage="confirm", outcome="done", actor=actor,
-                        detail={"confirmed_by": d.confirmed_by})
+                        detail={"confirmed_by": d.confirmed_by, **({KEY: left} if left else {})})
     await session.flush()
     out = await finalize_content_change(session, ws, edited_by=actor)
     return out, drafts
@@ -706,7 +793,8 @@ def drafts_from_parse(
     - cycle 用解析的預覽值（AI 路徑是候選算的預覽，`chosen` 仍空；ADR-038 D3：畫面上預填、狀態 pending）。
     - `complete`＝解析判定完整且引擎算得過（engine_gate 無 `engine_reject_*`）＝ADR-037 D3「可接受的 motion」。
     - 一個 motion 都沒解析出來時，仍放一列佔位（降級或失敗的結果照樣進編輯區，ADR-038 D3）。
-    - 手別只用 MOST 已知的（使用者輸入或 Excel 欄），不採信 ai_service 的提示（ADR-037 D3）。
+    - 手別：`hand`（Excel 欄或使用者主動選的）→ 句子明寫的（`nlp.hands`）→ 留空；不採信 ai_service 的提示（ADR-037 D3）。
+      `snapshot.hand`＝{source: given｜sentence｜null, said: 句子對這一列寫的手別, unclear: 句子寫到手但對不出這一列}。
     """
     key = group_key or str(uuid.uuid4())
     raw_group = (wi_group or text or "").strip()
@@ -730,7 +818,12 @@ def drafts_from_parse(
         lb.get("action_id"): [f for f in (lb.get("review_flags") or []) if isinstance(f, str)]
         for lb in ((result.provenance or {}).get("motion_labels") or []) if isinstance(lb, dict)
     }
+    actions, labels = {a.action_id: a for a in result.plan.actions}, _motion_labels(result)
+    said = hands_of_rows(text, [_object_text(a, labels) if (a := actions.get(d.action_id)) is not None else None for d in drafts])
+    hands_unclear = mentions_hand(text)
+    given = cast("Hand | None", hand)
     for idx, d in enumerate(drafts):
+        hand = given or said[idx]
         issues = list(d.issues)
         if unknown_code and "ai_unknown_code" not in issues:
             issues.insert(0, "ai_unknown_code")
@@ -754,6 +847,8 @@ def drafts_from_parse(
             "action_id": d.action_id,
             "routing_status": result.routing_status,
             "wi_group_truncated": truncated,
+            "hand": {"source": "given" if given else "sentence" if hand else None, "said": said[idx],
+                     "unclear": hands_unclear and said[idx] is None},
         }
         cands = cands_by_action.get(d.action_id)
         if cands and len(canonical_json(cands)) > MAX_CANDIDATES_BYTES:
@@ -811,7 +906,10 @@ async def add_parsed_drafts(
         for d in existing:
             await session.delete(d)
         await session.flush()
+    result, fragments = repair_names(result, text)
     parsed = drafts_from_parse(result, text=text, hand=hand, wi_group=wi_group, ai_status=ai_status)
+    parsed = [ParsedDraft(p.item, p.candidates, {**p.snapshot, "name_fragment": f}) if (f := fragments.get(p.snapshot["action_id"])) else p
+              for p in parsed]
     parsed = await link_parsed_objects(session, worksheet_id, parsed, result, ai_status=ai_status)
     parsed = apply_quantity_suggestions(parsed, result)  # ADR-049 A3：只記建議，不改任何值
     if import_row is not None:
@@ -881,7 +979,7 @@ async def resequence_open_drafts(session: AsyncSession, worksheet_id: uuid.UUID,
 #   規則 1：句中有數量詞且數字與 Excel 一致 → 套到物件對得上被修飾物件的 motion，其餘為 1。
 #   規則 2：句中沒有數量詞 → 整句重複：套到拆出動作的 motion（ADR-049 A2，不再限 process／move_place）；
 #           沒有對應拆解動作的列不套，標「未套用」。拿工具的列與鎖附列也不套、維持 1 次（Howard 2027-01-01 裁決 Q3），
-#           鎖附改成建議「鎖附那一格重複 N 次」。分不出是不是工具的列照舊套用。
+#           鎖附改成建議「鎖附那一格重複 N 次」。句子寫鎖附、AI 卻沒選「鎖附」的那一列同樣不套，提醒先選「鎖附」。分不出是不是工具的列照舊套用。
 #   規則 3：AI 已把數量展開成同物件的 N 個 motion → 不套，標審核「AI 已展開成 N 個 motion」。
 #   規則 4：其他（對不到、多個候選、數字不一致、Excel 值不是正整數）→ 不猜，標審核。
 # 持工具時 QuantityPolicyV2 會改走 repeat_count；外部 AI 的 plan 沒有工具依賴，這裡一律預填 frequency。
@@ -925,6 +1023,29 @@ def _object_text(action: Any, labels: dict[str, Any]) -> str | None:
     return text or None
 
 
+def repair_names(result: ParseRunResult, text: str) -> tuple[ParseRunResult, dict[str, dict[str, str]]]:
+    """AI 把工具詞切壞的名稱（`motion_labels`）：補得回的補回，補不回的拿掉、不建候選物件。
+    在建草稿時做（不在解析時），所以重用舊解析結果也適用。回（結果, {action_id: {格: 拿掉的文字}}）。純函式。"""
+    labels, dropped = [], {}
+    raw = (result.provenance or {}).get("motion_labels")
+    for lb in raw if isinstance(raw, list) else []:
+        if isinstance(lb, dict):
+            fixed, bad = {}, {}
+            for _field, _role, key in _LINK_FIELDS:
+                if isinstance(name := lb.get(key), str) and name.strip():
+                    new, broken = restore_tool_name(name, text)
+                    fixed[key] = new or ""
+                    if broken:
+                        bad[key.removesuffix("_text")] = name.strip()[:200]
+            lb = {**lb, **fixed}
+            if bad:
+                dropped[str(lb.get("action_id"))] = bad
+        labels.append(lb)
+    if not labels:
+        return result, {}
+    return result.model_copy(update={"provenance": {**result.provenance, "motion_labels": labels}}), dropped
+
+
 _REPEAT_SLOT = "x4"
 _REPEAT_X_CODE = ocp.SCREW_FIX_X_CODE  # X 格，固定秒數 0.216，repeat 整格乘
 
@@ -938,6 +1059,12 @@ def _screw_fix_rows(parsed: list[ParsedDraft]) -> list[int]:
         if getattr(cyc, "seq", None) == "CM" and x4 is not None and x4.x_code == _REPEAT_X_CODE:
             out.append(i)
     return out
+
+
+def _unchosen_fix_rows(parsed: list[ParsedDraft], norm: str, objects: Sequence[str | None]) -> frozenset[int]:
+    """句子寫鎖附、AI 卻沒選「鎖附」的那一列（最多一列；`object_count_plan.unchosen_fix`）。"""
+    found = ocp.unchosen_fix([p.item.content.cycle.model_dump(mode="json") for p in parsed], ocp.Wording(norm), ocp.names_of(objects))
+    return frozenset() if found is None else frozenset({found})
 
 
 def _has_tool_action(result: ParseRunResult) -> bool:
@@ -1008,6 +1135,9 @@ def _handles_tool(p: ParsedDraft, action: Any, text: str | None, vocab_tools: Ma
     return known if known is not None else text is not None and names_a_tool(text)
 
 
+_RETURNS = re.compile(r"[放歸收送][回還]|歸位|\breturn|\bput(?:s|ting)?\b.{0,30}?\bback\b", re.IGNORECASE)
+
+
 def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_quantity: Any, *,
                          vocab_tools: Mapping[uuid.UUID, bool] = MappingProxyType({})) -> list[ParsedDraft]:
     """依 ADR-037 D6 預填數量並在 snapshot 記依據。不改 cycle，只改 content.frequency。純函式。"""
@@ -1024,12 +1154,13 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
     rows = [(p, actions.get(p.snapshot.get("action_id") or "")) for p in parsed]
 
     def note(rule: str, applied: set[int], reason: str | None, n_value: Any = n,
-             withheld: AbstractSet[int] = frozenset(), tools: AbstractSet[int] = frozenset()) -> list[ParsedDraft]:
+             withheld: AbstractSet[int] = frozenset(), tools: AbstractSet[int] = frozenset(),
+             unchosen: AbstractSet[int] = frozenset(), unsure: AbstractSet[int] = frozenset()) -> list[ParsedDraft]:
         out = []
         for i, (p, _a) in enumerate(rows):
             q = {"excel": raw_quantity if n_value is None else n_value, "rule": rule, "applied": i in applied,
                  "reason": None if i in applied else ocp.SCREW_FIX_REPEAT if i in withheld
-                 else ocp.TOOL_ROW if i in tools else reason}
+                 else ocp.SCREW_FIX_UNCHOSEN if i in unchosen else ocp.TOOL_ROW if i in tools else ocp.TOOL_ROWS_UNSURE if i in unsure else reason}
             content = p.item.content
             if i in applied:
                 content = content.model_copy(update={"frequency": float(n)})
@@ -1064,10 +1195,14 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
         return note("4", set(), "no_motion")
 
     objects = [_object_text(a, labels) if a is not None else None for _p, a in rows]
+    unchosen = _unchosen_fix_rows(parsed, norm, objects)
+    handles_tool = frozenset(i for i, (p, a) in enumerate(rows) if a is not None and _handles_tool(p, a, objects[i], vocab_tools))
     # 規則 3：同一物件、同一種動作的 motion 剛好 N 個 → AI 已展開（「拿螺絲＋鎖螺絲」不算：動作不同）。
     # 排在規則 1 之前：展開成 N 個 motion 後若再各乘 N，合計會是 N² 倍
-    types = [a.action_type if a is not None else None for _p, a in rows]
-    for key in {(o, t) for o, t in zip(objects, types) if o}:
+    # 拿、放工具的列不算：「拿起子…放回起子」數量 2 不是展開
+    # （句子數的就是工具時，在規則 1 找到目標後再看）
+    types = [a.action_type if a is not None and i not in handles_tool else None for i, (_p, a) in enumerate(rows)]
+    for key in {(o, t) for o, t in zip(objects, types) if o and t}:
         if sum(1 for o, t in zip(objects, types) if (o, t) == key) == n:
             return note("3", set(), "ai_expanded")
     # 沒有物件文字的列：同類型 motion 剛好 N 個也視為展開（否則 N 個再各乘 N 會變 N²）
@@ -1081,7 +1216,7 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
             return note("4", set(), "sentence_quantity_differs")
         if any(c.unit in _REPEAT_UNITS for c in hits):
             return note("4", set(), "quantity_target_unclear")
-        targets: set[str] = set()
+        targets: list[str] = []
         longest = max((len(o) for o in objects if o), default=0)
         for c in hits:
             tail = norm[c.end: c.end + _QTY_OBJECT_WINDOW + longest]
@@ -1091,14 +1226,22 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
             for o in {o for o in objects if o}:
                 at = tail.find(o)
                 if 0 <= at <= _QTY_OBJECT_WINDOW:
-                    targets.add(o)
-        if len(targets) != 1:
+                    targets.append(o)
+        if len(set(targets)) != 1:
             return note("4", set(), "quantity_target_unclear")
-        (target,) = targets
+        target = targets[0]
+        # 規則 3，數的就是工具（「拿 2 支起子放到治具」）：同一種動作剛好 N 列（拿、放各 N 列時 2N）＝已展開，不乘。
+        # 句子寫了放回、或數量寫了兩次：N 列也可能是拿、放各一列，分不出來 → 一樣不乘，但請人確認
+        mine = {i for i, o in enumerate(objects) if o == target}
+        same = set(Counter(a.action_type for i, (_p, a) in enumerate(rows) if i in mine and a is not None).values())
+        if n is not None and mine <= handles_tool and same & {n, 2 * n}:
+            unsure = frozenset(mine) if len(mine) != 2 * n and (_RETURNS.search(norm) or len(targets) > 1) else frozenset()
+            return note("3", set(), "ai_expanded", unsure=unsure)
         applied = {i for i, o in enumerate(objects) if o == target}
         # 鎖附：N 只乘鎖附那一格，不預填成整句次數（ADR-049、D3-024）；改成建議，等 IE 確認
         withheld = applied & frozenset(_screw_fix_rows(parsed))
-        return suggest_repeat(note("1", applied - withheld, "not_the_counted_object", withheld=withheld), withheld, hits[0].text)
+        return suggest_repeat(note("1", applied - withheld - unchosen, "not_the_counted_object", withheld=withheld,
+                                   unchosen=applied & unchosen), withheld, hits[0].text)
     if _LOOSE_COUNT.search(norm):
         # 句中有「數字＋量詞」但不是 extract_item_counts 認得的寫法：比不了，不猜
         return note("4", set(), "quantity_target_unclear")
@@ -1111,8 +1254,9 @@ def apply_excel_quantity(parsed: list[ParsedDraft], result: ParseRunResult, raw_
     # 例外（Q3）：拿工具一次就好；鎖附只乘鎖附那一格，改成建議
     applied = {i for i, (_p, a) in enumerate(rows) if a is not None}
     withheld = applied & frozenset(_screw_fix_rows(parsed))
-    tools = frozenset(i for i in applied - withheld if _handles_tool(*rows[i], objects[i], vocab_tools))
-    return suggest_repeat(note("2", applied - withheld - tools, "other_motion_not_applied", withheld=withheld, tools=tools), withheld, "")
+    tools = handles_tool & (applied - withheld - unchosen)
+    return suggest_repeat(note("2", applied - withheld - unchosen - tools, "other_motion_not_applied", withheld=withheld, tools=tools,
+                               unchosen=unchosen), withheld, "")
 
 
 class ImportRowsNotFound(Exception):
@@ -1172,7 +1316,9 @@ async def add_blank_import_drafts(
         nd = r.normalized_data or {}
         desc = str(nd.get("description") or "").strip()
         group = str(nd.get("wi_group") or "").strip() or desc
-        hand = nd.get("hand") if nd.get("hand") in ("LH", "RH", "BH") else None
+        given = nd.get("hand") if nd.get("hand") in ("LH", "RH", "BH") else None
+        (said,) = hands_of_rows(desc, [None])
+        hand = given or said
         content = WiDraftContent(
             hand=hand, wi_group=group[:WI_GROUP_MAX] or None, narrative=desc[:2000] or None, cycle=PLACEHOLDER_CYCLE
         )
@@ -1185,6 +1331,7 @@ async def add_blank_import_drafts(
             "action_id": None,
             "routing_status": None,
             "wi_group_truncated": len(group) > WI_GROUP_MAX,
+            "hand": {"source": "given" if given else "sentence" if hand else None, "said": said, "unclear": said is None and mentions_hand(desc)},
             "import_input_hash": r.input_hash,
             "source_text": desc[:MAX_SOURCE_TEXT] or None,
         })

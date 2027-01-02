@@ -111,6 +111,8 @@ export interface WsReadRow {
   wi_group: string | null
   /** ADR-038 D6：距離狀態（confirmed｜manual｜not_applicable｜null） */
   distance_status?: 'confirmed' | 'manual' | 'not_applicable' | null
+  /** 標「無距離」時清掉的距離（最近一次存檔時的紀錄；格位 → 公分）；沒有紀錄是 null */
+  cleared_distance?: Partial<Record<'a0' | 'a3' | 'm3' | 'a6', number[]>> | null
   /** v2_0064：原話（唯讀；存檔不帶） */
   source_text?: string | null
   source_group_key?: string | null
