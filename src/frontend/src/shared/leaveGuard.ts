@@ -8,8 +8,12 @@ const listeners = new Set<() => void>()
 const changed = () => listeners.forEach((f) => f())
 const subscribe = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f) } }
 
+let leaving = false
+/** 使用者已確認離開、整頁馬上要重載：之後不再問（含瀏覽器的離開詢問）。 */
+export const startLeaving = (): void => { leaving = true }
+
 /** 現在離開會遺失的東西（每種一句）；空的＝可以直接離開。重新整理／關閉分頁也看這個。 */
-export const pendingLeave = (): string[] => [...new Set([...asks.keys()].map((a) => a()).filter((x): x is string => !!x))]
+export const pendingLeave = (): string[] => leaving ? [] : [...new Set([...asks.keys()].map((a) => a()).filter((x): x is string => !!x))]
 
 /** 有沒存檔或沒套用的修改就先問；回傳能不能離開。 */
 export function confirmLeave(): boolean {

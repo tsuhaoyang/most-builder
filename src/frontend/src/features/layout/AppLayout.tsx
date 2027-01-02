@@ -37,6 +37,13 @@ export function AppLayout({
   const { t } = useTranslation()
   const qc = useQueryClient()
   const { data: auth } = useAuthMe()
+  const [signingOut, setSigningOut] = useState(false)
+  const [signOutFailed, setSignOutFailed] = useState(false)
+  async function signOut() {
+    setSignOutFailed(false)
+    setSigningOut(true)
+    try { await logout(qc) } catch { setSignOutFailed(true) } finally { setSigningOut(false) }
+  }
 
   return (
     <div
@@ -69,12 +76,18 @@ export function AppLayout({
             {me ? ` · ${me.roles.join(',') || 'viewer'}` : ''}
           </span>
           {auth?.session_login && (
-            <button className="text-xs text-white/80 hover:text-white underline" onClick={() => void logout(qc)}>
+            <button className="text-xs text-white/80 hover:text-white underline" onClick={() => void signOut()} disabled={signingOut}>
               {t('header.logout')}
             </button>
           )}
         </div>
       </header>
+      {signOutFailed && (
+        <div role="alert" data-testid="logout-failed" className="fixed top-14 right-4 z-50 flex items-center gap-3 rounded bg-red-600 px-4 py-2 text-sm text-white shadow-lg">
+          {t('header.logoutFailed')}
+          <button className="underline" onClick={() => setSignOutFailed(false)}>{t('header.logoutFailedClose')}</button>
+        </div>
+      )}
 
       {/* ── Body row: sidebar + main content ── */}
       <div className="flex flex-1 overflow-hidden">

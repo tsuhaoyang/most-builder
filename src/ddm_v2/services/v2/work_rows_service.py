@@ -299,7 +299,7 @@ async def dismiss_hint(session: AsyncSession, worksheet_id: uuid.UUID, row_id: u
 
 
 _NAMED_FIELDS = ("object_vocab_id", "from_vocab_id", "to_vocab_id", "component_vocab_id")  # 名稱用來看懂句子；第一個是目標物
-_WRITTEN_FIELDS = ("hand", "object_vocab_id", "frequency")
+_WRITTEN_FIELDS = ("hand", "object_vocab_id", "frequency", "from_vocab_id", "to_vocab_id", "simo_group_id")
 WrittenRow = tuple[str, uuid.UUID, dict[str, Any]]  # （group_key, id, `ocp.Member.content` 要的欄位）
 
 
@@ -398,9 +398,11 @@ async def _vocab_names(session: AsyncSession, ids: Iterable[Any], ctx: rc.CheckC
 async def _sentences_of(session: AsyncSession, worksheet_id: uuid.UUID, group_key: str, ctx: rc.CheckContext) -> _Sentences:
     """一句：同一份工時表、同 `group_key` 的全部列（含已寫入）。"""
     group = list((await session.execute(_open_group(worksheet_id, group_key))).scalars())
-    written = [(group_key, r.id, {"hand": r.hand, "object_vocab_id": r.object_vocab_id, "frequency": r.frequency, "cycle": r.slot_inputs})
+    written = [(group_key, r.id, {"hand": r.hand, "object_vocab_id": r.object_vocab_id, "frequency": r.frequency, "cycle": r.slot_inputs,
+                                 "from_vocab_id": r.from_vocab_id, "to_vocab_id": r.to_vocab_id, "simo_group_id": r.simo_group_id})
                for r in (await session.execute(
-                   select(WiRow.id, WiRow.hand, WiRow.object_vocab_id, WiRow.frequency, MostCycle.slot_inputs)
+                   select(WiRow.id, WiRow.hand, WiRow.object_vocab_id, WiRow.frequency, WiRow.from_vocab_id, WiRow.to_vocab_id,
+                          WiRow.simo_group_id, MostCycle.slot_inputs)
                    .outerjoin(MostCycle, MostCycle.wi_row_id == WiRow.id)
                    .where(WiRow.worksheet_id == worksheet_id, WiRow.source_group_key == group_key).order_by(WiRow.seq_no))).all()]
     texts = {k: s.text for k, s in (await draft_source_texts(session, group)).items()}

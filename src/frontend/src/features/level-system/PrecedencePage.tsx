@@ -114,13 +114,7 @@ export function PrecedencePage({ activeWs, editable: canEdit }: { activeWs: stri
     return () => { window.removeEventListener('pagehide', onHide); flush(false) }
   }, [activeWs, canEdit])
 
-  // 有未存修改時關閉／重新整理分頁要提醒（頁內切換由 WorksheetPage 的 unsaved 確認處理）
-  useEffect(() => {
-    if (!dirty) return
-    const h = (e: BeforeUnloadEvent) => { e.preventDefault() }
-    window.addEventListener('beforeunload', h)
-    return () => window.removeEventListener('beforeunload', h)
-  }, [dirty])
+  // 關閉、重新整理與離開本頁的提醒都在 WorksheetPage（`hasUnsaved` 含這裡的修改），不另外掛一份：登出確認過後才不會再問一次
 
   // ── 編輯動作 ──
   const edit = useCallback((fn: (m: PModel) => PModel, hints?: Record<string, { x: number; y: number }>) => {

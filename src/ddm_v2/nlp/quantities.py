@@ -434,7 +434,7 @@ _STATED_X = re.compile(r"(?<=[\u4e00-\u9fff])\s*[x×*]\s*(?P<n>\d{1,3})(?![\d.a-
 _STATED_EN_TIMES = re.compile(rf"(?<![\w.-])(?P<n>{_EN_NUM})\s+times?\b|\b(?P<twice>twice)\b", re.IGNORECASE)
 # 英文件數：緊接在動詞後（take 4 screws），或明寫 pcs。句子先去掉複數的 s，press 會變成 pres，兩種都認
 _STATED_EN = re.compile(
-    rf"(?:{_PICK_EN_VERB.pattern}|(?<![\w-])(?:place|put|install|insert|press?|push|pull|wipe|clean|attach|apply|remove|fasten|tighten|move|hold|align"
+    rf"(?:{_PICK_EN_VERB.pattern}|(?<![\w-])(?:place|return|put|install|insert|press?|push|pull|wipe|clean|attach|apply|remove|fasten|tighten|move|hold|align"
     rf"|check|inspect|scan|peel|stick|open|close|tap))\s+(?:the\s+|all\s+)?(?P<n>{_EN_NUM})\s+(?P<noun>[a-z][\w-]*)"
     rf"|(?<![\w.-])(?P<n2>{_EN_NUM})\s*(?:pcs?|pieces?|ea)\b", re.IGNORECASE)
 _NOT_STATED_EN = frozenset({

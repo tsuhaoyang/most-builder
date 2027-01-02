@@ -40,6 +40,8 @@ const en: Widen<typeof zhTW> = {
     appTitle: 'MOST Workbench',
     toggleSidebarAria: 'Toggle sidebar',
     logout: 'Sign out',
+    logoutFailed: 'Sign-out failed. You are still signed in. Please try again.',
+    logoutFailedClose: 'Close',
   },
   auth: {
     title: 'Sign in',
@@ -564,6 +566,7 @@ const en: Widen<typeof zhTW> = {
         repeat: 'The sentence says "{{evidence}}". Driving {{n}} screws in a row multiplies only the fastening motion: click "Edit", set the X motion repeat to {{n}} (now {{r}}) and "Times this sentence is done" to 1 (now {{m}}). If every screw has to be picked up again, you can click "Skip".',
         choose_fix: 'The sentence says to fasten, but the X slot on this row is not set to "Screw fastening", so neither its time nor its count is included yet. Click "Edit", choose "Screw fastening" in X first (the repeat field appears only after that), then set the motion repeat to {{n}}.',
         confirm: 'The sentence says "{{evidence}}". On this row "Times this sentence is done" is {{m}} and the motion repeat is {{r}}. Please check the count: click "Edit" to change it, or "Skip" if it is already right.',
+        confirm_rows: 'The sentence says "{{evidence}}". The same motion has {{rows}} rows, {{total}} times in total. Please check the total against the sentence: click "Edit" to change a count, or "Skip" if it is already right.',
         choose_fix_any: 'The sentence says to fasten, but the X slot on this row is not set to "Screw fastening", so neither its time nor its count is included yet. Click "Edit", choose "Screw fastening" in X first (the repeat field appears only after that), then set the motion repeat.',
       },
       // Why "Use it" is not offered (backend object_count reason)

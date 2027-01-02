@@ -117,7 +117,7 @@ export function FlowRow({
   const vopts = (field: string) => byField.get(field) ?? EMPTY
   const pickNv = (nvKey: NvKey, id: string) => setCur((c) => ({ ...c, nv: { ...c.nv, [nvKey]: id } }))
 
-  const effTmu = subtotalTmu(tmu, cur.freq, null)
+  const subtotal = subtotalTmu(tmu, cur.freq, cur.simoGroup)
   const isSimo = (cur.simoGroup || '').trim() !== ''
   const summary: Array<{ label: string; node: ReactNode; wide?: boolean }> = [
     { label: t('workbench.summary.seq'),
@@ -126,8 +126,8 @@ export function FlowRow({
     { label: t('workbench.summary.baseTmu'), node: <b className="text-base text-[#1a73e8]" data-testid="summary-base-tmu">{tmu ?? '—'}</b> },
     { label: t('workbench.summary.frequency'),
       node: <FrequencyInput value={cur.freq} onChange={(freq) => set({ freq })} className="border rounded w-16 px-1 py-0 text-sm" testId="summary-freq" /> },
-    { label: t('workbench.summary.subtotal'), node: <b className="text-base text-red-600" data-testid="summary-subtotal">{subtotalTmu(tmu, cur.freq, cur.simoGroup) ?? '—'}</b> },
-    { label: t('workbench.summary.ctSeconds'), node: <span>{effTmu != null ? (effTmu * TMU_SEC).toFixed(3) : '—'}</span> },
+    { label: t('workbench.summary.subtotal'), node: <b className="text-base text-red-600" data-testid="summary-subtotal">{subtotal ?? '—'}</b> },
+    { label: t('workbench.summary.ctSeconds'), node: <span data-testid="summary-ct">{subtotal != null ? (subtotal * TMU_SEC).toFixed(3) : '—'}</span> },
     { label: t('workbench.summary.simo'),
       node: <span className={isSimo ? 'text-orange-600 font-bold' : ''}>{isSimo ? t('workbench.summary.simoYes') : t('workbench.summary.simoNo')}</span> },
     { label: t('workbench.summary.miSentence'), node: <span className="text-xs text-slate-600" data-testid="summary-mi">{miSentence || '—'}</span>, wide: true },

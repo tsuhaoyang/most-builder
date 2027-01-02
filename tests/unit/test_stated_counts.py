@@ -5,6 +5,7 @@ import itertools
 import re
 import uuid
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from test_object_count_plan import _ask, _m
@@ -13,6 +14,8 @@ from ddm_v2.nlp.quantities import _NOT_UNIT_ZH, _STATED_EN, stated_counts
 from ddm_v2.services.v2.object_count_plan import Wording
 
 pytestmark = pytest.mark.unit
+
+FRONTEND = Path(__file__).parents[2] / "src/frontend/src/shared/i18n/resources"
 
 
 @pytest.mark.parametrize("text,n,times", [
@@ -152,11 +155,11 @@ def test_repeat_only_moves_its_own_count():
     assert list(_ask(named, button, text="拿重複貼標籤，按壓按鈕 3 次").notes) == [button.id]
 
 
-def test_repeat_is_done_only_when_every_action_was_split():
+def test_repeat_of_everything_is_always_asked_about():
     a, b, press = _m("螺絲"), _m("螺絲"), _m("按鈕", "M")
     text = "拿螺絲，按壓按鈕，重複 2 次"
     assert list(_ask(a, b, press, text=text).notes) != [], "只有拿的列拆成兩列，按壓還是一列"
-    assert _ask(a, b, press, _m("按鈕", "M"), text=text).notes == {}
+    assert _ask(a, b, press, _m("按鈕", "M"), text=text).notes, "整段重複牽涉好幾個動作：對了也請人看一次（只有明確正確才不提醒）"
 
 
 @pytest.mark.parametrize("name,text", [("6 個孔支架", "拿 6 個孔支架"), ("兩件組工具", "拿兩件組工具"), ("2 片裝散熱片", "拿 2 片裝散熱片"), ("支架 3 個孔", "拿支架 3 個孔")])
@@ -284,9 +287,9 @@ def test_an_unknown_action_keeps_asking_until_its_row_was_looked_at(text, obj, t
         assert _asked(text, only) == {0} and _asked(text, how(only, 3)) == set()
 
 
-def test_an_unknown_action_is_done_when_its_rows_were_split():
+def test_an_unknown_action_is_asked_about_even_when_split():
     pick, a, b, c = _m("瓶子"), _m("瓶子", "M"), _m("瓶子", "M"), _m("瓶子", "M")
-    assert _asked("拿瓶子搖晃 3 次", pick, a, b, c) == set()
+    assert _asked("拿瓶子搖晃 3 次", pick, a, b, c) == {0}, "看不懂的動作可能是拿的列：不只一組就請人看"
     assert _asked("拿瓶子搖晃 3 次", pick, _m("瓶子"), _m("瓶子"), a) == {3}, "拆開的是拿的列，不是搖晃"
 
 
@@ -376,3 +379,171 @@ def test_fixing_by_another_row_is_asked_about():
 
 def test_pressing_does_not_ask_about_a_place_row_without_an_object():
     assert _asked("拿標籤貼到機殼，按壓 3 次", _m("標籤"), _bare("D"), _m("標籤", "M")) == {2}
+
+
+# ── 拆成好幾列：次數合計剛好是 N 才算對 ──
+
+def _notes(text, *rows):
+    return _ask(*rows, text=text).notes
+
+
+@pytest.mark.parametrize("text,obj,kind,n", [("按壓按鈕 2 次", "按鈕", "M", 2), ("拿 3 個墊片", "墊片", "P", 3), ("Press the button 2 times", "button", "M", 2), ("重複按壓按鈕 4 次", "按鈕", "M", 4)])
+def test_rows_of_one_motion_must_add_up_to_the_count(text, obj, kind, n):
+    for k in range(2, n + 4):
+        rows = [_m(obj, kind) for _ in range(k)]
+        notes = _notes(text, *rows)
+        if k == n:
+            assert notes == {}, "剛好 N 列、每列 1 次：不提醒"
+            continue
+        (note,) = notes.values()
+        assert (note["advice"], note["rows"], note["total"]) == ("confirm", k, k), "少了、多了都提醒，並說出合計"
+    assert _notes(text, _m(obj, kind, freq=n - 1), _m(obj, kind)) == {}, "次數不平均但合計對"
+    assert _notes(text, _m(obj, kind, freq=n), _m(obj, kind)), "一列已經是 N、又多一列：合計多了"
+
+
+def test_the_blind_test_sentence():
+    """盲測：墊片三列對，按壓拆成三列、句子只寫 2 次。"""
+    pads, places, press = [_m("墊片") for _ in range(3)], [_m("墊片", "D") for _ in range(3)], [_m("按鈕", "M") for _ in range(3)]
+    text = "拿 3 個墊片放到治具，按壓按鈕 2 次"
+    for first in ([], pads, places):
+        rows = [*(first or pads), *press]
+        (i,) = _notes(text, *rows)
+        assert i == press[0].id and _notes(text, *rows)[i]["evidence"] == ["按壓按鈕 2 次"]
+    assert list(_notes(text, *pads, *places, *press)) == [press[0].id]
+    assert _notes(text, *pads, *places, *press[:2]) == {}, "刪掉多的那一列就對了"
+
+
+@pytest.mark.parametrize("how", ["改過", "略過"])
+def test_too_many_rows_stop_asking_once_looked_at(how):
+    rows = [_m("按鈕", "M") for _ in range(3)]
+    for order in itertools.permutations(range(3)):
+        now = list(rows)
+        for i in order:
+            assert _notes("按壓按鈕 2 次", *now)
+            now[i] = replace(now[i], **({"frequency_touched": True} if how == "改過" else {"dismissed": True}))
+        assert _notes("按壓按鈕 2 次", *now) == {}
+
+
+def test_a_placed_row_that_was_not_split_is_still_asked_about():
+    pads, place = [_m("墊片") for _ in range(3)], _m("墊片", "D")
+    assert list(_notes("拿 3 個墊片放到治具", *pads, place)) == [place.id]
+
+
+def _at(obj, kind, freq=1, frm=None, to=None, **kw):
+    m = _m(obj, kind, freq=freq, **kw)
+    return replace(m, content={**m.content, **{f: str(uuid.uuid5(uuid.NAMESPACE_DNS, v)) if v else None for f, v in (("from_vocab_id", frm), ("to_vocab_id", to))}})
+
+
+def _rows(*specs):
+    """「按鈕 M 2 治具」：物件、種類、次數、到哪裡。"""
+    return [_at(o, k, float(f[0]) if f else 1, to=f[1] if len(f) > 1 else None) for o, k, *f in (x.split() for x in specs)]
+
+
+PAD, KNOB = "墊片 D", "按鈕 M"
+NOT_CLEAR = [
+    ("按壓按鈕 2 次，放開，再按壓按鈕 2 次", [KNOB] * 2), ("按壓按鈕 2 次，放開，再按壓按鈕 2 次", [f"{KNOB} 2"]), ("按壓按鈕 2 次，放開，再按壓按鈕 2 次", [KNOB] * 4),
+    ("按壓按鈕 2 次，放開，按壓", [KNOB] * 2), ("按壓按鈕 2 次，再按壓按鈕", [f"{KNOB} 2"]), ("Press the button 2 times, release, press the button", ["button M"] * 2),
+    ("按壓按鈕 2 次，再一次", [KNOB] * 2), ("按壓按鈕和開關 2 次", [f"{KNOB} 2"]), ("按壓左右按鈕 2 次", [f"{KNOB} 2"]),
+    ("按壓按鈕 2 次，按壓開關 2 次", [*[KNOB] * 4, *["開關 M"] * 2]),
+    ("拿 2 支起子，放回 2 支起子", ["起子 D"] * 2), ("拿 2 支起子，放回 2 支起子", ["起子 D 2"] * 2), ("拿 2 支起子，用完歸位", ["起子 D"] * 2), ("拿 2 支起子，用完歸位", ["起子 D 2"] * 2),
+    ("拿 2 支起子，鎖附，放回起子", ["起子 D"] * 2), ("Take 2 pads, then return", ["pad D"] * 2), ("Take 2 pads, put them back", ["pad D"] * 2),
+    ("拿 2 個墊片放到治具，再放到機殼", [PAD] * 2), ("拿 2 個墊片放到治具，再放到機殼", ["墊片 D 1 治具", "墊片 D 1 機殼"]), ("拿 2 個墊片放到治具，再放到機殼", ["墊片 D 2 治具", "墊片 D 2 機殼"]),
+    ("拿 3 個墊片放到治具，再放到機殼", ["墊片 D 2", "墊片 D 1"]), ("拿 3 個墊片放到治具，再放到機殼", ["墊片 D 1", "墊片 D 2"]), ("拿 3 個墊片放到治具，再放到機殼", ["墊片 D 2 治具", "墊片 D 1 機殼"]),
+    ("拿 2 個墊片放到治具，按壓按鈕，再放到機殼", [PAD, PAD, KNOB]), ("拿 2 個墊片放到治具並放到機殼", [PAD] * 2), ("拿 2 個墊片放到治具然後放到機殼", [PAD] * 2),
+    ("拿 2 個墊片放到治具和機殼", [PAD] * 2), ("拿 2 個墊片分別放到治具", [PAD] * 2), ("拿 2 個墊片放到治具兩側", [PAD] * 2), ("Take 2 pads and place on tray then place on case", ["pad D"] * 2),
+    ("從左料盒和右料盒拿 4 個墊片放到治具", ["墊片 D 4"]), ("從左料盒、右料盒拿 4 個墊片放到治具", [PAD] * 4), ("Take 2 pads from left bin and right bin", ["pad P"] * 2),
+    ("拿 4 支起子放到治具", ["起子 D 4"] * 2), ("拿 2 個墊片，再拿墊片", [PAD] * 2), ("拿 2 個墊片，放 2 個墊片到治具", [PAD] * 4),
+]
+
+
+@pytest.mark.parametrize("excel", [None, "預填"])
+@pytest.mark.parametrize("text,rows", NOT_CLEAR, ids=str)
+def test_anything_but_clearly_right_is_asked_about(text, rows, excel):
+    """每一列都要看過才停；Excel 預填的次數不算人看過。"""
+    now = _rows(*rows)
+    n = stated_counts(Wording(text).text)[0].n
+
+    def asked():
+        return [i for i, m in enumerate(now) if m.id in _ask(*now, text=text, excel=n if excel else None).notes]
+
+    assert asked(), "一定要提醒"
+    seen = 0
+    while todo := asked():
+        now[todo[0]] = replace(now[todo[0]], dismissed=True)
+        seen += 1
+    assert 0 < seen <= len(rows)
+
+
+CLEAR = [
+    ("拿 3 個把手", ["把手 P"] * 3), ("拿 3 個把手放到機殼", ["把手 D"] * 3), ("拿 3 個墊片放到治具", [*["墊片 P"] * 3, *["墊片 D 1 治具"] * 3]), ("拿 3 個墊片放到治具", ["墊片 P 3", "墊片 D 3 治具"]),
+    ("從料盒拿 3 個墊片，再放到治具", [PAD] * 3), ("拿起子，拿 3 個墊片放到治具，放回起子", ["起子 D", "墊片 D 3", "起子 D"]), ("拿螺絲放到機殼，拿 3 個墊片放到治具", ["螺絲 D", *[PAD] * 3]),
+    ("按壓按鈕 2 次", [KNOB] * 2), ("按壓按鈕 2 次", [f"{KNOB} 2"]), ("按壓按鈕 2 次，放回墊片到料盒", [KNOB, KNOB, PAD]), ("按壓按鈕 2 次，按壓開關 2 次", [*[KNOB] * 2, *["開關 M"] * 2]),
+    ("拿 3 個墊片放到治具，按壓按鈕 2 次", [*[PAD] * 3, *[KNOB] * 2]), ("拿 3 個墊片放到治具，按壓墊片 2 次", [*[PAD] * 3, *["墊片 M"] * 2]),
+    ("Take 3 pads and place on tray, press the button 2 times", [*["pad D"] * 3, "button M 2"]), ("拿 4 支起子放到治具", ["起子 D"] * 4),
+    ("拿排線插入主板，共 3 條", ["排線 M"] * 3), ("拿取螺絲，一次 3 顆，放到機殼", ["螺絲 D"] * 3),
+]
+
+
+@pytest.mark.parametrize("excel", [None, "預填"])
+@pytest.mark.parametrize("text,rows", CLEAR, ids=str)
+def test_clearly_right_is_not_asked_about(text, rows, excel):
+    n = stated_counts(Wording(text).text)[0].n
+    assert _ask(*_rows(*rows), text=text, excel=n if excel else None).notes == {}
+
+
+def _note(text, rows):
+    return next(iter(_ask(*rows, text=text).notes.values()))
+
+
+def test_only_the_same_group_is_counted():
+    assert [_note("按壓按鈕 2 次", _rows(*[KNOB] * 3))[k] for k in ("rows", "total")] == [3, 3]
+    assert _note("拿 2 個墊片放到治具，再放到機殼", _rows("墊片 D 2", "墊片 D 2"))["total"] == 4
+    assert "rows" not in _note("拿 2 個墊片放到治具，再放到機殼", _rows("墊片 D 1 治具", "墊片 D 1 機殼")), "位置不同，不合計"
+
+
+@pytest.mark.parametrize("text,rows", [
+    ("擦拭機殼，按壓機殼 2 次", ["機殼 M"] * 3), ("拿 2 個墊片放到治具，對準墊片", [PAD] * 3), ("拿 2 支起子，用完掛在架上", ["起子 D"] * 4),
+])
+def test_rows_that_are_right_are_never_called_extra(text, rows):
+    """拆法正確、合計比句中的數字多：可以請人看，但不可說「拆多了」或引導刪列（會刪掉真的動作）。"""
+    n = _note(text, _rows(*rows))
+    assert n["advice"] == "confirm" and "extra" not in n
+    texts = [line for f in ("zh-TW", "en") for line in (FRONTEND / f"{f}.ts").read_text(encoding="utf-8").splitlines() if re.match(r"\s+confirm(_rows)?: '(句子寫|The sentence)", line)]
+    assert len(texts) == 4 and not [t for t in texts if re.search(r"刪|多的列|比句子多|delete|remove|extra|more than|每一列都要做|needed", t, re.IGNORECASE)]
+
+
+def test_two_sources_prefilled_with_the_excel_quantity():
+    rows = [_at("墊片", "D", 4, frm=f, to="治具") for f in ("左料盒", "右料盒")]
+    assert _ask(*rows, text="拿 4 個墊片放到治具", excel=4).notes, "句子沒寫兩個來源，列有兩組也要問"
+
+
+def test_changing_one_row_does_not_hide_the_others():
+    a, b, c = _rows(*[KNOB] * 3)
+    assert _asked("按壓按鈕 2 次", _set(a, 2), b, c) == {1}
+    assert _asked("按壓按鈕 2 次", _set(a, 2), _set(b, 1), c) == {2}
+
+
+def test_said_twice_on_one_row_accepts_the_sum():
+    (row,) = _rows(KNOB)
+    text = "按壓按鈕 2 次，放開，再按壓按鈕 2 次"
+    assert _asked(text, _set(row, 4)) == set() and _asked(text, _set(row, 3)) == {0}
+
+
+def test_a_written_simo_row_counts_as_zero():
+    """標 SIMO 的列不計時間：兩列裡有一列是 SIMO，合計就不到 2。"""
+    a, b = _rows(KNOB, KNOB)
+    done = replace(a, written=True)
+    assert _asked("按壓按鈕 2 次", done, b) == set()
+    assert _asked("按壓按鈕 2 次", replace(done, content={**done.content, "simo_group_id": "S"}), b) == {1}
+
+
+def test_half_counts_do_not_add_up_to_whole_ones():
+    assert _notes("按壓按鈕 2 次", _m("按鈕", "M", freq=0.5), _m("按鈕", "M", freq=0.5))
+
+
+@pytest.mark.parametrize("text,rows", [
+    ("鎖附螺絲，貼上 3 張標籤", ["螺絲 P 2", "螺絲 P 1"]), ("拿螺絲放到治具，按壓 3 次", ["螺絲 D 2", "螺絲 D 1"]), ("拿螺絲放到治具，按壓 3 次", ["螺絲 D 3"]),
+])
+def test_rows_of_something_else_that_happen_to_add_up_are_asked_about(text, rows):
+    """AI 漏拆按壓、標籤：剩下的列合計剛好是 3 只是巧合。"""
+    assert _ask(*_rows(*rows), text=text).notes

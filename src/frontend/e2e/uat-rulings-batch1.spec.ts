@@ -521,3 +521,181 @@ test('區域對不上的訊息：英文單數與複數、不把原因說死', as
   for (const r of [zhTW, en]) expect(`${r.cases.step4.noStation}${r.cases.step4.unzoned}`).not.toMatch(/仍可核准|can still approve/)
   for (const code of ['X_SECONDS_REQUIRED', 'A_NEGATIVE', 'A_RETURN_COMPONENT'] as const) expect(errorsZh[code]).toBeTruthy()
 })
+
+// ── PR #132 盲測後補的 ─────────────────────────────────────────
+
+async function signedIn(page: Page) {
+  const s = { out: 0 }
+  const ME = { employee_no: 'E1001', roles: ['analyst'], display_name: null, session_login: true }
+  await page.route('**/api/v2/auth/me', r => (s.out ? json(r, { error: { code: 'UNAUTHORIZED', message: 'x', detail: {} } }, 401) : json(r, ME)))
+  await page.route('**/api/v2/auth/logout', r => { s.out++; return json(r, { ok: true }) })
+  return s
+}
+const logoutButton = (page: Page) => page.locator('header').getByRole('button', { name: '登出' })
+
+for (const where of ['工時表', '抽屜', '工序關係頁']) {
+  test(`登出：${where}有未存檔的修改時先問；取消完全不送、還能存檔，確定才登出而且只問一次`, async ({ page }) => {
+    const a = api({ rows: [row('r1', 10)], drafts: [draft('d1')] })
+    const types: string[] = []
+    page.on('dialog', x => types.push(x.type()))
+    const d = dialogs(page)
+    await page.setViewportSize({ width: 1920, height: 1000 })
+    await open(page, a, 4)
+    const s = await signedIn(page)
+    await page.reload()
+    if (where === '抽屜') {
+      await page.getByTestId('draft-edit').first().click()
+      await drawerOf(page).getByTestId('summary-freq').fill('3')
+      await expect(drawerOf(page).getByTestId('drawer-apply')).toBeEnabled()
+    } else {
+      await openSection(page, 'table')
+      await page.getByTestId('row-freq').fill('3')
+      if (where === '工序關係頁') await page.getByTestId('ws-step-5').click()
+    }
+    // 抽屜開著會蓋住右上角的按鈕，鍵盤仍按得到
+    await logoutButton(page).press('Enter')
+    await expect.poll(() => d.seen.length).toBe(1)
+    expect([s.out, types]).toEqual([0, ['confirm']])
+    await expect(page.getByTestId('login-page')).toHaveCount(0)
+    await expect(page.getByTestId('case-context-bar')).toBeVisible()
+    if (where === '工時表') {
+      await expect(page.getByTestId('row-freq')).toHaveValue('3')
+      await page.getByRole('button', { name: '儲存', exact: true }).click()
+      await expect.poll(() => a.saved.length).toBe(1)
+      expect((a.saved[0].rows as Json[])[0].frequency).toBe(3)
+      await page.getByTestId('row-freq').fill('4')
+    }
+    d.answer.ok = true
+    await logoutButton(page).press('Enter')
+    await expect(page.getByTestId('login-page')).toBeVisible()
+    expect([s.out, types]).toEqual([1, ['confirm', 'confirm']])
+  })
+}
+
+test('登出：只有工序關係的線還沒存也先問，確定後瀏覽器不再問', async ({ page }) => {
+  const types: string[] = []
+  page.on('dialog', x => types.push(x.type()))
+  const d = dialogs(page)
+  await install(page, api({ rows: [row('r1', 10), row('r2', 10)] }))
+  await page.route(`**/api/v2/worksheets/${WS}/precedence`, r => json(r, { mode: 'explicit', revision_no: 1, edges: [], groups: [], atomics: [] }))
+  const s = await signedIn(page)
+  await page.goto(`/cases/${WS}/step/5`)
+  await expect(page.locator('[data-testid="prec-page"][data-loaded="true"]')).toBeVisible()
+  for (const id of ['r1', 'r2']) await page.getByTestId(`prec-row-${id}`).click()
+  await page.getByTestId('prec-mk-group').click()
+  await expect(page.getByTestId('prec-dirty')).toBeVisible()
+  await logoutButton(page).click()
+  await expect.poll(() => d.seen).toEqual([zhTW.cases.page.unsavedConfirm])
+  await expect(page.getByTestId('prec-dirty')).toBeVisible()
+  expect(s.out).toBe(0)
+  // 直接重新整理：瀏覽器照樣會問
+  expect(await page.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented })).toBe(true)
+  d.answer.ok = true
+  await logoutButton(page).click()
+  await expect(page.getByTestId('login-page')).toBeVisible()
+  expect([s.out, types]).toEqual([1, ['confirm', 'confirm']])
+})
+
+for (const how of ['後端回 500', '斷線']) {
+  test(`登出失敗（${how}）：不重載、說明仍是登入、修改還在；再離開照樣會問，恢復後可以登出`, async ({ page }) => {
+    const a = api({ rows: [row('r1', 10)] })
+    const types: string[] = []
+    page.on('dialog', x => types.push(x.type()))
+    dialogs(page, true)
+    await install(page, a)
+    const s = await signedIn(page)
+    let broken = true
+    await page.route('**/api/v2/auth/logout', r => (!broken ? r.fallback() : how === '斷線' ? r.abort() : json(r, { error: { code: 'INTERNAL', message: 'x', detail: {} } }, 500)))
+    await page.goto(`/cases/${WS}/step/4`)
+    await openSection(page, 'table')
+    await page.getByTestId('row-freq').fill('3')
+    await page.evaluate(() => { sessionStorage.setItem('ddm.workspace.upload.w1', '{}'); (window as unknown as { kept: boolean }).kept = true })
+    await logoutButton(page).click()
+    await expect(page.getByTestId('logout-failed')).toContainText('登出失敗，仍是登入狀態，請再試一次')
+    await expect(page.getByTestId('row-freq')).toHaveValue('3')
+    expect(await page.evaluate(() => [(window as unknown as { kept?: boolean }).kept, sessionStorage.getItem('ddm.workspace.upload.w1')])).toEqual([true, '{}'])
+    // 沒有殘留「已確認離開」：重新整理照樣會問
+    expect(await page.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented })).toBe(true)
+    broken = false
+    await logoutButton(page).click()
+    await expect(page.getByTestId('login-page')).toBeVisible()
+    expect([s.out, types]).toEqual([1, ['confirm', 'confirm']])
+  })
+}
+
+test('登出回 401：其實已經登出，當作成功，回登入頁、不說登出失敗', async ({ page }) => {
+  const types: string[] = []
+  page.on('dialog', x => types.push(x.type()))
+  dialogs(page, true)
+  await install(page, api({ rows: [row('r1', 10)] }))
+  const s = await signedIn(page)
+  await page.route('**/api/v2/auth/logout', r => { s.out++; return json(r, { error: { code: 'UNAUTHORIZED', message: 'x', detail: {} } }, 401) })
+  await page.goto(`/cases/${WS}/step/4`)
+  await openSection(page, 'table')
+  await page.getByTestId('row-freq').fill('3')
+  await page.evaluate(() => sessionStorage.setItem('ddm.workspace.upload.w1', '{}'))
+  await logoutButton(page).click()
+  await expect(page.getByTestId('login-page')).toBeVisible()
+  await expect(page.getByTestId('logout-failed')).toHaveCount(0)
+  expect(await page.evaluate(() => sessionStorage.getItem('ddm.workspace.upload.w1'))).toBeNull()
+  expect([s.out, types]).toEqual([1, ['confirm']])
+})
+
+test('登出成功清掉上傳進度（其他暫存不動）；同一人再登入，工時表與上傳按鈕照常', async ({ page }) => {
+  await install(page, api({ rows: [row('r1', 10)] }))
+  const s = await signedIn(page)
+  await page.route('**/api/v2/auth/login', r => { s.out = 0; return json(r, { employee_no: 'E1001', roles: ['analyst'], display_name: null, session_login: true }) })
+  await page.goto(`/cases/${WS}/step/2`)
+  await expect(page.getByTestId('case-context-bar')).toBeVisible()
+  await page.evaluate(ws => { sessionStorage.setItem(`ddm.workspace.upload.${ws}`, JSON.stringify({ importId: 'i', jobId: 'j', total: 3 })); sessionStorage.setItem('ddm.workspace.upload.other', '{}'); sessionStorage.setItem('keep', '1') }, WS)
+  await logoutButton(page).click()
+  const login = page.getByTestId('login-page')
+  await expect(login).toBeVisible()
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter(k => k.startsWith('ddm.workspace.upload.') || k === 'keep'))).toEqual(['keep'])
+  await login.getByLabel('員工編號').fill('E1001')
+  await login.getByRole('button', { name: '登入' }).click()
+  await expect(login).toBeHidden()
+  await expect(page.getByTestId('case-context-bar')).toBeVisible()
+  await page.getByTestId('input-mode-upload').click()
+  await expect(page.getByTestId('upload-open')).toBeEnabled()
+})
+
+test('登出：沒有未存檔的修改就不問', async ({ page }) => {
+  const d = dialogs(page)
+  const s = await (async () => { await install(page, api({ rows: [row('r1', 10)] })); return signedIn(page) })()
+  await page.goto(`/cases/${WS}/step/4`)
+  await expect(page.getByTestId('case-context-bar')).toBeVisible()
+  await logoutButton(page).click()
+  await expect(page.getByTestId('login-page')).toBeVisible()
+  expect([s.out, d.seen]).toEqual([1, []])
+})
+
+test('次數請確認：同一個動作有好幾列時說出幾列、合計幾次', async ({ page }) => {
+  const a = api({ drafts: [draft('d1'), draft('d2'), draft('d3')],
+    issues: { d1: [hint('object_count', { n: null, advice: 'confirm', reason: null, screw_fix: false, frequency: 1, repeat: 1, evidence: ['按壓按鈕 2 次'], rows: 3, total: 3 })] } })
+  await open(page, a, 4)
+  await expect(page.getByTestId('draft-row').first().getByTestId('draft-object-count')).toContainText('句子寫「按壓按鈕 2 次」，同一個動作有 3 列、次數合計 3。')
+  // 多的列可能是真的動作：不可以叫人刪列
+  await expect(page.getByTestId('draft-row').first().getByTestId('draft-object-count')).not.toContainText('刪')
+})
+
+test('手動輸入底部的「本列」TMU 與秒數和小計相同（含次數，SIMO 為 0）', async ({ page }) => {
+  await open(page, api(), 2)
+  await page.getByTestId('input-mode-manual').click()
+  const editor = page.getByTestId('manual-editor')
+  await expect(editor.getByTestId('summary-base-tmu')).toHaveText('10')
+  await editor.getByTestId('summary-freq').fill('3')
+  await expect(editor.getByTestId('summary-subtotal')).toHaveText('30')
+  await expect(editor.getByTestId('summary-ct')).toHaveText('1.080')
+  await expect(editor.getByTestId('editor-row-tmu')).toHaveText('本列 30 TMU ≈ 1.08 秒')
+  await editor.getByPlaceholder(zhTW.workbench.wiEditor.simoPlaceholder).fill('S')
+  await expect(editor.getByTestId('editor-row-tmu')).toHaveText('本列 0 TMU ≈ 0.00 秒')
+  await expect(editor.getByTestId('summary-ct')).toHaveText('0.000')
+})
+
+test('工時表的 CT(秒) 和小計一致：乘次數、SIMO 為 0，加起來等於合計', async ({ page }) => {
+  await open(page, api({ rows: [row('r1', 100, { frequency: 2 }), row('r2', 185, { simo_group_id: 'S' }), row('r3', 50)] }), 4)
+  await openSection(page, 'table')
+  await expect(page.getByTestId('row-subtotal')).toHaveText(['200', '0', '50'])
+  await expect(page.getByTestId('row-ct')).toHaveText(['7.20', '0.00', '1.80'])
+})

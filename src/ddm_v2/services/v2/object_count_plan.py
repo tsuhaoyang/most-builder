@@ -145,6 +145,14 @@ _STOP = re.compile(r"[,，。;；]|\.(?!\d)")
 _REPEAT = re.compile(r"重[複覆復]|\brepeat\w*")
 _THEN = re.compile(r"[,，。;；、]|並且?|然後|再|後|\band\b|\bthen\b")
 _FILLER = re.compile(rf"{_KNOWN.pattern}|{_TOOLS.pattern}|[□\W\d_]|[的下出起共總各再做]|執行")
+# 句子不只一種讀法的字：又做一次；放回；到哪裡、從哪裡、放（出現兩次就可能是兩個動作）；各、左右
+_AGAIN = re.compile(r"再[一1]?次|重新|\bagain\b")
+_RETURN = re.compile(r"[放歸送還退收拿][回還]|歸[位回還]|回[原到]|復位|\b(?:return\w*|back)\b")
+_TO = re.compile(r"(?:到(?![位底達])|[至入於進]|放在)+|\b(?:to|into|onto|on|in)\b")
+_FROM = re.compile(r"[從由]|自(?!動)|\bfrom\b")
+_PUT = re.compile(r"(?:放(?![開鬆手])|擺|置)+|\b(?:place|put)\b")
+_EACH_PLACE = re.compile(r"各|分別|[兩二雙2]\s*[個]?[邊側端處]|左右|\b(?:each|both|respectively)\b")
+_JOINED = re.compile(rf"\s*(?:和|與|及|跟|、|/|或|\b(?:and|or)\b)\s*(?:(?:the|a|an)\s+)?(?!{_LAST_VERB.pattern}|放|置|並|再|然後|\b(?:place|put|then)\b|$)")
 _JOIN_START = re.compile(r"^\s*(?:和|與|及|跟|、|and\b)\s*")
 _JOIN_END = re.compile(r"(?:\s*(?:和|與|及|跟|、|,|，|並|再|and|then))*\s*$")
 _NAME_ENDS_AT = re.compile(rf"[|,，.。;；:：!！?？]|(?![上裡內]){_WORD}")
@@ -166,6 +174,12 @@ def _kind(verb: str) -> str:
 
 def _rank(m: Member) -> int:
     return _HAND_MOTIONS.index(m.motion) if m.motion in _HAND_MOTIONS else len(_HAND_MOTIONS)
+
+
+def _joined(after: str) -> bool:
+    """接著的名稱不只一個：「左料盒和右料盒」。`after` 的名稱已換成 □；動詞、標點之後不看。"""
+    end = re.search(rf"[,，。;；]|{_LAST_VERB.pattern}|放|\b(?:place|put)\b", after)
+    return _JOINED.search(after[: end.start()] if end else after) is not None
 
 
 def _alt(names: Iterable[str]) -> str:
@@ -275,7 +289,7 @@ class HandsAsk:
 
 @dataclass(frozen=True)
 class Member:
-    """同一次解析拆出的一列。`content`：草稿內容，或已寫入列的 hand／object_vocab_id／frequency／cycle。"""
+    """同一次解析拆出的一列。`content`：草稿內容，或已寫入列的 `work_rows_service._WRITTEN_FIELDS` 與 cycle。"""
 
     id: uuid.UUID
     content: dict[str, Any]
@@ -312,6 +326,15 @@ class Member:
         """這一列算了幾次：整句、某一格重複，或兩者相乘。"""
         repeats = {self.repeat_of(s) for s in self.cycle} | {1}
         return {self.frequency * r for r in repeats} | {float(r) for r in repeats}
+
+    @property
+    def total(self) -> float:
+        """算進合計的次數；標 SIMO 的列不計時間（ADR-020），算 0。"""
+        return 0.0 if str(self.content.get("simo_group_id") or "").strip() else self.frequency
+
+    @property
+    def total_repeat(self) -> float:
+        return self.total * max((self.repeat_of(s) for s in self.cycle), default=1)
 
     @property
     def is_screw_fix(self) -> bool:
@@ -391,6 +414,7 @@ class _Sentence:
     def __init__(self, members: Sequence[Member], wording: Wording, excel: Any, withheld: bool, canonical: Canonical, kind_of: KindOf):
         self.members, self.w, self.excel = members, wording, excel
         self.keys: dict[uuid.UUID, uuid.UUID | None] = {}
+        self.places = {m.id: tuple(canonical(uuid.UUID(str(v))) if (v := m.content.get(f)) else None for f in ("from_vocab_id", "to_vocab_id")) for m in members}
         self.tools: set[uuid.UUID] = set()
         for m in members:
             raw = m.content.get("object_vocab_id")
@@ -666,31 +690,37 @@ class _Sentence:
     def stated_notes(self, tool_rows: AbstractSet[uuid.UUID]) -> dict[uuid.UUID, dict[str, Any]]:
         """「拿 3 個把手」「按壓 3 次」：次數還不是 N 就請人確認，不說建議值。
 
-        每個數量各自判斷：只看它說的那幾列（`_rows_of`），每一列都要處理過——次數就是 N、已寫入、按過「略過」，或人改過次數。
-        一列被好幾個數量指到時，分不出人改的是哪一個，只有次數剛好是 N 才算。對不出是哪一列時全部的可能列都要看過。"""
+        每個數量各自判斷：只看它說的那幾列（`_rows_of`）。明確正確（`_unsettled`）才不提醒；其他情形每一列都要處理過——已寫入、按過「略過」，或人改過次數。
+        一列被好幾個數量指到時，分不出人改的是哪一個，改成的次數是 N 或這幾個數量的合計才算。"""
         counts = [c for c in self.w.stated if not self._has_own_rule(c)]
         moves: dict[uuid.UUID, int] = {}  # 確定只做「N 次」那個動作的列：不算在件數裡
         rows_of: dict[StatedCount, list[Member]] = {}
         for c in sorted(counts, key=lambda c: not c.times):
             rows = rows_of[c] = self._rows_of(c, moves)
-            if c.times and len(rows) == 1 and rows[0].motion not in ("pick", "place", "unknown"):
-                moves[rows[0].id] = c.n
+            if c.times and len({self._group(m) for m in rows}) == 1 and rows[0].motion not in ("pick", "place", "unknown"):
+                moves.update((m.id, c.n) for m in rows)
         load = Counter(m.id for rows in rows_of.values() for m in rows)
         for m in self.members:  # 舊句型（一次拿 N 個、鎖 N 顆）也會要人改這一列
             load[m.id] += bool((m in self.fixes and (self.w.locks or self.excel_n)) or (self.picks and (None in self.counted or self.keys[m.id] in self.counted)))
         found: dict[uuid.UUID, list[str]] = {}
+        groups: dict[uuid.UUID, dict[str, Any]] = {}  # 同一組有好幾列時：幾列、合計幾次。不說「拆多了」：多的列可能是真的動作
         for c in counts:
             rows = rows_of[c]
-            rows = self._not_split(c, rows)
             if not rows or all(m.id in tool_rows for m in rows):
-                continue  # AI 已經拆成 N 列；工具的列另有提醒（`tool_note`）
-            todo = [m for m in rows if not (m.written or m.dismissed or c.n in m.counts
-                                            or (load[m.id] == 1 and (m.frequency_touched or m.repeat_touched)))]
+                continue  # 工具的列另有提醒（`tool_note`）
+            here = {m.id for m in rows}
+            shared = [x for x in counts if here & {m.id for m in rows_of[x]}]  # 含自己
+            fits = {float(c.n), float(sum(x.n for x in shared))}
+            todo = [m for m in self._unsettled(c, rows, len(shared) > 1)
+                    if not (m.written or m.dismissed or ((m.frequency_touched or m.repeat_touched) and (load[m.id] == 1 or fits & m.counts)))]
             if todo:
                 found.setdefault(todo[0].id, []).append(self.w.clause_at(c.start))
+                same = [m for m in rows if self._group(m) == self._group(todo[0])]
+                if len(same) > 1:
+                    groups[todo[0].id] = {"rows": len(same), "total": round(sum(m.total for m in same), 3)}
         by_id = {m.id: m for m in self.members}
         return {i: {**self._note(by_id[i], "confirm", None, n=None, evidence=list(dict.fromkeys(ev))[:5])[i],
-                    "repeat": max((by_id[i].repeat_of(s) for s in by_id[i].cycle), default=1)} for i, ev in found.items()}
+                    "repeat": max((by_id[i].repeat_of(s) for s in by_id[i].cycle), default=1), **groups.get(i, {})} for i, ev in found.items()}
 
     def _has_own_rule(self, c: StatedCount) -> bool:
         """這個數字已經由舊句型（一次拿、鎖附、雙手）處理，或不是要做幾次（名稱裡的數字、怎麼拿）。"""
@@ -709,19 +739,89 @@ class _Sentence:
     def _in_names(self) -> re.Pattern[str]:
         return re.compile(_alt(n for n in self.names if says_how_many(n)))
 
-    def _not_split(self, c: StatedCount, rows: list[Member]) -> list[Member]:
-        """AI 已經把同一個動作拆成 N 列時，還要看的列；不用再看就是空的。
+    def _group(self, m: Member) -> tuple[Any, ...]:
+        """「同一組」唯一的定義：同一個物件、同一個動作、同一個從哪裡與到哪裡。合計次數與「有幾列」都只算同一組。"""
+        return self.keys[m.id], m.action, self.places[m.id]
 
-        整段重複：沒拆足的動作都要看。其他次數：拆的是拿放列時，可能拆的不是這個動作：其他拿放、移動、加工的列還要看；沒有物件的列不知道是什麼，一律還要看。"""
-        same = Counter((self.keys[m.id], m.action) for m in rows)
-        split = [m for m in rows if same[self.keys[m.id], m.action] >= c.n]
-        if not split or not c.times:
-            return [] if split else rows
-        left = [m for m in rows if m not in split]
-        if self._repeated(c) == "":
-            return left
-        far = max(_rank(m) for m in split)
-        return [m for m in left if not m.names or (_rank(m) >= far and far < len(_HAND_MOTIONS))]
+    def _once(self, c: StatedCount) -> bool:
+        """句子對這個數量只有一種讀法：這個動作只說一次、只有一個來源和一個目的地、沒有放回。看不出來就當作不是。"""
+        masked, mine = self._mask(self.w.text), self._counts_what(c)
+        at = c.start - len(said := self._before(c))
+        verb = next(reversed(list(_LAST_VERB.finditer(self._mask(said)))), None)
+        if _AGAIN.search(masked) or _EACH_PLACE.search(said):
+            return False
+        if verb is not None and _kind(verb.group(0)) == "work":
+            if self._said_again(verb.group(0), at + verb.start()) or _joined(self._mask(said)[verb.end():]):
+                return False
+            if c.times:
+                return True  # 按壓、擦拭…：來源、目的地、放回和它無關
+        elif c.times and "再" in masked:  # 動詞表沒有的動作（拋光 3 次，再拋光）：分不出是不是同一個
+            return False
+        clauses = [self._mask(x) for x in _STOP.split(self.w.text) if not self._about_others(x, mine)]
+        around = "，".join(clauses)
+        takes = [v for x in _STOP.split(self.w.text) if not self._about_others(x, mine) for v in self._takes(x, mine)]
+        return not (_RETURN.search(around) or _EACH_PLACE.search(around) or len(_TO.findall(around)) > 1 or len(_FROM.findall(around)) > 1
+                    or len(_PUT.findall(around)) > 1 or len(takes) > 1
+                    or any(_joined(x[m.end():]) for x in clauses for m in (*_TO.finditer(x), *_FROM.finditer(x))))
+
+    def _counts_what(self, c: StatedCount) -> uuid.UUID | None:
+        """件數說的物件；數量後面沒有寫名稱（共 3 條、一次 3 顆）而這一句只有一種零件時，就是它。"""
+        key, parts = self._counted_near(c), {self.keys[m.id] for m in self.members if m.id not in self.tools}
+        rest = _STOP.split(self.w.text[c.end:])[0]
+        return key if key is not None or rest.strip() or len(parts) != 1 else next(iter(parts))
+
+    def _really_about(self, c: StatedCount, rows: list[Member]) -> bool:
+        """這幾列真的是句子說的那個動作、那個物件。`_rows_of` 找不到時會回其他可能的列，合計剛好是 N 只是巧合。"""
+        if not c.times:
+            mine = self._counts_what(c)
+            return all(self.keys[m.id] == mine and (mine is not None or not m.names) for m in rows)
+        verb = next(reversed(list(_LAST_VERB.finditer(self._mask(self._before(c))))), None)
+        hands = verb is not None and _kind(verb.group(0)) in _HAND_MOTIONS
+        return all((m.motion in _HAND_MOTIONS) == hands and m.motion != "unknown" for m in rows)
+
+    def _about_others(self, clause: str, mine: uuid.UUID | None) -> bool:
+        """這一小段只說別的物件（放到、從…後面的是位置，不算物件）。對不出數量說誰時都不算。"""
+        if mine is None or re.search(_alt(self.objects[mine]), clause):
+            return False
+        others = _alt(n for k, ns in self.objects.items() if k is not None and k != mine for n in ns)
+        places = [m.end() for rx in (_TO, _FROM) for m in rx.finditer(self._mask(clause))]
+        return any(m.start() not in places and m.start() - 1 not in places for m in re.finditer(others, clause))
+
+    def _takes(self, clause: str, mine: uuid.UUID | None) -> list[int]:
+        """說「拿」的位置；明寫拿別的物件或工具的不算。"""
+        other = _alt(n for k, ns in self.objects.items() if k != mine for n in ns)
+        return [v.end() for v in re.finditer(PICK_VERB, self._mask(clause))
+                if not re.match(rf"\s*(?:(?:the|a|an)\s+)?(?:{other}|{_TOOLS.pattern})", clause[v.end():])]
+
+    def _said_again(self, verb: str, at: int) -> bool:
+        """同一個動詞在別處又出現，而且後面接的不是別的名稱（按壓按鈕 2 次，放開，按壓）。「按」「按壓」算同一個。"""
+        def target(start: int) -> str | None:
+            m = re.match(rf"\s*(?:(?:the|a|an)\s+)?({_alt(self.names)})", self.w.text[start:])
+            return None if m is None else _glue(m.group(1))
+
+        size = 4 if verb.isascii() else 1
+        mine = target(at + len(verb))
+        for v in _LAST_VERB.finditer(self._mask(self.w.text)):
+            if v.start() == at or v.group(0)[:size] != verb[:size] or _kind(v.group(0)) != "work":
+                continue
+            there = target(v.end())
+            if there is None or mine is None or there == mine:
+                return True
+        return False
+
+    def _unsettled(self, c: StatedCount, rows: list[Member], shared: bool) -> list[Member]:
+        """還要請人看的列；**明確正確才是空的**：句子只有一種讀法（`_once`），這幾列真的是它（`_really_about`）、沒有別的數量也在說（`shared`），
+        而且只有一組、或拿和放各一組，每一組的次數合計剛好是 N。其他情形每一列都要看過，不猜哪一種算法才對。"""
+        groups: dict[tuple[Any, ...], list[Member]] = {}
+        for m in rows:
+            groups.setdefault(self._group(m), []).append(m)
+        right = {k for k, g in groups.items() if any(abs(t - c.n) < 1e-6 for t in (sum(m.total for m in g), sum(m.total_repeat for m in g)))}
+        motions = sorted(g[0].motion for g in groups.values())
+        wrong = [m for m in rows if self._group(m) not in right]
+        if not shared and self._repeated(c) != "" and (len(groups) == 1 or motions == ["pick", "place"]) \
+                and self._really_about(c, rows) and self._once(c):
+            return wrong
+        return [*wrong, *(m for m in rows if m not in wrong)]  # 合計不對的先問
 
     def _rows_of(self, c: StatedCount, moves: dict[uuid.UUID, int]) -> list[Member]:
         """這個數量說的是哪幾列；對不出來就是全部可能的列。"""

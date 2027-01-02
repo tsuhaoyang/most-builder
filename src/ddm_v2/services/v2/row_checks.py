@@ -12,7 +12,7 @@
 | `ai_semantic_mismatch` | hint | AI 選的 code 與原句語意不符（規則表 `ai_integration/semantic_guard.py`，初始只有 `m_teartape`）；只提示、不擋確認；人改過就不再顯示（ADR-049 D6） |
 | `ai_possible_duplicate` | hint | 同一句相鄰兩個 motion 內容完全相同；只提示、不刪、不擋確認；人改過就不再顯示（ADR-049 D6） |
 | `repeat_suggestion` | hint | 句子寫「用工具鎖 N 顆」且拆解有一個動作選了「鎖附」（X 格）：建議把那一格重複 N 次（`detail={n, slot, evidence}`）。只提示，採用要人按；人動過次數或那一格的重複、改選別的動作，或按「略過」就不再顯示（ADR-049 A3／A4、2027-01-01 追記） |
-| `object_count` | hint | 句子寫了數量（「一次拿 N 個」「鎖 N 顆」），而這一列目前的次數可能少算（`detail={n, advice, reason, screw_fix, frequency, repeat, evidence[]}`，判斷在 `object_count_plan`）。看目前內容，不看快照：採用或修改後還沒處理的列會接著提醒，次數對了、人改過次數或按「略過」就消失（ADR-049 2026-12-31、2027-01-01 追記） |
+| `object_count` | hint | 句子寫了數量（「一次拿 N 個」「鎖 N 顆」），而這一列目前的次數可能少算（`detail={n, advice, reason, screw_fix, frequency, repeat, evidence[], rows?, total?}`；`rows`／`total`＝同一組〔同物件、同動作、同一個從哪裡／到哪裡〕有幾列、次數合計，只有一列時沒有。判斷在 `object_count_plan`）。看目前內容，不看快照：採用或修改後還沒處理的列會接著提醒，次數對了、人改過次數或按「略過」就消失（ADR-049 2026-12-31、2027-01-01 追記） |
 | `pick_missing` | hint | 句子寫「一次拿 N 個 X」，這一句卻沒有拿 X 的列（AI 漏拆）：請人新增並做 N 次（`detail={n, name, evidence}`）。一句只掛一列；這一句任何一列按「略過」才消失，改次數不會 |
 | `multi_pickup` | hint | G 格選了「拿取(收集)」（`g_pick_collect`，一次拿多個），標準 WI 一次只能拿一個。看目前內容，不看來源：手動新增、人改過的草稿也提示；改選別的動作或按「略過」就不再顯示（ADR-049 2026-12-31 追記） |
 | `hand_missing` | hint | 草稿沒有手別，句子也沒寫到手：看得出來、可以補，不算待處理，照樣可以確認（ADR-037 D3、2027-01-02 追記） |

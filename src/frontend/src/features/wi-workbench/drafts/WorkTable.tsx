@@ -230,7 +230,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     return { once, times, simo, subtotal: subtotalTmu(once, times, wi?.simoGroup) }
   }
   const countAdviceKey = (h: ObjectCountHint) => dynKey(i18n, 'workbench.drafts.countAdvice',
-    !h.screw_fix ? (h.advice === 'choose_fix' && h.n == null ? 'choose_fix_any' : h.advice) : h.advice === 'ask_rows' ? 'ask_rows_fix' : h.advice === 'ask' ? (h.evidence.length ? 'ask_fix' : 'ask_fix_excel') : h.advice)
+    h.advice === 'confirm' && (h.rows ?? 1) > 1 ? 'confirm_rows' : !h.screw_fix ? (h.advice === 'choose_fix' && h.n == null ? 'choose_fix_any' : h.advice) : h.advice === 'ask_rows' ? 'ask_rows_fix' : h.advice === 'ask' ? (h.evidence.length ? 'ask_fix' : 'ask_fix_excel') : h.advice)
   const handNames = (r: WorkRow) => {
     const x = (r.issues.find(i => i.code === 'hand_differs')?.detail ?? {}) as { said?: string; hand?: string }
     const name = (v?: string) => t(`workbench.hand.${v === 'LH' || v === 'RH' || v === 'BH' ? v : 'none'}`)
@@ -476,6 +476,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
             {countHint && (  // 這一列的次數可能少算（ADR-049）；要說什麼、能不能採用都由後端決定
               <div className="text-violet-700" data-testid="draft-object-count" data-advice={countHint.advice} data-reason={countHint.reason ?? ''}>
                 <div>{t(countAdviceKey(countHint), { n: countHint.n, m: decimal(countHint.frequency), r: countHint.repeat,
+                  rows: countHint.rows, total: countHint.total == null ? undefined : decimal(countHint.total),
                   evidence: countHint.evidence.join(t('workbench.drafts.listSep')) })}</div>
                 {countHint.reason && (
                   <div className="text-amber-700" data-testid="object-count-no-adopt">

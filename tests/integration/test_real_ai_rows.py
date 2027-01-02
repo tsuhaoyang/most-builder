@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 
 import pytest
 from _real_ai_rows import RUNS, RealRun, run_of
@@ -216,3 +217,49 @@ async def test_rows_of_the_counted_tool_are_not_multiplied_and_are_asked(client,
     r = await client.post(f"/api/v2/worksheets/{ws.id}/rows/{rows[0]['id']}/dismiss-hint", json={"code": "object_count"})
     assert r.status_code == 200, r.text
     assert not any("object_count" in r["codes"] for r in await _rows(client, ws.id))
+
+
+PRESS = {"hand": "RH", "seq_kind": "CM", "object": "按鈕", "from": None, "to": None, "component": None, "sub_activity": "按壓按鈕",
+         "slots": {"s0_A": {"kind": "reach", "magnitude_cm": 20}, "s1_B": "b_none", "s2_G": "g_touch", "s3": "m_press", "s4": "x_none",
+                   "s5": "i_none", "s6_A": {"kind": "return", "magnitude_cm": 0}}}
+
+
+async def test_too_many_rows_for_one_motion_are_reported_until_the_total_is_right(client, db_session):
+    """PR #132 盲測：按壓寫 2 次、AI 回 3 列。列型照真實 AI，句子自行合成。"""
+    pick = {**run_of("一次拿 4 個墊片放到治具").motions[0], "object": "墊片"}
+    ws, rows = await _replay(client, db_session, RealRun("拿 3 個墊片放到治具，按壓按鈕 2 次", [pick] * 3 + [PRESS] * 3, None, None))
+    assert len(rows) == 6 and ["object_count" in r["codes"] for r in rows] == [False] * 3 + [True, False, False]
+    d = rows[3]["codes"]["object_count"]
+    assert (d["advice"], d["rows"], d["total"], d["evidence"]) == ("confirm", 3, 3, ["按壓按鈕 2 次"])
+    r = await client.delete(f"/api/v2/worksheet-drafts/{rows[5]['id']}")
+    assert r.status_code == 204, r.text
+    assert not any("object_count" in r["codes"] for r in await _rows(client, ws.id))
+
+
+@pytest.mark.parametrize("excel", [None, 4])
+async def test_two_sources_are_reported(client, db_session, excel):
+    """兩列來源不同：Excel 4 會預填成 4＋4，句子只說 4 個。"""
+    pick = {**run_of("一次拿 4 個墊片放到治具").motions[0], "object": "墊片"}
+    motions = [{**pick, "from": f} for f in ("左料盒", "右料盒")]
+    _ws, rows = await _replay(client, db_session, RealRun("從左料盒和右料盒拿 4 個墊片放到治具", motions, None, excel))
+    assert [r["content"]["frequency"] for r in rows] == [excel or 1] * 2
+    assert any(r["codes"].get("object_count", {}).get("advice") == "confirm" for r in rows)
+
+
+@pytest.mark.parametrize("simo", [False, True])
+async def test_a_written_row_counts_unless_it_is_simo(client, db_session, simo):
+    """同一句先寫入一列、還有一列草稿：合計 2 就不問；寫入的那列標了 SIMO（不計時間）就還差一次。"""
+    from sqlalchemy import text as sql
+
+    ws, rows = await _replay(client, db_session, RealRun("按壓按鈕 2 次", [PRESS] * 2, None, None))
+    first, left = rows
+    row = {"id": str(uuid.uuid4()), "seq_no": 1, "hand": "RH", "object_vocab_id": first["content"]["object_vocab_id"], "frequency": 1,
+           "cycle": {**first["content"]["cycle"], "rule_set_code": "MINIMOST_FACTORY_V2"}, "simo_group_id": "S1" if simo else None}
+    r = await client.put(f"/api/v2/worksheets/{ws.id}", json={"rows": [row], "base_revision": 1})
+    assert r.status_code == 200, r.text
+    await db_session.execute(sql("UPDATE wi_rows SET source_group_key = (SELECT group_key FROM wi_draft_rows WHERE id = :d) WHERE id = :i"),
+                             {"d": uuid.UUID(first["id"]), "i": uuid.UUID(row["id"])})
+    await db_session.commit()
+    assert (await client.delete(f"/api/v2/worksheet-drafts/{first['id']}")).status_code == 204
+    (item,) = [x for x in (await _work(client, ws.id))["items"] if x["id"] == left["id"]]
+    assert ("object_count" in [i["code"] for i in item["issues"]]) is simo

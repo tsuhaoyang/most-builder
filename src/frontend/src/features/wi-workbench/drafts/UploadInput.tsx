@@ -7,18 +7,17 @@ import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { ImportModal } from '../../import/ImportModal'
 import { TERMINAL_JOB, useParseJob, useParseJobItems, type ParseJobItem } from '../../import/api'
 import { ApiError } from '../../../shared/api/client'
+import { uploadJobKey } from '../../../shared/uploadJobs'
 import { draftsKey, useBlankFromImport } from './api'
 
 interface ActiveJob { importId: string; jobId: string; total: number }
 
 const FINISHED_ITEM = new Set(['ready', 'review', 'failed'])
 
-const storageKey = (wsId: string) => `ddm.workspace.upload.${wsId}`
-
 /** 進行中的上傳記在 sessionStorage：切 tab 或重新整理後還看得到進度。 */
 function loadJob(wsId: string): ActiveJob | null {
   try {
-    const raw = sessionStorage.getItem(storageKey(wsId))
+    const raw = sessionStorage.getItem(uploadJobKey(wsId))
     return raw ? (JSON.parse(raw) as ActiveJob) : null
   } catch {
     return null
@@ -46,12 +45,12 @@ export function UploadInput({ worksheetId, ruleSetCode }: { worksheetId: string;
   }, [job.error]) // eslint-disable-line react-hooks/exhaustive-deps
 
   function started(j: ActiveJob) {
-    sessionStorage.setItem(storageKey(worksheetId), JSON.stringify(j))
+    sessionStorage.setItem(uploadJobKey(worksheetId), JSON.stringify(j))
     setActive(j)
     setMsg(null)
   }
   function clear() {
-    sessionStorage.removeItem(storageKey(worksheetId))
+    sessionStorage.removeItem(uploadJobKey(worksheetId))
     setActive(null)
   }
 

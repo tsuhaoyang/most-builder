@@ -351,6 +351,8 @@ export function repeatSuggestionHint(issues: readonly IssueLike[]): RepeatSugges
 /** 這一列的次數可能少算（後端 `object_count`）：說什麼（advice）、為什麼不能採用（reason）都由後端決定；格式不對就當沒有。 */
 export interface ObjectCountHint {
   n: number | null; advice: string; reason: string | null; screw_fix: boolean; frequency: number; repeat: number; evidence: string[]
+  /** 同一組（同物件、同動作、同一個從哪裡／到哪裡）有好幾列時：幾列、次數合計；只有一列就沒有。 */
+  rows?: number; total?: number
 }
 export function objectCountHint(issues: readonly IssueLike[]): ObjectCountHint | null {
   const d = issues.find(x => x.code === 'object_count')?.detail as ObjectCountHint | undefined

@@ -253,6 +253,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
     }
   }
 
+  const editorTotal = subtotalTmu(tmu, cur.freq, cur.simoGroup)  // 和上方摘要的小計相同
+
   async function saveAsTemplate() {
     if (!opts) return
     const name = window.prompt(t('workbench.wiEditor.templateNamePrompt')); if (!name) return
@@ -402,10 +404,10 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
           <datalist id="wi-group-options">
             {wiGroupOptions.map(name => <option key={name} value={name} />)}
           </datalist>
-          <span className="ml-auto">
+          <span className="ml-auto" data-testid="editor-row-tmu">
             <Trans
               i18nKey="workbench.wiEditor.rowTmu"
-              values={{ tmu: tmu ?? '—', seconds: tmu != null ? (tmu * TMU_SEC).toFixed(2) : '—' }}
+              values={{ tmu: editorTotal ?? '—', seconds: editorTotal != null ? (editorTotal * TMU_SEC).toFixed(2) : '—' }}
               components={{ tmu: <b className="text-sky-700 text-lg" /> }}
             />
           </span>
@@ -508,8 +510,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
             </thead>
             <tbody>
               {rows.map((r, i) => {
-                const effTmu = subtotalTmu(r.tmu, r.freq, null)
-                const ctSec = effTmu != null ? (effTmu * TMU_SEC).toFixed(2) : '—'
+                const subtotal = subtotalTmu(r.tmu, r.freq, r.simoGroup)
+                const ctSec = subtotal != null ? (subtotal * TMU_SEC).toFixed(2) : '—'  // 和小計同一個數字；每列取兩位小數，加起來和合計可能差 0.01 秒以上（列越多差越多）
                 const isSimo = (r.simoGroup || '').trim() !== ''
                 const isDragging = dragIdx === i
                 const isOver = dragOverIdx === i
@@ -561,8 +563,8 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
                         onChange={v => updateRow(r.id, { freq: v, seconds: r.tmu * v * TMU_SEC })} />
                     </td>
                     <td className="p-1" data-testid="row-subtotal"><b className="text-blue-700"
-                      title={isSimo ? t('workbench.wiEditor.simoZero') : undefined}>{subtotalTmu(r.tmu, r.freq, r.simoGroup) ?? '—'}</b></td>
-                    <td className="p-1">{ctSec}</td>
+                      title={isSimo ? t('workbench.wiEditor.simoZero') : undefined}>{subtotal ?? '—'}</b></td>
+                    <td className="p-1" data-testid="row-ct">{ctSec}</td>
                     {/* D-4 simo checkbox */}
                     <td className="p-1 text-center">
                       <input type="checkbox" checked={isSimo}
