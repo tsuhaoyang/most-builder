@@ -208,6 +208,8 @@ domains:
       - "src/ddm_v2/services/v2/row_checks.py"
       - "src/ddm_v2/services/v2/work_rows_service.py"
       - "src/ddm_v2/services/v2/object_count_plan.py"
+      # 離開前詢問的唯一入口（2027-01-02）
+      - "src/frontend/src/shared/leaveGuard.ts"
       - "migrations/versions_v2/v2_0058_row_records.py"
       # ADR-040 V5 第四刀：WI 文字英文（翻譯記憶；wi_rows 不動）
       - "src/ddm_v2/services/v2/wi_text_translation_service.py"
@@ -255,6 +257,11 @@ domains:
       - 畫面以一份工時表為主軸（ADR-039）：一份工時表的輸入、距離、Level、核准、匯出都在同一頁的步驟分頁，不得再分散到側欄其他項目（2026-12-08，ADR-039，Howard 核可；2026-12-15 F4a 起為六步分頁，取代 ADR-039 的四步與 ADR-040 V3 的子步驟列，依審查建議，Howard 授權，ADR-041）
       - SIMO 標記列（simo_group_id 非空）貢獻 0，時間由未標記主列吸收；不取 group max（ADR-020，對齊 v3 認證版）
       - most_cycle.wi_row_id 為 1:1（worksheet 情境）；clone 必須保留全部 LB tag 欄與 wi_group
+      - '單次／次數／小計（Howard 2027-01-02 裁決第 3 題，ADR-049 追記）：單次 TMU 只由引擎算；前端只做小計＝單次×次數、SIMO 列 0、句子合計＝小計相加（`frequency.ts`）。Excel 匯出的「小計」只能加在最後，既有欄位名稱與位置、LB CSV 都不得改'
+      - '次數（frequency）大於 0、不超過 10000、小數最多三位（2027-01-02，實作決定）：草稿與工時表寫入共用 `Frequency` 型別，讀取不檢查；前端不得把不能用的值默默改成 1'
+      - '離開前詢問一律走 `shared/leaveGuard.ts` 的 `confirmLeave`（2027-01-02，實作決定），新的離開路徑不得自寫 confirm；抽屜有沒套用的修改時，確認全部與核准都先擋'
+      - '確認全部前，要寫入的列還有 `object_count`／`repeat_suggestion` 就再問一次並列出列號（Howard 2027-01-02 裁決第 5 題），按確定仍寫入'
+      - '句子有數量但沒寫「一次」只提醒確認（`object_count` 的 `advice=confirm`，Howard 2027-01-02 裁決第 2 題）：不擋、不自動改、不給採用；看不懂就不推測；一句有好幾個數量時各自判斷，處理一列不得讓別列的提醒消失'
       - 前端不算 TMU；儲存 body 由 buildSaveBody 產出，derive() 的 null（非鏈首層級）須忠實保留
       - 【規劃中，ADR-037 實作後生效】AI 來源列的 provenance 由伺服器依 review_item_id 設定，前端不得傳值；mapper 一律輸出 simo_group_id／simo_with_row_id 為 null（ADR-037 D3、ADR-020）
       - 【規劃中，ADR-037 實作後生效】AI 採用落盤只走既有 save_worksheet，帶 base_revision，不得另開寫 wi_rows／most_cycles 的路徑（ADR-037 D5）
@@ -589,6 +596,8 @@ domains:
       - '審查修正（ADR-047 步驟 3a／3b，2026-12-28，依審查建議，Howard 授權）：鎖工時表後重讀 `ProcessVersion`（`populate_existing`），等 DSX 期間被核准的擷取回 409 且不建版；edit session 開啟在 DSX 回來後也在鎖內重驗草稿。工時表自己釘的版本一律 `get_version` 讀、不驗 `process_version_id`（clone 在步驟 4 前仍沿用來源釘版）；只有使用者指定的版本（含 `repin`）才驗屬於本工時表版本。`LayoutNotInWorksheet` 與不存在同一回應（404 `LAYOUT_NOT_FOUND`，不帶 reason、版本 id；原因只寫 log）。擷取先核對 session 再檢查草稿。`based_on_latest`＝所用底版本是否為該工時表自己的最新版（unchanged 也帶）；`carried／dropped` 有最新版時只報第一次帶入的、沒有時報釘版補帶的，不相加；`CaptureOut.repinned`＝內容沒變但改釘。三個舊 SKU 路徑不收 body、只查 analyst 後一律 410（格式錯誤也是）；`GoneError` 沒給 code 時用 `LAYOUT_MOVED`'
       - '另存新版 A／B（ADR-047 D3、Q8，2026-12-28，步驟 4，依審查建議，Howard 授權）：`POST /worksheets/{id}/clone` 收選填 `layout_mode`（`carry` 預設、`fresh`；沒帶＝carry，其他值 422），回應加 `layout_mode`（實際結果）；`GET /skus/{id}/worksheets` 加 `has_layout`。carry＝`layout_service.copy_version_for_clone` 把來源釘的版本複製成新工時表版本自己的一份（`version_no=1`、`base_version_id`＝來源、區域／歸區／作業員／scene 原樣、`created_at` 用 `NOW()` 與版本同交易、預設治具依區域編號帶），距離建議不複製；fresh＝不釘版、無歸區、無預設治具，列的 `distance_status` 只清 `confirmed`、保留 `manual`／`not_applicable`；來源沒有設置時 carry 等同 fresh。新版本 `owner_employee_no`＝另存的人，凍結來源可另存。clone 後草稿釘自己的複本，不再共用來源版本（上一條「clone 在步驟 4 前沿用來源釘版」已過時）'
       - 算出的距離只是建議（帶出處），不直接寫入 TMU 路徑；MOST 只算公分，TMU 一律由引擎算（ADR-031 I1、I4、I5）
+      - '核准擋舊距離（Howard 2027-01-02 裁決第 1 題，ADR-041 追記）：`confirmed` 的列重算後距離不同，發布回 409 `DISTANCE_OUTDATED`；標「手動」「此動作無距離」的列是人認可的值，不得因區域搬動被擋'
+      - '距離格在畫面上只叫「取得／移動／返回」（Howard 2027-01-02 裁決第 4 題，ADR-021 追記），不顯示編號；匯出與 API 代碼不變'
       - 套用距離建議是列級：該列每一格都是 `suggested` 才套用，且請求要帶 `computed_at`（使用者看到的那次計算）與 `base_revision`；否則 409 `DISTANCE_NOT_APPLICABLE`／`DISTANCE_SUGGESTION_CHANGED`，不做格位級部分套用。成功走整份存檔，目標列 `distance_status=confirmed`（ADR-038 D5.6，2026-11-24 W7b）
       - 前端整份存檔只對使用者在畫面上改過距離狀態的列帶 `distance_status`（store 的 `distanceStatusChanged`），其餘列不帶；每列都帶會繞過 W7b「改了距離輸入就退回」（ADR-038 D6，2026-11-24 W8）
       - 距離與 B 建議在審核前由 MOST 依區域座標與建模政策門檻（身體中心、彎腰、伸高）計算，不採用 AI 估計；仍只是建議，人確認才寫入（ADR-040 D1／D3，2026-12-10，ADR-040，Howard 核可）

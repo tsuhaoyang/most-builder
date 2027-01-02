@@ -221,7 +221,7 @@ Second（動作時長） = 原始秒數 × 系數（寬放係數）
 - **`number_constraints`**：`{nb: {kind:'max_per_station', limit, members}}` → 不可同站/分站上限。
 - **`precedence_edges`**：以 `level_min` 推得的保守先後（便利視圖；真正自由度看 `node.levels`）。
 
-匯出載體：**Excel** 在 MOST 七格後附「主序Level／角色（主/屬）／群組／巢狀母組／組內序／不可同站nb／nb上限」欄（人看得懂關係）；**lb-csv** 含上述全欄＋`level_min/level_max/variable`；**lb-api** 直送 `build_output`（待 LB request model 對映）。
+匯出載體：**Excel** 在 MOST 七格後附「主序Level／角色（主/屬）／群組／巢狀母組／組內序／不可同站nb／nb上限」欄（人看得懂關係），最後再加「小計」欄（單次 TMU×次數，SIMO 列為 0，沒有工時的列留空；2027-01-02，ADR-049）；**lb-csv** 含上述全欄＋`level_min/level_max/variable`；**lb-api** 直送 `build_output`（待 LB request model 對映）。
 
 > **更新（ADR-035，2026-09-12 已落地）**：`lb-csv` 改由 `src/ddm_v2/lb_projection` 依 `docs/lb-integration/MOST_LB_DATA_CONTRACT_SPEC.md` 產出 **24 欄 LB task CSV**（`most-lb-csv-v1.2`）；上述 `build_output().precedence_edges`（`level_min` 相鄰鏈）**不再是** LB 匯出來源，僅供人看。層間邊改為 `hi_Y < lo_X` 偏序的**傳遞縮減**（Y 的 sink → X 的 source）；巢狀 cub 區塊位置以成員最小 `seq_no` 定（§5.3）；`a/b` 離散跳號不支援（`E_LEVEL_DISCRETE_UNSUPPORTED`）；nb 暫不輸出（`W_NB_UNSUPPORTED`）。`lb-api` payload 改為 `{contract_version, csv, tasks, report}`（不再直送 `build_output`）。此段之上的 `build_output` 說明保留供 Excel／人看視圖與歷史參照。
 
