@@ -85,6 +85,11 @@ const errorsZh: ErrorCatalog = {
   WORKSHEET_EMPTY: '工時表還沒有任何動作，不能核准。請先到步驟 2 輸入動作，並在步驟 4 寫入工時表',
   WORKSHEET_NOT_LATEST: '這不是該線別的最新版，只能核准最新版（目前最新是 {{latest_version_no}}）',
   DISTANCE_STATUS_MISSING: '有動作還沒標距離狀態，不能核准。請到步驟 4「距離」處理',
+  DISTANCE_OUTDATED: '有列的距離和目前的工作站設置對不上（例如物件的區域、設置版本或預設治具改過，還沒重算），不能核准。請到步驟 4「距離」按「算距離」並套用，或看過後標「手動」',
+  M_DISTANCE_RANGE: '這個動作的距離超過時間表的上限。請檢查是不是填錯；沒有填錯就交 IE 裁決',
+  X_SECONDS_REQUIRED: '選了要填秒數的製程時間（X），秒數要大於 0',
+  A_NEGATIVE: '距離或角度不能是負數',
+  A_RETURN_COMPONENT: '返回只算伸手距離，不能填扭轉角度或腳步',
   // ── 候選物件（ADR-040 D2）────────────────────────────────────────────
   VOCAB_CANDIDATE_OTHER_SKU: '有列用到別的 SKU 的候選物件，請重新選擇物件',
   VOCAB_MERGE_INVALID: '只能把候選物件合併到相容類別的正式詞彙（零件與地點可互併；工具只併工具；手只併手）',

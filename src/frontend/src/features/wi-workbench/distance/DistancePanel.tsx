@@ -5,10 +5,15 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../../shared/api/client'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
-import { canMarkNoDistance, isDistanceUnmarked } from '../drafts/logic'
-import { useWiStore } from '../store'
+import { useActiveRuleSet } from '../../../shared/api/useActiveRuleSet'
+import { TMU_SEC } from '../../../shared/config'
+import { useCalculate } from '../api'
+import { clearedDistances, distancesOf, zeroPayloadDistance } from '../cycle'
+import { canMarkNoDistance, isDistanceUnmarked, sameCycle } from '../drafts/logic'
+import { useWiStore, type Row } from '../store'
 import { useWorkspace } from '../../../shared/workspace'
 import { useRowNarr } from '../useRowNarr'
+import { ClearedNote } from './ClearedNote'
 import { DistanceSettingsPanel } from './DistanceSettingsPanel'
 import {
   useDistanceMutations, useSuggestions, useWorksheetLayout, useWorksheetObjects,
@@ -123,7 +128,8 @@ function ObjectsBlock({ sku, ws, editable }: { sku: string; ws: string; editable
 
 // ── 距離建議、套用、逐列標示 ────────────────────────────────────────────────
 
-const SLOT_ORDER = ['a0', 'a3', 'm3', 'a6']
+/** 取得／移動／返回；「移動」是一般移動的 a3 或控制移動的 m3，一列只會有其中一個。 */
+const SLOT_ORDER = [['a0'], ['a3', 'm3'], ['a6']] as const
 
 function SuggestionCell({ s }: { s: Suggestion | undefined }) {
   const { t, i18n } = useTranslation()
@@ -143,6 +149,8 @@ function SuggestionCell({ s }: { s: Suggestion | undefined }) {
 function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
   const { t, i18n } = useTranslation()
   const sug = useSuggestions(ws)
+  const active = useActiveRuleSet()
+  const calc = useCalculate()
   const m = useDistanceMutations(ws)
   const rows = useWiStore(s => s.rows)
   const updateRows = useWiStore(s => s.updateRows)
@@ -178,8 +186,8 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
     try { await m.compute.mutateAsync(); setPicked(new Set()) } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }) }
   }
   async function apply() {
-    const { revisionNo, hasUnsaved } = useWiStore.getState()
-    if (hasUnsaved()) { setMsg({ kind: 'warn', text: t('workbench.drafts.saveFirst') }); return }
+    const { revisionNo, hasUnsaved, levelOnlyUnsaved } = useWiStore.getState()
+    if (hasUnsaved()) { setMsg({ kind: 'warn', text: t(levelOnlyUnsaved() ? 'workbench.drafts.saveFirstLevel' : 'workbench.drafts.saveFirst') }); return }
     if (revisionNo == null || !computedAt) { setMsg({ kind: 'warn', text: t('workbench.distance.suggest.recompute') }); return }
     setMsg(null); setFlags({})
     try {
@@ -199,9 +207,29 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
       setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) })
     }
   }
-  function mark(id: string, status: 'manual' | 'not_applicable' | null) {
-    // 只在表上改，按「儲存」才寫回（W4：存檔只帶改過的列的距離狀態）
-    updateRows(r => (r.id === id ? { ...r, distanceStatus: status, distanceStatusChanged: true } : r))
+  /** 只在表上改，按「儲存」才寫回（W4：存檔只帶改過的列的距離狀態）。無距離＝距離一律 0：工時由後端重算，算不出來就不標。
+   * 無距離改標「手動」：保留 0，不還原（和抽屜一樣；裁決前標的舊列也是先清 0）。 */
+  async function mark(row: Row, status: 'manual' | 'not_applicable') {
+    setMsg(null)
+    let next: Partial<Row> = {}
+    const zeroed = zeroPayloadDistance(row.payload)
+    if ((status === 'not_applicable' || row.distanceStatus === 'not_applicable') && !sameCycle(zeroed, row.payload)) {
+      try {
+        const { total_tmu } = await calc.mutateAsync({ ...zeroed, rule_set_code: (row.payload as { rule_set_code?: string }).rule_set_code ?? active.data?.code })
+        next = { payload: zeroed, tmu: total_tmu, clearedDistance: { ...row.clearedDistance, ...clearedDistances(distancesOf(row.payload), {}) } }
+      } catch (e) { setMsg({ kind: 'err', text: resolveErrorMessage(e, i18n) }); return }
+      // 等後端算的時候這一列又被改過（內容或狀態）：不蓋掉，請人再按一次
+      const now = useWiStore.getState()
+      if (now.writing[ws] || now.rows.find(r => r.id === row.id) !== row) {
+        setMsg({ kind: 'err', text: t('workbench.drawer.changedMeanwhile') })
+        return
+      }
+    }
+    updateRows(r => {
+      if (r.id !== row.id) return r
+      const out = { ...r, ...next, distanceStatus: status, distanceStatusChanged: true }
+      return { ...out, seconds: out.tmu * out.freq * TMU_SEC }
+    })
   }
 
   return (
@@ -216,7 +244,7 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
               {m.compute.isPending ? t('workbench.distance.suggest.computing') : t('workbench.distance.suggest.compute')}
             </button>
             <button type="button" className="text-xs px-2 py-1 bg-emerald-600 text-white rounded disabled:opacity-40" data-testid="distance-apply"
-              disabled={picked.size === 0 || m.apply.isPending} onClick={apply}>
+              disabled={picked.size === 0 || m.apply.isPending} onClick={() => void useWiStore.getState().runWrite(ws, apply)}>
               {t('workbench.distance.suggest.apply', { count: picked.size })}
             </button>
           </>
@@ -228,7 +256,7 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
         <thead>
           <tr className="text-left text-xs text-slate-500">
             <th />{/* 勾選 */}<th>{t('workbench.distance.suggest.seq')}</th><th>{t('workbench.distance.suggest.row')}</th>
-            {SLOT_ORDER.map(s => <th key={s}>{s.toUpperCase()}</th>)}
+            {SLOT_ORDER.map(([s]) => <th key={s}>{t(`workbench.distance.slot.${s}`)}</th>)}
             <th>{t('workbench.distance.suggest.status')}</th><th />
           </tr>
         </thead>
@@ -252,23 +280,25 @@ function SuggestionsBlock({ ws, editable }: { ws: string; editable: boolean }) {
                 {/* 存檔時 seq_no＝畫面順序 i+1（savePayload），所以與核准錯誤列出的 #seq_no 一致 */}
                 <td className="text-xs text-slate-400">{i + 1}</td>
                 <td className="text-xs max-w-[16rem] truncate">{rowNarr(r)}</td>
-                {SLOT_ORDER.map(s => <SuggestionCell key={s} s={sm?.get(s)} />)}
+                {SLOT_ORDER.map(xs => <SuggestionCell key={xs[0]} s={xs.map(x => sm?.get(x)).find(Boolean)} />)}
                 <td className="text-xs" data-testid="distance-status">
                   {naInvalid
                     ? <span className="text-red-600" data-testid="distance-to-missing">{t('workbench.distance.status.toMissing')}</span>
                     : r.distanceStatus ? t(`workbench.distance.status.${r.distanceStatus}`) : <span className="text-red-600">{t('workbench.distance.status.none')}</span>}
                   {r.distanceStatusChanged && <span className="ml-1 text-amber-700">{t('workbench.distance.status.unsaved')}</span>}
+                  {(r.distanceStatus === 'not_applicable' || r.distanceStatus === 'manual')
+                    && <ClearedNote cleared={clearedDistances(r.clearedDistance, distancesOf(r.payload))} />}
                   {flags[r.id] && <div className="text-red-600">{t(dynKey(i18n, 'workbench.distance.reason', flags[r.id]))}</div>}
                 </td>
                 <td className="text-right whitespace-nowrap">
                   {editable && (
                     <>
                       <button type="button" className="text-xs px-1.5 border rounded mr-1 disabled:opacity-40" data-testid="distance-mark-na"
-                        disabled={!noDistanceOk}
+                        disabled={!noDistanceOk || calc.isPending}
                         title={noDistanceOk ? t('workbench.distance.mark.notApplicableTitle') : t('workbench.distance.mark.needTo')}
-                        onClick={() => mark(r.id, 'not_applicable')}>{t('workbench.distance.mark.notApplicable')}</button>
-                      <button type="button" className="text-xs px-1.5 border rounded" data-testid="distance-mark-manual"
-                        onClick={() => mark(r.id, 'manual')}>{t('workbench.distance.mark.manual')}</button>
+                        onClick={() => void mark(r, 'not_applicable')}>{t('workbench.distance.mark.notApplicable')}</button>
+                      <button type="button" className="text-xs px-1.5 border rounded disabled:opacity-40" data-testid="distance-mark-manual" disabled={calc.isPending}
+                        onClick={() => void mark(r, 'manual')}>{t('workbench.distance.mark.manual')}</button>
                     </>
                   )}
                 </td>

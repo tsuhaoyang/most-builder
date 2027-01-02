@@ -565,7 +565,7 @@ test.describe('§A-04 首頁 (ADR-039 U5)', () => {
 // ─── § C-01: 動作清單 12 欄 (UX spec §2.4) ───────────────────────────────────
 
 test.describe('§C-01 動作清單 12 欄表格結構 (checklist C-01)', () => {
-  test('C-01-2: WiWorkbench (wi tab) 有完整欄位含 Base TMU / Eff TMU / CT(秒) / 這一句做幾次 (C-01-2 已修)', async ({ page }) => {
+  test('C-01-2: WiWorkbench (wi tab) 有完整欄位含 單次 TMU／次數／小計 TMU（並列；2027-01-02 裁決）與 CT(秒)', async ({ page }) => {
     await setupRoutes(page, ADMIN_ME, MOCK_CASES_DRAFT)
     await gotoAndWait(page)
     // ADR-021：wi tab 已無側欄入口，經「分析案件 → 編輯工時表」到達 — 驗證功能未回歸
@@ -579,8 +579,9 @@ test.describe('§C-01 動作清單 12 欄表格結構 (checklist C-01)', () => {
     await expect(tableHead.getByText('#')).toBeVisible()
     await expect(tableHead.getByText('手')).toBeVisible()
     await expect(tableHead.getByText('SIMO')).toBeVisible()
-    await expect(tableHead.getByText('Base TMU')).toBeVisible()
-    await expect(tableHead.getByText('Eff TMU')).toBeVisible()
+    const heads = await tableHead.locator('th').allInnerTexts()
+    const at = heads.indexOf('單次 TMU')
+    expect(heads.slice(at, at + 3)).toEqual(['單次 TMU', '次數（這一句做幾次）', '小計 TMU'])
     await expect(tableHead.getByText('CT(秒)')).toBeVisible()
     await expect(tableHead.getByText('這一句做幾次')).toBeVisible()
   })
@@ -618,8 +619,8 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
       })
     })
 
-    // 開 a3（放置段）modal → 觸發查詢
-    await page.getByTitle('A 移動 — 放置段').click()
+    // 開 a3（移動）modal → 觸發查詢
+    await page.getByTitle('距離(A)-移動').click()
     await expect(page.getByTestId('dsx-a3-suggestion')).toBeVisible()
     await page.getByTestId('dsx-a3-query-btn').click()
 
@@ -661,7 +662,7 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
       }),
     }))
 
-    await page.getByTitle('A 移動 — 放置段').click()
+    await page.getByTitle('距離(A)-移動').click()
     const modal = page.getByTestId('dsx-a3-suggestion').locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]')
     // aBlock(cur.a3)：伸手是工位範圍圖（a-distance-selector），下面依序是 twist／foot 兩個 <select>
     // （2026-12-21 範圍圖移回抽屜）；activeSlot==='a3' 時 modal 內沒有其他 select
@@ -683,7 +684,7 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
     await expect(reachSelect).toContainText('≤5 cm')
     await expect(footSelect).toHaveValue('0')
     await expect(page.getByTestId('dsx-a3-filled-reach'))
-      .toHaveText('已填入 A2 伸手：DSX 建議 3cm → 落檔 5cm')
+      .toHaveText('已填入「移動」的伸手：DSX 建議 3cm → 落檔 5cm')
 
     // ── 再填入腳步：foot 落 band 值 999（唯一 band 是開放檔 max_value=null），
     //    reach 維持剛才填入的值不變（沒有互斥）
@@ -691,9 +692,9 @@ test.describe('§H-DSX DSX 建議距離 (契約草案 §3.1)', () => {
     await expect(footSelect).toHaveValue('999')
     await expect(reachSelect).toContainText('≤5 cm')
     await expect(page.getByTestId('dsx-a3-filled-reach'))
-      .toHaveText('已填入 A2 伸手：DSX 建議 3cm → 落檔 5cm')
+      .toHaveText('已填入「移動」的伸手：DSX 建議 3cm → 落檔 5cm')
     await expect(page.getByTestId('dsx-a3-filled-foot'))
-      .toHaveText('已填入 A2 腳步：DSX 建議 3cm → 落檔 999cm')
+      .toHaveText('已填入「移動」的腳步：DSX 建議 3cm → 落檔 999cm')
   })
 })
 
@@ -1059,7 +1060,7 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     // 步驟 4 是工時表
     await page.getByTestId('ws-step-4').click()
     await openSection(page, 'table')
-    await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
+    await expect(page.locator('thead').getByText('單次 TMU')).toBeVisible()
 
     // 返回動線：情境列返回鈕 → 分析案件清單
     await bar.getByRole('button', { name: '← 返回工時表清單' }).click()
@@ -1263,10 +1264,10 @@ test.describe('§G-03 案件編輯情境頁 (ADR-021 Phase 3)', () => {
     await page.getByTestId('ws-next').click()                            // 下一步 → 步驟 2
     await expect(page.getByTestId('ws-step-2')).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByTestId('editor-add')).toBeVisible()           // 步驟 2：編輯器
-    await expect(page.locator('thead').getByText('Base TMU')).toHaveCount(0)
+    await expect(page.locator('thead').getByText('單次 TMU')).toHaveCount(0)
     await page.getByTestId('ws-step-4').click()
     await openSection(page, 'table')
-    await expect(page.locator('thead').getByText('Base TMU')).toBeVisible()
+    await expect(page.locator('thead').getByText('單次 TMU')).toBeVisible()
     await page.getByTestId('ws-step-5').click()
     await expect(page.getByTestId('editor-add')).toBeHidden()
     await page.getByTestId('ws-step-6').click()
@@ -1366,7 +1367,7 @@ test('步驟 2 手填用交錯句型列：GM／CM 欄位順序、摘要列、點
   await page.getByTestId('flow-seq').selectOption('CM')
   await expect.poll(order).toEqual(['hand', 'from', 'A1', 'B1', 'G', 'target', 'component', 'M', 'to', 'X', 'I', 'A3'])
   const bar = page.getByTestId('summary-bar')
-  for (const label of ['動作類型', '使用手', '基礎 TMU', '這一句做幾次', '有效 TMU', 'CT (秒)', 'SIMO', '納入總時間', 'MI 語句']) {
+  for (const label of ['動作類型', '使用手', '單次 TMU', '次數（這一句做幾次）', '小計 TMU', 'CT (秒)', 'SIMO', 'MI 語句']) {
     await expect(bar).toContainText(label)
   }
   // ADR-040 V2：元件是可選的詞彙欄（會存檔）；CM 沒有「哪裡」欄

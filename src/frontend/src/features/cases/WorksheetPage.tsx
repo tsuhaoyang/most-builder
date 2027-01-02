@@ -3,10 +3,11 @@
 // 步驟可自由切換（不是精靈）；每頁底部有「下一步」，分頁標題旁顯示該步是否完成。
 // 步驟 1–4 由 WiWorkbench 畫（切到 5／6 時 WiWorkbench 仍掛著，表上的未存檔修改與編輯器內容不會消失；
 // 重新掛載的 Level 也不會用伺服器資料蓋掉未存檔修改，見 useWorksheetWorkspace）。
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useWorkspace, type WorksheetStep } from '../../shared/workspace'
+import { pendingLeave, useLeaveAsk } from '../../shared/leaveGuard'
 import { useWiStore } from '../wi-workbench/store'
 import { isDistanceUnmarked } from '../wi-workbench/drafts/logic'
 import { useLevelStore } from '../level-system/store'
@@ -14,12 +15,13 @@ import { usePrecedenceStore } from '../level-system/precedenceStore'
 import { useWorksheet } from '../wi-workbench/api'
 import { ApiError } from '../../shared/api/client'
 import { useDraftObjects, useDrafts } from '../wi-workbench/drafts/api'
-import { useWorksheetLayout, useWorksheetLayouts, useWorksheetObjects } from '../wi-workbench/distance/api'
+import { unzonedObjects, useWorksheetLayout, useWorksheetLayouts, useWorksheetObjects } from '../wi-workbench/distance/api'
 import { useWorkRows } from '../wi-workbench/drafts/workRowsApi'
 import { canEdit, useMe } from '../../shared/auth/useMe'
 import { WiWorkbench } from '../wi-workbench/WiWorkbench'
 import { LevelSystem } from '../level-system/LevelSystem'
 import { StatusBadge } from './status'
+import { SyncNotice } from './SyncNotice'
 import { Step4Panel } from './Step4Panel'
 import { SaveAsModal } from './SaveAsModal'
 
@@ -47,7 +49,7 @@ function useProgress(ws: string) {
   // 沒有草稿物件時改看已寫入列的物件：手不歸區；零件只有當目標物（去它放的地方拿）才要歸區
   const wsList = Array.isArray(wsObjs?.objects) ? wsObjs!.objects.filter((o) => o.kind !== 'hand') : null
   const useWs = (objList?.length ?? 0) === 0 && wsList != null && wsList.length > 0
-  const wsUnzoned = (wsList ?? []).filter((o) => !o.zone_id && (o.kind !== 'part' || o.roles.includes('object'))).length
+  const wsUnzoned = unzonedObjects(wsList ?? []).length
   const unzoned = useWs ? wsUnzoned : draftUnzoned
   const objectTotal = useWs ? wsList!.length : (objList?.length ?? 0)
   const workItems = Array.isArray(work?.items) ? work!.items : null
@@ -101,7 +103,7 @@ type GuideState = 'todo' | 'done' | 'info'
 /** 這一步現在要做什麼（Howard 2026-12-17：要清楚知道下一個動作，以及哪些做完才往下）。回傳 i18n 鍵、參數與狀態：
  *  todo＝這一步還有事要做；done＝這一步的過關條件都滿足；info＝只給指示（步驟 5 不標完成、資料還在載入、唯讀身分）。
  *  不硬擋：條件沒滿足仍可切到下一步，只是清楚提示還差什麼。文字不得承諾系統沒有的行為（ADR-041 F6 追記）。 */
-function nextAction(step: WorksheetStep, p: Progress, unsaved: boolean): { key: string; values?: Record<string, number>; state: GuideState } {
+function nextAction(step: WorksheetStep, p: Progress, unsaved: boolean, levelOnly: boolean): { key: string; values?: Record<string, number>; state: GuideState } {
   if (!p.editor) return { key: 'cases.guide.readOnly', state: 'info' }
   if (p.locked && step < 6) return { key: 'cases.guide.locked', state: 'info' }  // 已核准／已退役：只能看，要改請另存新版
   switch (step) {
@@ -116,7 +118,7 @@ function nextAction(step: WorksheetStep, p: Progress, unsaved: boolean): { key: 
       if (p.unzoned > 0) return { key: 'cases.guide.s3', values: { count: p.unzoned }, state: 'todo' }
       return { key: 'cases.guide.s3Done', state: 'done' }
     case 4:
-      if (unsaved) return { key: 'cases.guide.s4Unsaved', state: 'todo' }
+      if (unsaved) return { key: levelOnly ? 'cases.guide.s4UnsavedLevel' : 'cases.guide.s4Unsaved', state: 'todo' }
       if (!p.checked) return { key: 'cases.guide.loading', state: 'info' }
       if (p.blockedDrafts > 0) return { key: 'cases.guide.s4Blocked', values: { count: p.blockedDrafts }, state: 'todo' }
       if (p.rowBlocked > 0) return { key: 'cases.guide.s4RowBlocked', values: { count: p.rowBlocked }, state: 'todo' }
@@ -140,19 +142,22 @@ export function WorksheetPage() {
   const setStep = useWorkspace((s) => s.setWorksheetStep)
   // 訂閱表與 level 的變動，讓「未存檔」提示即時更新
   useWiStore((s) => s.dirty)
+  const writing = useWiStore((s) => !!s.writing[ws])
   useWiStore((s) => s.levelBaseline)
   useLevelStore((s) => s.levelMap)
   usePrecedenceStore((s) => s.model)
   usePrecedenceStore((s) => s.baseline)
   const unsaved = useWiStore.getState().hasUnsaved()
+  const levelOnly = unsaved && useWiStore.getState().levelOnlyUnsaved()
   // 離開工時表頁（使用者已確認放棄修改）→ 下次打開一定從伺服器重讀，不讓放棄的修改復活。
   // 切步驟不會卸載本頁，所以不影響「切步驟不遺失未存檔修改」。
   useEffect(() => () => { useWiStore.setState({ loadedWsId: null }); usePrecedenceStore.getState().reset() }, [])
+  useLeaveAsk(useCallback(() => (useWiStore.getState().hasUnsaved() ? t('cases.page.unsavedConfirm') : null), [t]))
   // 重新整理／關閉分頁前提醒（網址路由後重新整理會停留原處，更該擋掉不小心丟修改）
   // listener 一直掛著，handler 內才讀 store（避免依賴 render 時的快照）
   useEffect(() => {
     const h = (e: BeforeUnloadEvent) => {
-      if (!useWiStore.getState().hasUnsaved()) return
+      if (!pendingLeave().length) return
       e.preventDefault()
       e.returnValue = ''
     }
@@ -160,7 +165,7 @@ export function WorksheetPage() {
     return () => window.removeEventListener('beforeunload', h)
   }, [])
   const p = useProgress(ws)
-  const guide = nextAction(step, p, unsaved)
+  const guide = nextAction(step, p, unsaved, levelOnly)
   // ADR-047 5b：工時表不存在與無權都是 404（後端刻意不讓人分辨）；同一句話，不顯示步驟
   const wsQuery = useWorksheet(ws)
   const notFound = wsQuery.error instanceof ApiError && wsQuery.error.status === 404
@@ -180,10 +185,7 @@ export function WorksheetPage() {
   const showSaveAs = p.locked
   const canSaveAs = canEdit(me) && !!layoutQ.data?.sku_id
 
-  const goList = () => {
-    if (useWiStore.getState().hasUnsaved() && !window.confirm(t('cases.page.unsavedConfirm'))) return
-    window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'case' }))
-  }
+  const goList = () => window.dispatchEvent(new CustomEvent('ddm:switch-tab', { detail: 'case' }))  // 要不要先問由 App 的 goTab 管
   const label = (s: WorksheetStep) => t(`cases.page.step${s}`)
 
   if (notFound) {
@@ -230,7 +232,8 @@ export function WorksheetPage() {
           </button>
         )}
         <span className="ml-auto flex flex-wrap items-center gap-2 text-xs" data-testid="ws-todo">
-          {unsaved && <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800" data-testid="ws-unsaved">{t('cases.page.unsaved')}</span>}
+          {writing && <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800" role="status" data-testid="ws-writing">{t('cases.page.writing')}</span>}
+          {unsaved && !writing && <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800" data-testid="ws-unsaved">{t('cases.page.unsaved')}</span>}
           {p.openDrafts > 0 && (
             <button type="button" className="text-sky-700 underline" onClick={() => { setStep(4); setScrollToConfirm(true) }} data-testid="ws-todo-drafts">
               {t('cases.page.todoDrafts', { count: p.openDrafts })}
@@ -242,6 +245,7 @@ export function WorksheetPage() {
             </button>
           )}
         </span>
+        <SyncNotice ws={ws} />
       </div>
 
       {/* 步驟分頁 */}
@@ -294,9 +298,12 @@ export function WorksheetPage() {
       )}
 
       {/* 步驟 1–4：WiWorkbench 一直掛著 */}
-      <div ref={workbenchRef}><WiWorkbench step={step} /></div>
-      {step === 5 && <LevelSystem />}
-      {step === LAST && <Step4Panel worksheetId={ws} />}
+      {/* 寫入工時表並重讀的期間整塊鎖住：這時改的內容會被讀回的資料蓋掉。inert 擋拖曳與點選，disabled 擋欄位與按鈕。步驟分頁不鎖 */}
+      <fieldset disabled={writing} inert={writing} aria-busy={writing} className="min-w-0 space-y-3" data-testid="ws-body">
+        <div ref={workbenchRef}><WiWorkbench step={step} /></div>
+        {step === 5 && <LevelSystem />}
+        {step === LAST && <Step4Panel worksheetId={ws} />}
+      </fieldset>
 
       {step < LAST && (
         <div className="flex items-center justify-end gap-3">

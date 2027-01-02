@@ -2,6 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../shared/api/client'
 import type { components } from '../../../shared/types/api'
+import { rereadWorksheet } from '../useSaveWorkspace'
 
 type S = components['schemas']
 export type ZoneCategory = S['ZoneCategoryOut']
@@ -34,6 +35,10 @@ export const useCategories = () =>
 
 export const useWorksheetObjects = (ws: string) =>
   useQuery({ queryKey: keys.wsObjects(ws), queryFn: () => apiGet<WorksheetObjects>(`/api/v2/worksheets/${ws}/objects`), enabled: !!ws })
+
+/** 已寫入列用到、還沒歸區的物件：手不歸區；零件只有當目標物（去它放的地方拿）才要歸區。 */
+export const unzonedObjects = <T extends WorksheetObjects['objects'][number]>(xs: readonly T[]): T[] =>
+  xs.filter((o) => o.kind !== 'hand' && !o.zone_id && (o.kind !== 'part' || o.roles.includes('object')))
 
 /** 這份工時表釘住的設置版本（ADR-041 §3.5 修訂、ADR-047）；還沒釘（沒有設置）時 layout 為 null，GET 不會自動釘版。 */
 export const useWorksheetLayout = (ws: string) =>
@@ -115,9 +120,10 @@ export function useDistanceMutations(ws: string) {
       mutationFn: (b: { base_revision: number; computed_at: string; wi_row_ids: string[] }) =>
         apiPost<{ revision_no?: number; rows: Array<{ wi_row_id: string }> }>(
           `/api/v2/worksheets/${ws}/distance-suggestions/apply`, b),
-      onSettled: () => {
+      onSettled: (_out, error) => {
         void qc.invalidateQueries({ queryKey: keys.suggestions(ws) })
-        void qc.invalidateQueries({ queryKey: ['worksheet', ws] })
+        // 讀回新內容才算做完（工時表頁到這時才解鎖）
+        return error ? qc.invalidateQueries({ queryKey: ['worksheet', ws] }) : rereadWorksheet(qc, ws)
       },
     }),
     publishSettings: useMutation({

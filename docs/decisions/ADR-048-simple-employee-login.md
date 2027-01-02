@@ -71,3 +71,5 @@ Howard 的決定：現階段只要把每位使用者的工作區與權限分開�
 - `tests/unit/test_session_cookie.py`：簽章、驗簽、竄改、過期、非 ASCII／過長／bool exp、TTL、密鑰（長度、production）、限流（IP／員編門檻分開、LRU）、CSRF 白名單、JIT 開關、啟動警告與拒啟動（production、dev user＋非 development）。
 - `tests/integration/test_simple_login.py`：登入成功／未開通／停用／空白／前後空白、cookie 竄改、過期、非 ASCII／過長（401 非 500）、me、logout（文件化：僅用戶端；停用即失效）、暴力限制（員編／IP 分開）、不讀 X-Username、關閉 JIT、dev 優先與 production 忽略、login／logout／一般請求 CSRF、錯誤碼、admin 事先開通與角色規則、最後一位 admin、重新開通、site_ids 驗證。
 - `src/frontend/e2e/simple-login.spec.ts`、`users-add.spec.ts`：登入頁流程、登出、401 蓋上登入頁後回原畫面、使用者管理新增（皆 mock）。
+
+> **追記（2027-01-02，登出前先問，PR #132 盲測後修正，實作決定）**：有未存檔或抽屜未套用的修改時，按「登出」先用共用的離開詢問（`shared/leaveGuard.ts` 的 `confirmLeave`）。按取消就不送 `POST /logout`，登入與修改都還在；按確定才登出並重載，瀏覽器不再問第二次。以前是先清掉登入才問，按取消後留在頁面卻已經登出，修改存不回去。登出失敗（後端回錯或斷線）時不重載，顯示「登出失敗，仍是登入狀態，請再試一次」，修改保留；回 401 表示登入早已失效，照登出成功處理。登出成功時一併清掉 sessionStorage 的上傳進度（`shared/uploadJobs.ts`）；上傳工作在後端照常跑完，草稿照樣出現，只是重新登入後不再顯示那一次的進度與失敗列清單。

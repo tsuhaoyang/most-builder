@@ -9,6 +9,7 @@ import { ApiError } from '../../shared/api/client'
 import { useWiStore } from '../wi-workbench/store'
 import { useRowNarr } from '../wi-workbench/useRowNarr'
 import { useLbWriteback, useFetchWriteback, useApplyOffline, type WbMotion } from './api'
+import { rereadWorksheet } from '../wi-workbench/useSaveWorkspace'
 
 export function WritebackPanel({ worksheetId, editable }: { worksheetId: string; editable: boolean }) {
   const { t } = useTranslation()
@@ -59,8 +60,8 @@ export function WritebackPanel({ worksheetId, editable }: { worksheetId: string;
       // 降級不寫進這則一次性訊息——它會被下一個動作蓋掉；改由下方常駐那行講（狀態存在 applied_rows）
       setApplyMsg(t('levelSystem.jobs.writeback.applied', { count: res.applied.length }) + (propagated ? ` ${propagated}` : ''))
       setChecked(new Set())
-      await qc.invalidateQueries({ queryKey: ['lb-writeback-latest', worksheetId] })
-      await qc.invalidateQueries({ queryKey: ['worksheet', worksheetId] })
+      void qc.invalidateQueries({ queryKey: ['lb-writeback-latest', worksheetId] })
+      await rereadWorksheet(qc, worksheetId)
     } catch (e) {
       // 任一 E → 後端整批 rollback，一列都不套
       setApplyMsg(t('levelSystem.jobs.writeback.applyFailed', { message: (e as ApiError).humanMessage || String(e) }))
@@ -234,7 +235,7 @@ export function WritebackPanel({ worksheetId, editable }: { worksheetId: string;
           ))}
           <button data-testid="writeback-apply-offline" className="text-xs px-2 py-1 rounded bg-sky-600 text-white disabled:opacity-50"
             disabled={applyWb.isPending || checked.size === 0}
-            onClick={doApply}>{t('levelSystem.jobs.writeback.applyOffline')}</button>
+            onClick={() => void useWiStore.getState().runWrite(worksheetId, doApply)}>{t('levelSystem.jobs.writeback.applyOffline')}</button>
         </div>
       )}
       {applied_at && <div className="text-[11px] text-emerald-700">{t('levelSystem.jobs.writeback.appliedAt', { at: new Date(applied_at).toLocaleString() })}</div>}

@@ -12,15 +12,20 @@ import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { TMU_SEC } from '../../../shared/config'
 import { useWorkspace } from '../../../shared/workspace'
 import { useEnsureVocab } from '../api'
+import { clearedDistances, distancesOf } from '../cycle'
+import { ClearedNote } from '../distance/ClearedNote'
 import { dynKey } from '../distance/DistancePanel'
+import { subtotalTmu, sumTmu } from '../frequency'
+import { pendingDrawer } from '../../../shared/leaveGuard'
 import { useWiStore } from '../store'
 import { useRowNarr } from '../useRowNarr'
 import { useDeleteDraft, useDrafts, useComputingDistances, usePatchDraft, usePatchingDraft, type WiDraft } from './api'
 import {
-  adoptRepeatContent, canMarkNoDistance, contentOf, decimal, frequencyContent, needsLook, objectCountHint, repeatSuggestionHint, replacedFrequency, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isBlockedRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
-  noteKeys, parseIssues, parsedIncomplete, quantityNote, semanticMismatchCodes, visibleIssues, wiGroupTruncated, type BlockedGroup, type ObjectCountHint,
+  adoptRepeatContent, canMarkNoDistance, clearedByMark, contentOf, pickMissingHint, decimal, frequencyContent, needsLook, objectCountHint, repeatSuggestionHint, replacedFrequency, draftAsRow, draftNoDistanceInput, groupBlocked, groupWorkRows, isAiReviewRow, isBlockedRow, isChangedAfterCompute, isNeverComputed, isTodoRow, kindMismatches, pruneBlockedGroups,
+  HAND_HINTS, nameFragments, noteKeys, parseIssues, parsedIncomplete, quantityChangedTo, quantityNote, semanticMismatchCodes, visibleIssues, wiGroupTruncated, type BlockedGroup, type ObjectCountHint,
 } from './logic'
 import { useAdoptObjectCount, useConfirmAll, useDismissHint, useWorkRows, workRowsKey, type DismissableHint, type ObjectCountPlan, type WorkRow } from './workRowsApi'
+import { rereadWorksheet } from '../useSaveWorkspace'
 
 type Filter = 'all' | 'todo' | 'review' | 'unconfirmed' | 'edited' | 'stale' | 'blocked'
 const FILTERS: Filter[] = ['all', 'todo', 'review', 'unconfirmed', 'edited', 'stale']
@@ -33,6 +38,11 @@ const SEVERITY_CLS: Record<string, string> = {
 const DOT_CLS: Record<string, string> = {
   done: 'bg-emerald-500', failed: 'bg-red-500', degraded: 'bg-amber-400', stale: 'bg-yellow-300', skipped: 'bg-slate-300',
 }
+
+/** 問題標籤的文字鍵。「距離」分三種：沒有「到哪裡」（ADR-043 D4）、距離有值只是狀態沒標、真的缺距離。 */
+const issueKey = (i: WorkRow['issues'][number]): string => (i.code !== 'distance_missing' ? i.code
+  : i.field === 'to_vocab_id' ? 'distance_missing_to'
+  : (i.detail as { reason?: unknown } | null | undefined)?.reason === 'not_marked' ? 'distance_not_marked' : i.code)
 
 /** 409 指到的列：ROWS_BLOCKED 的 rows[].row_id、DRAFT_STALE 的 drafts[].draft_id；`total` 是後端回報的總數（列表最多 200 筆）。 */
 function flaggedRows(e: unknown): { ids: string[]; total: number; code: string | null; groups: BlockedGroup[] } {
@@ -72,6 +82,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   onEditRow: (rowId: string, order: string[]) => void
   /** 刪掉正在抽屜編輯的列時，關掉抽屜 */
   onCloseEdit: () => void
+  /** 抽屜裡有沒套用的修改時要問的話；沒有就是 null */
   onCommitted: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -211,8 +222,21 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     } catch (e) { setMsg({ text: t('workbench.drafts.hintFailed', { message: resolveErrorMessage(e, i18n) }), kind: 'err' }) }
   }
 
+  /** 一列的單次工時、次數、小計。已寫入的列看表上的內容（含未存檔）；合計也用這個，才不會兩邊不同。 */
+  const timeOf = (r: WorkRow) => {
+    const wi = r.kind === 'row' ? wiById.get(r.id) : undefined
+    const once = (wi ? wi.tmu : r.total_tmu) ?? null
+    const times = wi ? wi.freq : r.frequency ?? 1
+    const simo = !!(wi?.simoGroup ?? '').trim()
+    return { once, times, simo, subtotal: subtotalTmu(once, times, wi?.simoGroup) }
+  }
   const countAdviceKey = (h: ObjectCountHint) => dynKey(i18n, 'workbench.drafts.countAdvice',
-    !h.screw_fix ? h.advice : h.advice === 'ask_rows' ? 'ask_rows_fix' : h.advice === 'ask' ? (h.evidence.length ? 'ask_fix' : 'ask_fix_excel') : h.advice)
+    h.advice === 'confirm' && h.other_object ? 'confirm_other' : h.advice === 'confirm' && (h.rows ?? 1) > 1 ? 'confirm_rows' : !h.screw_fix ? (h.advice === 'choose_fix' && h.n == null ? 'choose_fix_any' : h.advice) : h.advice === 'ask_rows' ? 'ask_rows_fix' : h.advice === 'ask' ? (h.evidence.length ? 'ask_fix' : 'ask_fix_excel') : h.advice)
+  const handNames = (r: WorkRow) => {
+    const x = (r.issues.find(i => i.code === 'hand_differs')?.detail ?? {}) as { said?: string; hand?: string }
+    const name = (v?: string) => t(`workbench.hand.${v === 'LH' || v === 'RH' || v === 'BH' ? v : 'none'}`)
+    return { said: name(x.said), hand: name(x.hand) }
+  }
   const positionOf = (id: string) => items.find(x => x.id === id)?.position ?? '?'
   const positions = (ids: string[]) => ids.map(positionOf).join(t('workbench.drafts.listSep'))
   /** 同一句裡不會（或沒有）一起改的列與原因；沒有就是 null。 */
@@ -278,22 +302,28 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
   }
 
   async function doConfirmAll() {
-    const { revisionNo, hasUnsaved } = useWiStore.getState()
+    const { revisionNo, hasUnsaved, levelOnlyUnsaved } = useWiStore.getState()
     // 寫入後會重新讀回工時表；表上還沒存檔的修改會被蓋掉，所以先擋
-    if (hasUnsaved()) { setMsg({ text: t('workbench.drafts.saveFirst'), kind: 'warn' }); return }
+    if (hasUnsaved()) { setMsg({ text: t(levelOnlyUnsaved() ? 'workbench.drafts.saveFirstLevel' : 'workbench.drafts.saveFirst'), kind: 'warn' }); return }
     const rev = revisionNo ?? wr.data?.revision_no
     if (rev == null) { setMsg({ text: t('workbench.drafts.noRevision'), kind: 'err' }); return }
+    // 抽屜裡改了還沒套用：寫入的會是舊內容，先擋（不默默略過）
+    const open = pendingDrawer()
+    if (open) { setMsg({ text: t('workbench.workRows.drawerPending', { pos: positionOf(open.rowId) }), kind: 'warn' }); return }
+    const unchecked = uncheckedCounts()
+    if (unchecked.length && !window.confirm(t('workbench.workRows.countsConfirm', { count: unchecked.length, list: positions(unchecked) }))) return
     setMsg(null)
     setBlocked(new Set())
     if (filter === 'blocked') setFilter('all')  // 上次被擋的篩選不留著（不然成功後表看起來是空的）
     try {
       const out = await confirmAll.mutateAsync(rev)
-      useWiStore.getState().setRevisionMeta({ revisionNo: out.revision_no })
-      qc.invalidateQueries({ queryKey: ['worksheet', worksheetId] })
+      // 版號只跟著讀回的內容一起更新：先寫新版號、讀回卻失敗時，下次存檔會把剛寫入的列刪掉
+      const reread = rereadWorksheet(qc, worksheetId)
       qc.invalidateQueries({ queryKey: ['versions'] })
       setPicked(new Set())
       setMsg({ text: t('workbench.drafts.committed', { count: out.committed.length, rev: out.revision_no }), kind: 'ok' })
       onCommitted()
+      await reread
     } catch (e) {
       const f = flaggedRows(e)
       if (f.ids.length) {
@@ -315,6 +345,10 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     }
   }
 
+  /** 還沒處理「次數請確認」「鎖附要重複？」的草稿：確認全部前再問一次並列出是哪幾列（2027-01-02 裁決第 5 題）。 */
+  const uncheckedCounts = () => items.filter(r => r.kind === 'draft'
+    && r.issues.some(i => i.code === 'object_count' || i.code === 'repeat_suggestion')).map(r => r.id)
+
   const fmt = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
   const dotTitle = (stage: string, s?: { outcome: string; actor: string; occurred_at: string }) => {
     const stageName = t(dynKey(i18n, 'workbench.drawer.stage', stage))
@@ -328,14 +362,20 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
     const d = r.kind === 'draft' ? draftById.get(r.id) : undefined
     const wi = r.kind === 'row' ? wiById.get(r.id) : undefined
     const narr = d ? rowNarr(draftAsRow(d)) : wi ? rowNarr(wi) : (r.narrative ?? '')
-    const tmu = wi ? wi.tmu : r.total_tmu
+    const time = timeOf(r)
     const issues = d ? parseIssues(d) : []
     const notes = noteKeys(issues)
     const qty = d ? quantityNote(d) : null
+    const qtyNow = d && qty ? quantityChangedTo(d, qty) : null
     const mism = d ? kindMismatches(d) : []
     const repeatHint = d ? repeatSuggestionHint(r.issues) : null
     const countHint = d ? objectCountHint(r.issues) : null
     const countPlan = r.object_count_plan ?? null
+    const pickMissing = d ? pickMissingHint(r.issues) : null
+    const draftContent = d ? contentOf(d) : null
+    const draftCleared = d && draftContent && ['not_applicable', 'manual'].includes(draftContent.distance_status ?? '')
+      ? clearedDistances(clearedByMark(d), distancesOf(draftContent.cycle)) : null
+    const fragments = d ? nameFragments(r.issues) : []
     const countKept = countPlan ? keptText(countPlan, 'objectCountKeep') : null
     const repeatReplaced = d && repeatHint ? replacedFrequency(contentOf(d), repeatHint.n) : null
     const repeatReset = d && repeatHint ? replacedFrequency(contentOf(d), 1) : null
@@ -362,18 +402,16 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
           </span>
           {d && <span className="text-[11px] px-1.5 rounded bg-slate-100 text-slate-700">{t(`workbench.drafts.source.${d.source}`)}</span>}
           <span className="flex-1 min-w-[12rem]" data-testid="draft-narr">{narr || t('workbench.drafts.noNarr')}</span>
-          <span className="text-xs text-slate-500 w-16 text-right" data-testid="work-tmu"
-            title={tmu != null ? t('workbench.workRows.tmuTitle', { seconds: (Number(tmu) * TMU_SEC).toFixed(2) }) : undefined}>
-            {tmu != null ? `${tmu} TMU` : '—'}</span>
+          {/* 單次／次數／小計並列（2027-01-02 裁決第 3 題）；草稿的工時寫入時才由引擎算，先顯示「—」 */}
+          <span className="text-xs text-slate-500 text-right" data-testid="work-tmu"
+            title={time.subtotal != null ? t('workbench.workRows.tmuTitle', { seconds: (time.subtotal * TMU_SEC).toFixed(2) }) : undefined}>
+            {t(time.simo ? 'workbench.workRows.timeSimo' : 'workbench.workRows.time',
+              { once: time.once ?? '—', times: Number.isFinite(time.times) ? time.times : '—', subtotal: time.subtotal ?? '—' })}</span>
           {visibleIssues(r.issues).map(i => (
             <span key={i.code} className={`text-[11px] px-1.5 rounded border ${SEVERITY_CLS[i.severity] ?? ''}`}
               data-testid={`work-issue-${i.code}`} data-field={i.field ?? undefined}
-              title={t(dynKey(i18n, 'workbench.workRows.issueTip',
-                i.code === 'distance_missing' && i.field === 'to_vocab_id' ? 'distance_missing_to' : i.code))}>
-              {/* ADR-043 D4：GM 沒有「到哪裡」（句子沒寫、AI 推定的不採用）→ 待補：到哪裡 */}
-              {i.code === 'distance_missing' && i.field === 'to_vocab_id'
-                ? t('workbench.workRows.issue.distance_missing_to')
-                : t(dynKey(i18n, 'workbench.workRows.issue', i.code))}</span>
+              title={t(dynKey(i18n, 'workbench.workRows.issueTip', issueKey(i)))}>
+              {t(dynKey(i18n, 'workbench.workRows.issue', issueKey(i)))}</span>
           ))}
           {d && (
             <button type="button" className="text-xs px-2 py-0.5 border rounded" disabled={editBusy}
@@ -389,6 +427,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
               onClick={() => void deleteOne(r, narr)}>{t('workbench.workRows.rowDelete')}</button>
           )}
         </div>
+        {draftCleared && <div className="pl-12"><ClearedNote cleared={draftCleared} /></div>}
         {d && (parsedIncomplete(d) || d.stale_reason || wiGroupTruncated(d) || notes.length > 0 || r.issues.some(i => i.code === 'ai_unknown_code') || isAiReviewRow(r) || qty || mism.length > 0) && (
           <div className="mt-1 space-y-0.5 text-xs pl-12">
             {mism.map(m => (
@@ -439,6 +478,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
             {countHint && (  // 這一列的次數可能少算（ADR-049）；要說什麼、能不能採用都由後端決定
               <div className="text-violet-700" data-testid="draft-object-count" data-advice={countHint.advice} data-reason={countHint.reason ?? ''}>
                 <div>{t(countAdviceKey(countHint), { n: countHint.n, m: decimal(countHint.frequency), r: countHint.repeat,
+                  rows: countHint.rows, total: countHint.total == null ? undefined : decimal(countHint.total),
                   evidence: countHint.evidence.join(t('workbench.drafts.listSep')) })}</div>
                 {countHint.reason && (
                   <div className="text-amber-700" data-testid="object-count-no-adopt">
@@ -466,6 +506,16 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                 )}
               </div>
             )}
+            {pickMissing && (  // AI 漏拆了拿的那一列：要新增，不是改次數
+              <div className="text-violet-700" data-testid="draft-pick_missing">
+                <span>{t('workbench.drafts.pickMissing', { evidence: pickMissing.evidence, n: pickMissing.n,
+                  name: pickMissing.name ? t('workbench.drafts.pickMissingName', { name: pickMissing.name }) : t('workbench.drafts.pickMissingIt') })}</span>
+                {editable && (
+                  <button type="button" className="ml-2 px-2 py-0.5 border rounded disabled:opacity-40" disabled={busy}
+                    data-testid="pick_missing-skip" onClick={() => void dismissHint(d, 'pick_missing')}>{t('workbench.drafts.hintSkip')}</button>
+                )}
+              </div>
+            )}
             {r.issues.some(i => i.code === 'multi_pickup') && (
               <div className="text-violet-700" data-testid="draft-multi-pickup">
                 <span>{t('workbench.drafts.multiPickup')}</span>
@@ -476,10 +526,31 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                 )}
               </div>
             )}
+            {HAND_HINTS.map(code => r.issues.some(i => i.code === code) && (
+              <div key={code} className="text-violet-700" data-testid={`draft-${code}`}>
+                <span>{code === 'hand_unclear' ? t('workbench.drafts.handUnclear') : t('workbench.drafts.handDiffers', handNames(r))}</span>
+                {editable && (
+                  <button type="button" className="ml-2 px-2 py-0.5 border rounded disabled:opacity-40" disabled={busy}
+                    data-testid={`${code}-skip`} onClick={() => void dismissHint(d, code)}>{t('workbench.drafts.hintSkip')}</button>
+                )}
+              </div>
+            ))}
+            {fragments.length > 0 && (
+              <div className="text-violet-700" data-testid="draft-name_fragment">
+                <span>{t('workbench.drafts.nameFragment', { list: fragments.map(([role, text]) => t('workbench.drafts.nameFragmentItem', {
+                  role: t(dynKey(i18n, 'workbench.substep.role', role)), text })).join(t('workbench.drafts.listSep')) })}</span>
+                {editable && (
+                  <button type="button" className="ml-2 px-2 py-0.5 border rounded disabled:opacity-40" disabled={busy}
+                    data-testid="name_fragment-skip" onClick={() => void dismissHint(d, 'name_fragment')}>{t('workbench.drafts.hintSkip')}</button>
+                )}
+              </div>
+            )}
             {wiGroupTruncated(d) && <div className="text-slate-500">{t('workbench.drafts.wiGroupTruncated')}</div>}
             {qty && (
               <div className={qty.applied ? 'text-sky-700' : 'text-amber-700'} data-testid="draft-quantity">
-                {qty.applied
+                {qty.applied && qtyNow !== null
+                  ? t('workbench.drafts.quantity.changed', { n: String(qty.excel), m: decimal(qtyNow) })
+                  : qty.applied
                   ? t('workbench.drafts.quantity.applied', { n: String(qty.excel), rule: qty.rule })
                   : t('workbench.drafts.quantity.notApplied', {
                     n: String(qty.excel), rule: qty.rule,
@@ -516,7 +587,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
             blocked: (summary?.blocked_rows ?? 0) + (summary?.review_rows ?? 0) })}
         </span>
         <button type="button" data-testid="draft-confirm-all" disabled={busy || !(summary?.unconfirmed)}
-          onClick={() => void doConfirmAll()}
+          onClick={() => void useWiStore.getState().runWrite(worksheetId, doConfirmAll)}
           className="ml-auto px-3 py-1.5 bg-emerald-600 text-white rounded-lg disabled:opacity-40 text-sm">
           {confirmAll.isPending ? t('workbench.drafts.committing') : t('workbench.workRows.confirmAll', { count: summary?.unconfirmed ?? 0 })}
         </button>
@@ -629,8 +700,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
           const hasBlocked = g.rows.some(isBlockedRow)  // 徽章顏色：有被擋下的列＝紅，只有 AI 提示＝琥珀
           const forceOpen = g.rows.some(r => blockedAll.has(r.id))  // 有被擋下的列：強制展開，不讓人收起來看不到
           const isCollapsed = multi && !forceOpen && collapsed.has(ckey)
-          const known = g.rows.every(r => (r.kind === 'row' ? wiById.get(r.id)?.tmu : r.total_tmu) != null)
-          const sum = g.rows.reduce((a, r) => a + Number((r.kind === 'row' ? wiById.get(r.id)?.tmu : r.total_tmu) ?? 0), 0)
+          const sum = sumTmu(g.rows.map(r => timeOf(r).subtotal))  // 乘次數、SIMO 為 0，和工時表合計同一規則
           const groupDrafts = g.rows.filter(r => r.kind === 'draft').map(r => r.id)
           const allPicked = groupDrafts.length > 0 && groupDrafts.every(id => picked.has(id))
           return (
@@ -664,7 +734,7 @@ export function WorkTable({ worksheetId, editable, editingId, onEdit, onEditRow,
                   )}
                   <span className="text-xs text-slate-500" data-testid="work-group-count">{t('workbench.workRows.group.actions', { count: g.rows.length })}</span>
                   <span className="text-xs text-slate-500" data-testid="work-group-total">
-                    {known ? t('workbench.workRows.group.total', { tmu: Math.round(sum * 1000) / 1000, seconds: (sum * TMU_SEC).toFixed(2) })
+                    {sum != null ? t('workbench.workRows.group.total', { tmu: sum, seconds: (sum * TMU_SEC).toFixed(2) })
                       : t('workbench.workRows.group.totalNone')}
                   </span>
                 </div>

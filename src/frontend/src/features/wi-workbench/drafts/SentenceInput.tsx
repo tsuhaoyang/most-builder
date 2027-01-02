@@ -7,15 +7,15 @@ import { useFromSentence, useWiAiStatus } from './api'
 
 const MAX_TEXT = 2000
 
-export function SentenceInput({ worksheetId, handCode, wiGroup }: {
+export function SentenceInput({ worksheetId, wiGroup }: {
   worksheetId: string
-  handCode: string
   wiGroup: string
 }) {
   const { t, i18n } = useTranslation()
   const status = useWiAiStatus()
   const parse = useFromSentence(worksheetId)
   const [text, setText] = useState('')
+  const [hand, setHand] = useState('')  // 空＝沒有主動選：由後端依句子判斷（ADR-037 D3）
   const [result, setResult] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null)
 
   const aiOn = !!status.data?.enabled && !!status.data?.available
@@ -34,7 +34,7 @@ export function SentenceInput({ worksheetId, handCode, wiGroup }: {
     try {
       const out = await parse.mutateAsync({
         text: body,
-        hand: ['RH', 'LH', 'BH'].includes(handCode) ? handCode : null,
+        hand: hand || null,
         wi_group: wiGroup.trim() || null,
       })
       const n = out.items.length
@@ -51,6 +51,7 @@ export function SentenceInput({ worksheetId, handCode, wiGroup }: {
         setResult({ kind: 'ok', text: t('workbench.drafts.sentence.doneAi', { count: n }) })
       }
       setText('')
+      setHand('')
     } catch (e) {
       setResult({ kind: 'err', text: resolveErrorMessage(e, i18n) })
     }
@@ -77,6 +78,13 @@ export function SentenceInput({ worksheetId, handCode, wiGroup }: {
           className="px-3 py-1.5 bg-violet-600 text-white rounded-lg disabled:opacity-40 text-sm">
           {parse.isPending ? t('workbench.drafts.sentence.parsing') : t('workbench.drafts.sentence.submit')}
         </button>
+        <label className="flex items-center gap-1 text-xs text-slate-600">
+          {t('workbench.drafts.sentence.hand')}
+          <select className="border rounded px-1 py-0.5 bg-white" value={hand} data-testid="sentence-hand" onChange={e => setHand(e.target.value)}>
+            <option value="">{t('workbench.drafts.sentence.handAuto')}</option>
+            {(['RH', 'LH', 'BH'] as const).map(h => <option key={h} value={h}>{t(`workbench.hand.${h}`)}</option>)}
+          </select>
+        </label>
         <span className="text-xs text-slate-500">{t('workbench.drafts.sentence.hint')}</span>
       </div>
       {result && (

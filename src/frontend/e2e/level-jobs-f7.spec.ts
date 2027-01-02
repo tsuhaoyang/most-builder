@@ -21,8 +21,8 @@ test('作業 column binds to row.wiGroup + datalist for reuse', async ({ page, r
     json: [{ source_text: '鎖螺絲', target_text: 'Fasten screws', state: 'machine' }] }))
   const wsId = ((await (await request.post(`/api/v2/worksheets/${WS}/clone`, { headers: AUTH })).json()) as { new_worksheet_id: string }).new_worksheet_id
   await page.goto('/')
-  // 掛勾在 main.tsx 以動態 import 安裝，load 完的當下可能還沒好
-  const hasHook = await page.waitForFunction(() => !!(window as unknown as Record<string, unknown>).__ddmTest, undefined, { timeout: 5000 }).then(() => true, () => false)
+  // 掛勾在 main.tsx 以動態 import 安裝，load 完的當下可能還沒好；登入檢查放行前 App 也還沒掛載，切頁事件會沒人接，所以一併等導覽列
+  const hasHook = await page.waitForFunction(() => !!(window as unknown as Record<string, unknown>).__ddmTest && !!document.querySelector('nav'), undefined, { timeout: 5000 }).then(() => true, () => false)
   test.skip(!hasHook, '需 dev server 暴露 __ddmTest')
 
   // 設 activeWs（'wi' 分頁需要）+ 切工作台分頁

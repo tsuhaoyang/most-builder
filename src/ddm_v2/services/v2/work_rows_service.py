@@ -88,7 +88,8 @@ async def _open_drafts(session: AsyncSession, worksheet_id: uuid.UUID, *, lock: 
 
 def _row_view(r: dict[str, Any]) -> rc.RowView:
     return rc.RowView(id=uuid.UUID(r["wi_row_id"]), kind="row", status="written",
-                      content={k: r.get(k) for k in (*rc.LOCATION_FIELDS, "distance_status")},
+                      content={**{k: r.get(k) for k in (*rc.LOCATION_FIELDS, "distance_status")},
+                               "cycle": (r.get("cycle") or {}).get("slot_inputs")},
                       seq_kind=(r.get("cycle") or {}).get("seq_kind"))
 
 
@@ -241,6 +242,7 @@ async def review_ai_unknown_code(session: AsyncSession, worksheet_id: uuid.UUID,
 
 
 DISMISSABLE_HINTS: tuple[str, ...] = get_args(DismissableHint)
+_SNAPSHOT_HINTS: dict[str, rc.Specification] = {s.code: s for s in (rc.NameFragment(), rc.HandUnclear(), rc.HandDiffers())}
 
 
 async def dismiss_hint(session: AsyncSession, worksheet_id: uuid.UUID, row_id: uuid.UUID, code: str, *,
@@ -251,7 +253,7 @@ async def dismiss_hint(session: AsyncSession, worksheet_id: uuid.UUID, row_id: u
     `ai_unknown_code` 被放行，也不會讓其他提示（`ai_semantic_mismatch` 等）一併消失。處理紀錄只留一筆 detail。
     略過會算「人動過這一列」（`updated_by`）：同一個 Excel 列重新解析時不再取代這一列。
     回傳 True＝這次新記錄；False＝早已略過（冪等）。只有草稿、且這一列真的有這個提示才能略過；沒有 → `NoSuchHint`（409）。
-    `repeat_suggestion` 看解析快照；`object_count`、`multi_pickup` 看目前內容，所以手動新增的草稿（`parse_snapshot` 為空）也能略過，
+    `repeat_suggestion` 看解析快照；`object_count`、`pick_missing`、`multi_pickup` 看目前內容，所以手動新增的草稿（`parse_snapshot` 為空）也能略過，
     這時快照只有 `dismissed` 一個鍵（沒有 `cycle_hash`，不會被當成「解析不完整」）。
     """
     from ddm_v2.services.v2 import wi_draft_service as wd
@@ -272,11 +274,16 @@ async def dismiss_hint(session: AsyncSession, worksheet_id: uuid.UUID, row_id: u
         return False
     if code == rc.MultiPickup.code:
         present = rc.picks_multiple(d.content)
-    elif code == rc.ObjectCount.code:  # 看同一句所有列目前的次數，不在快照裡
+    elif code in (rc.ObjectCount.code, rc.PickMissing.code):  # 看同一句所有列目前的內容，不在快照裡
         ws, pv = await _ws_pv(session, worksheet_id)
         ctx = await rc.build_context(session, ws, pv)
         sentences = await _sentences_of(session, worksheet_id, d.group_key, ctx)
-        present = rc.ObjectCount().check(rc.draft_view(d, hints=sentences.facts), ctx) is not None
+        check = rc.ObjectCount().check if code == rc.ObjectCount.code else rc.PickMissing().check
+        present = check(rc.draft_view(d, hints=sentences.facts), ctx) is not None
+    elif code in _SNAPSHOT_HINTS:
+        ws, pv = await _ws_pv(session, worksheet_id)
+        edited = await rc.substantive_edits(session, worksheet_id, [d.id])
+        present = _SNAPSHOT_HINTS[code].check(rc.draft_view(d, edited=edited), await rc.build_context(session, ws, pv)) is not None
     else:
         present = isinstance(snap.get(code), dict)
     if not present:
@@ -292,7 +299,7 @@ async def dismiss_hint(session: AsyncSession, worksheet_id: uuid.UUID, row_id: u
 
 
 _NAMED_FIELDS = ("object_vocab_id", "from_vocab_id", "to_vocab_id", "component_vocab_id")  # 名稱用來看懂句子；第一個是目標物
-_WRITTEN_FIELDS = ("hand", "object_vocab_id", "frequency")
+_WRITTEN_FIELDS = ("hand", "object_vocab_id", "frequency", "from_vocab_id", "to_vocab_id", "simo_group_id")
 WrittenRow = tuple[str, uuid.UUID, dict[str, Any]]  # （group_key, id, `ocp.Member.content` 要的欄位）
 
 
@@ -327,10 +334,12 @@ async def _load_sentences(session: AsyncSession, worksheet_id: uuid.UUID, drafts
         by_key.setdefault(d.group_key, []).append(d)
     text_of = {key: next((t for d in ds if (t := texts.get(d.id))), "") for key, ds in by_key.items()}
     quantity = {d.id: _dict(_dict(d.parse_snapshot).get("quantity")) for d in drafts}
-    withheld = {d.group_key for d in drafts if quantity[d.id].get("reason") == ocp.SCREW_FIX_REPEAT}
+    withheld = {d.group_key for d in drafts if quantity[d.id].get("reason") in ocp.WITHHELD_FIX}
+    tool_rows = frozenset(d.id for d in drafts if quantity[d.id].get("reason") == ocp.TOOL_ROWS_UNSURE)
+    unsure = {d.group_key for d in drafts if d.id in tool_rows}
     wordings = {key: ocp.Wording(text) for key, text in text_of.items()}  # 一次清單每句只判讀一次
     wanted = {key for key, ds in by_key.items()
-              if key in withheld or any(isinstance(_dict(d.parse_snapshot).get(rc.RepeatSuggestion.code), dict) for d in ds)
+              if key in withheld or key in unsure or any(isinstance(_dict(d.parse_snapshot).get(rc.RepeatSuggestion.code), dict) for d in ds)
               or wordings[key].may_remind}
     group = [d for d in drafts if d.group_key in wanted]
     freq, repeat = await rc.quantity_edits(session, worksheet_id, [d.id for d in group])
@@ -359,16 +368,19 @@ async def _load_sentences(session: AsyncSession, worksheet_id: uuid.UUID, drafts
                           other_names=tuple(n for f in _NAMED_FIELDS[1:] for n in named(c, snap, f)))
 
     plans, notes = {}, {}
+    missing: dict[uuid.UUID, dict[str, Any]] = {}
     for key in wanted:
         members = [*(ocp.Member(r[1], r[2], written=True, names=ocp.names_of(names.get(str(r[2]["object_vocab_id"] or ""), ())))
                      for r in done.get(key, ())), *(of_draft(d) for d in by_key[key])]
         reading = ocp.read(members, wordings[key], excel=next((q["excel"] for d in by_key[key] if "excel" in (q := quantity[d.id])), None),
                            withheld=key in withheld, canonical=ctx.locator.canonical if ctx.locator else lambda v: v,
-                           kind_of=ctx.locator.kind_of if ctx.locator else lambda _v: None)
+                           kind_of=ctx.locator.kind_of if ctx.locator else lambda _v: None, tool_rows=tool_rows)
         notes.update(reading.notes)
+        if reading.missing is not None and not any(rc.PickMissing.code in (_dict(d.parse_snapshot).get("dismissed") or []) for d in by_key[key]):
+            missing.update([reading.missing])
         if reading.plan is not None:
             plans[key] = reading.plan
-    return _Sentences(plans, rc.QuantityFacts(freq, repeat, notes))
+    return _Sentences(plans, rc.QuantityFacts(freq, repeat, notes, missing))
 
 
 async def _vocab_names(session: AsyncSession, ids: Iterable[Any], ctx: rc.CheckContext) -> dict[str, tuple[str, ...]]:
@@ -386,9 +398,11 @@ async def _vocab_names(session: AsyncSession, ids: Iterable[Any], ctx: rc.CheckC
 async def _sentences_of(session: AsyncSession, worksheet_id: uuid.UUID, group_key: str, ctx: rc.CheckContext) -> _Sentences:
     """一句：同一份工時表、同 `group_key` 的全部列（含已寫入）。"""
     group = list((await session.execute(_open_group(worksheet_id, group_key))).scalars())
-    written = [(group_key, r.id, {"hand": r.hand, "object_vocab_id": r.object_vocab_id, "frequency": r.frequency, "cycle": r.slot_inputs})
+    written = [(group_key, r.id, {"hand": r.hand, "object_vocab_id": r.object_vocab_id, "frequency": r.frequency, "cycle": r.slot_inputs,
+                                 "from_vocab_id": r.from_vocab_id, "to_vocab_id": r.to_vocab_id, "simo_group_id": r.simo_group_id})
                for r in (await session.execute(
-                   select(WiRow.id, WiRow.hand, WiRow.object_vocab_id, WiRow.frequency, MostCycle.slot_inputs)
+                   select(WiRow.id, WiRow.hand, WiRow.object_vocab_id, WiRow.frequency, WiRow.from_vocab_id, WiRow.to_vocab_id,
+                          WiRow.simo_group_id, MostCycle.slot_inputs)
                    .outerjoin(MostCycle, MostCycle.wi_row_id == WiRow.id)
                    .where(WiRow.worksheet_id == worksheet_id, WiRow.source_group_key == group_key).order_by(WiRow.seq_no))).all()]
     texts = {k: s.text for k, s in (await draft_source_texts(session, group)).items()}

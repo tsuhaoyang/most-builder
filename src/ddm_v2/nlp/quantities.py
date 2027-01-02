@@ -4,10 +4,11 @@
 """
 from __future__ import annotations
 
+import itertools
 import re
 import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 UNIT_TO_CM: dict[str, float] = {
     "cm": 1.0,
@@ -239,11 +240,17 @@ _REPEAT_ZH = re.compile(
 # 「鎖附螺絲 8 顆」「鎖附螺絲 x 8」「鎖附螺絲於物件上*8次」：名稱在數量前（只給 `lock_counts` 用）。
 # 寫了位置就要有 x、*：「鎖附螺絲於治具 4 個孔」數的是孔
 _LOCK_UNIT = r"(?:次|顆|个|個|支|粒|根|pcs|pc)"
+_LOCK_NAMED = (r"(?:鎖附|鎖緊|鎖上(?!蓋)|鎖|拴緊|旋緊)\s*(?P<name>(?:M\d+(?:\.\d+)?(?:[x×*]\d+)?\s*)?"
+               r"(?![附緊])(?:[^\s\d,，。．.;；、:：!！?？*×第於在到至拿取抓夾放並并後后]|[後后](?=[蓋殼板罩側方])){1,12}?)\s*")  # 後蓋、後板是名稱
 _REPEAT_ZH_C = re.compile(
-    r"(?:鎖附|鎖緊|鎖上(?!蓋)|鎖|拴緊|旋緊)\s*(?P<name>(?:M\d+(?:\.\d+)?(?:[x×*]\d+)?\s*)?"
-    r"(?![附緊])[^\s\d,，。．.;；、:：!！?？*×第於在到至拿取抓夾放並并後后]{1,12}?)\s*"
-    r"(?:(?:[於在到至][^\d,，。．.;；、*×]{1,12})?(?P<star>[x×*])\s*)?"
+    _LOCK_NAMED + r"(?:(?:[於在到至][^\d,，。．.;；、*×]{1,12})?(?P<star>[x×*])\s*)?"
     rf"(?P<n>{_ZH_N})(?(star)(?![\d.x×*]){_NOT_A_COUNT}(?:\s*{_LOCK_UNIT})?|\s*{_LOCK_UNIT})", re.IGNORECASE)
+# 寫了位置、沒有 x、*，但單位是「次」也算：「鎖附螺絲到機殼 8 次」。位置和數量中間還有別的動作（並按壓、後檢查），
+# 或寫「第」「每」時，說的不一定是鎖附幾次：n＝0，請人確認
+_REPEAT_ZH_AT = re.compile(_LOCK_NAMED + rf"(?P<at>[於在到至][^\d,，。．.;；、*×]{{1,12}}?)\s*(?P<n>{_ZH_N})\s*次(?!品)", re.IGNORECASE)
+_OTHER_ACT = re.compile(
+    r"第|每\s*$|並|并|然後|之後|[後后](?![蓋殼板罩側方])|再|檢查(?![蓋孔口窗])|確認|清潔|旋轉(?![軸座盤])|轉動|量測|對準|測試(?![治板座機點區台])"
+    r"|壓(?![板條克縮])|[按擦敲貼](?![板鍵條鈕片紙])|轉(?![軸盤接子])|推(?![桿車])|拉(?![桿手])|插(?![座槽頭銷件])")
 _TOOL_EN = re.compile(
     r"(?<![\w-])(?:screw ?drivers?|electric (?:screw)?drivers?|power (?:screw)?drivers?|nut ?drivers?|"
     r"torque (?:screw)?drivers?|(?:electric |power )?drill)(?![\w-])",
@@ -354,7 +361,7 @@ def _count_hits(norm: str, matches: Iterable[tuple[re.Match[str], int]]) -> tupl
             denied.append(start)
             continue
         hits.setdefault(at + m.start("n"), CountHint(n, m.group(0), start=start, end=at + m.end(), noun=_noun(m),
-                                                      between=m.string[m.start("name"): m.start("star" if m.group("star") else "n")] if m.re is _REPEAT_ZH_C else ""))
+                                                      between=m.string[m.start("name"): m.start("star" if m.groupdict().get("star") else "n")] if m.re in (_REPEAT_ZH_C, _REPEAT_ZH_AT) else ""))
     return [hits[k] for k in sorted(hits)], denied
 
 
@@ -397,10 +404,121 @@ def plain_picks(text: str) -> list[CountHint]:
 
 
 def lock_counts(text: str) -> list[CountHint]:
-    """「鎖 N 顆」（tighten N screws、screws x N、鎖附螺絲 N 顆／x N／*N 次）：不管句子有沒有寫工具；要工具的版本是 `detect_repeat_screws`。"""
+    """「鎖 N 顆」（tighten N screws、screws x N、鎖附螺絲 N 顆／x N／*N 次）：不管句子有沒有寫工具；要工具的版本是 `detect_repeat_screws`。
+    「鎖附螺絲到機殼並按壓 8 次」看不出是哪個動作的次數：n＝0。"""
     norm = _norm_text(text)
-    return _count_hits(norm, [(m, 0) for rx in (_REPEAT_EN_A, _REPEAT_EN_B, _REPEAT_ZH, _REPEAT_ZH_C)
+    hits = _count_hits(norm, [(m, 0) for rx in (_REPEAT_EN_A, _REPEAT_EN_B, _REPEAT_ZH, _REPEAT_ZH_C, _REPEAT_ZH_AT)
                               for m in rx.finditer(norm)])[0]
+    unsure = {m.start() for m in _REPEAT_ZH_AT.finditer(norm) if _OTHER_ACT.search(m.group("at"))}
+    return [replace(h, n=0) if h.start in unsure else h for h in hits]
+
+
+# ════════ 沒寫「一次」的數量（Howard 2027-01-02 裁決第 2 題）════════
+# 「拿 3 個把手」「按壓 3 次」「拿四張標籤」「擦拭 2 次」：只用來請人確認次數，不推測、不自動改。
+# 只認「數字＋量詞（或次、下）」；尺寸、時間、編號、名稱的一部分（A3 支架、二次側、三片式）、人數、否定與上限、「每 N 個」都不算。
+_NOT_UNIT_ZH = {  # 量詞後面接這些字時是別的詞
+    "次": "側|元|數|品|級|加工|料|膠|電池", "個": r"人|月|小時|鐘|工作天|步驟|階段|手指|指頭|體|別|性|手(?![把機套環])", "支": "架|撐|援|臂",
+    "條": "碼|件|形", "張": "力", "包": "裝|材|覆", "片": "狀", "台": "面|車|階|座", "臺": "面|車|階|座", "套": "件|筒|管|環|裝", "根": "部|據", "塊": "狀",
+    "只": "要|能|有|需|可|手", "組": "裝|合|件|立|長", "對": "準|齊|位|角|接|應|面|著|照", "雙": "手|面|層|頭|色|人", "件": "號|數|組", "粒": "狀|子",
+    "盒": "蓋", "顆": "粒", "枚": "舉", "把": "手", "隻": "手", "捲": "料機|軸", "瓶": "蓋|口", "罐": "蓋|口",
+    "卷": "料機|軸", "袋": "口", "箱": "蓋|體|門", "份": "量", "遍": "佈|布", "回": "到|去|來|收|原|復|流|彈|路|轉",
+    "下": "方|面|層|蓋|壓|料|殼|板|一|個|來|緣|表|降|緊",
+}
+_STATED_ZH = re.compile(
+    rf"(?<![第\d.A-Za-z每{_ZH_NUM_CHARS}])(?P<n>\d{{1,4}}|[{_ZH_NUM_CHARS}]{{1,4}})\s*"
+    "(?P<unit>" + "|".join(rf"{u}(?!\s*(?:{no}|式|型|裝(?![入到在上進])))" for u, no in _NOT_UNIT_ZH.items()) + ")")
+_TIMES_ZH = frozenset("次下遍回")  # 做幾次；其他量詞是件數
+# 「二次」多半是「再一次」或名稱（二次確認、二次側）：只有說完就結束才當次數
+_TWICE_ENDS = re.compile(r"\s*(?:$|[^\w\s]|[後並即再])")
+_STATED_X = re.compile(r"(?<=[\u4e00-\u9fff])\s*[x×*]\s*(?P<n>\d{1,3})(?![\d.a-z])(?=\s*(?:$|[^\w\s]|次))", re.IGNORECASE)
+_STATED_EN_TIMES = re.compile(rf"(?<![\w.-])(?P<n>{_EN_NUM})\s+times?\b|\b(?P<twice>twice)\b", re.IGNORECASE)
+# 英文件數：緊接在動詞後（take 4 screws），或明寫 pcs。句子先去掉複數的 s，press 會變成 pres，兩種都認
+_STATED_EN = re.compile(
+    rf"(?:{_PICK_EN_VERB.pattern}|(?<![\w-])(?:place|return|put|install|insert|press?|push|pull|wipe|clean|attach|apply|remove|fasten|tighten|move|hold|align"
+    rf"|check|inspect|scan|peel|stick|open|close|tap))\s+(?:the\s+|all\s+)?(?P<n>{_EN_NUM})\s+(?P<noun>[a-z][\w-]*)"
+    rf"|(?<![\w.-])(?P<n2>{_EN_NUM})\s*(?:pcs?|pieces?|ea)\b", re.IGNORECASE)
+_NOT_STATED_EN = frozenset({
+    *_NOT_OBJECT, "hand", "hands", "finger", "fingers", "people", "person", "persons", "operator", "operators", "pin", "ply", "way", "layer", "port", "bit",
+    "core", "wire", "position", "point", "n", "nm", "kg", "kgf", "g", "gram", "grams", "lb", "lbs", "ms", "m", "volt", "volts", "watt", "watts", "newton",
+    "newtons", "day", "days", "more", "gb", "tb", "mb", "kb", "v", "kv", "mv", "u", "a", "ma", "w", "kw", "hz", "khz", "mhz", "ghz", "meter", "metre", "foot", "feet",
+    "ft", "yard", "phase", "sided", "inche", "psi", "bar", "ohm", "amp", "amps",
+})
+# 否定、上限、條件：說的不是這一句要做幾次
+_NOT_ASKED = re.compile(r"每\s*$|不可|不能|不得|不要|不准|不超過|不足|少於|超過|最多|勿|禁|避免|若|如果|\b(?:not|never|at most|up to|if|every|per)\b|n['’]t\b", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class StatedCount:
+    """句子寫的數量。`times`：說的是動作次數（3 次、3 下、x3），不是件數；`end`：數量片語的結尾（後面接被數的名稱）。"""
+
+    n: int
+    times: bool
+    start: int
+    end: int
+
+
+def stated_counts(text: str) -> list[StatedCount]:
+    """句中「數字＋量詞」的數量（2 以上），不管有沒有寫「一次」。輸入是已正規化的句子（位置對得回去）。看不懂的不列。"""
+    found: dict[int, StatedCount] = {}
+
+    def add(raw: str, times: bool, start: int, end: int) -> None:
+        token = raw.lower()
+        n = int(token) if token.isdigit() else _EN_WORD_NUM.get(token) or zh_to_int(token)
+        clause = max((c.start() for c in _CLAUSE.finditer(text) if c.start() <= start), default=0)
+        if n is not None and n >= MIN_HINT_COUNT and not _NOT_ASKED.search(text[clause:start]):
+            found.setdefault(start, StatedCount(n, times, start, end))
+
+    for m in itertools.islice(_STATED_ZH.finditer(text), MAX_HITS):
+        if m.group("unit") == "次" and m.group("n") == "二" and not _TWICE_ENDS.match(text, m.end()):
+            continue
+        add(m.group("n"), m.group("unit") in _TIMES_ZH, m.start("n"), m.end())
+    for m in itertools.islice(_STATED_X.finditer(text), MAX_HITS):
+        add(m.group("n"), True, m.start("n"), m.end())
+    for m in itertools.islice(_STATED_EN_TIMES.finditer(text), MAX_HITS):
+        add(m.group("n") or "two", True, m.start(), m.end())
+    for m in itertools.islice(_STATED_EN.finditer(text), MAX_HITS):
+        if m.group("n2"):
+            add(m.group("n2"), False, m.start("n2"), m.end())
+        elif m.group("noun").lower() not in _NOT_STATED_EN:
+            add(m.group("n"), False, m.start("n"), m.end("n"))
+    return [found[k] for k in sorted(found)][:MAX_HITS]
+
+
+# 本身就是名稱、只是和工具詞共用字的：不是切壞的片段
+_PART_OF_TOOL = frozenset("頭套架座盒")  # 起子頭、起子套、起子架…：是零件或放工具的地方，不是工具
+_REAL_NAMES = frozenset({"螺絲", "批頭", "電批頭", "起子頭"})
+
+
+def restore_tool_name(name: str, text: str) -> tuple[str | None, bool]:
+    """AI 回的名稱是不是原句工具詞被切壞的片段。回（名稱, 是不是切壞的片段）：
+
+    - 工具詞的尾段（「拿起子」→「子」）→ 補回工具詞（「起子」）；
+    - 跨到旁邊的字（「子鎖」）、只剩前段、對到兩種工具詞，句中別處也有同一個字（「夾子」的「子」），或工具詞後面接著頭、套、架（「起子頭」是零件）→ （None, True）：不知道是什麼，留空；
+    - 句中也有單獨出現的完整名稱、名稱本身就是工具詞或已知的零件（`_REAL_NAMES`）、或句中沒有 → 原樣。"""
+    norm, part = _norm_text(text).lower(), _norm_text(name).lower()
+    tools = [m for rx in (_TOOL_EN, _TOOL_ZH) for m in rx.finditer(norm)]
+    if not part or not tools or part in _REAL_NAMES or any(rx.search(part) for rx in (_TOOL_EN, _TOOL_ZH)):
+        return name, False
+    whole: set[str] = set()
+    broken = alone = False
+    for m in re.finditer(f"(?={re.escape(part)})", norm):
+        start, end = m.start(), m.start() + len(part)
+        tool = next((t for t in tools if t.start() < end and start < t.end()), None)
+        if tool is None:
+            alone = True
+        elif start >= tool.start() and tool.group(0).isascii() and norm[start - 1: start] == " ":
+            return name, False  # 英文完整的一個字
+        elif end == tool.end() and start > tool.start() and norm[end: end + 1] not in _PART_OF_TOOL:
+            whole.add(tool.group(0))
+        else:
+            broken = True
+    if not whole and not broken:
+        return name, False
+    if alone and len(part) > 1 and not part.startswith(tuple(t.group(0)[-1] for t in tools)):
+        return name, False  # 兩個字以上、另外單獨出現過
+    if broken or alone or len(whole) > 1:
+        return None, True
+    return whole.pop(), False
 
 
 def tool_word(text: str) -> str | None:

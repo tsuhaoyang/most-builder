@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useLevelStore } from '../level-system/store'
 import { type GroupMeta, type LevelCell } from '../level-system/logic'
 import { useWorksheet } from './api'
@@ -6,6 +7,8 @@ import { useWiStore } from './store'
 
 export function useWorksheetWorkspace(worksheetId: string) {
   const query = useWorksheet(worksheetId)
+  const qc = useQueryClient()
+  const reloadSeq = useWiStore((state) => state.reloadSeq)
   const setRows = useWiStore((state) => state.loadRows)
   const setRevisionMeta = useWiStore((state) => state.setRevisionMeta)
 
@@ -15,19 +18,24 @@ export function useWorksheetWorkspace(worksheetId: string) {
       setRows([])
       setRevisionMeta({ revisionNo: null, contentHash: null })
       useLevelStore.getState().hydrate({}, {}, 0)
-      useWiStore.setState({ loadedWsId: null })
+      useWiStore.setState({ loadedWsId: null, levelBaseline: null })  // 沒有內容可比：不能拿上一份的 level 說「有未存檔」
       return
     }
     // ADR-039 D5：工時表頁的步驟之間切換時，其他步驟的元件（例：Level）會再掛載一次這個 hook。
-    // 同一份、同一 revision 而且表上有未存檔修改 → 不重讀，免得把使用者的修改蓋掉。
+    // 同一份而且有未存檔修改 → 不管伺服器的版號有沒有變都不蓋；版號留著舊的，存檔時後端回 409，由使用者決定要不要重新載入（`SyncNotice`）。
     const st = useWiStore.getState()
-    if (st.loadedWsId === worksheetId && st.revisionNo === (worksheet.revision_no ?? 1) && st.hasUnsaved()) return
-    useWiStore.setState({ loadedWsId: worksheetId })
+    const rev = worksheet.revision_no ?? 1
+    if (st.loadedWsId === worksheetId && st.hasUnsaved()) return
+    // 剛存檔、還沒讀回新內容時切步驟：快取是存檔前的舊資料，不能蓋回去（連版號也會退回，下次存檔變成衝突）
+    if (st.loadedWsId === worksheetId && st.revisionNo != null && rev < st.revisionNo) return
+    const settled = st.loadedWsId !== worksheetId || rev !== st.revisionNo
+      || (st.notice?.kind === 'stale' && !qc.getQueryState(['worksheet', worksheetId])?.isInvalidated)
+    useWiStore.setState({ loadedWsId: worksheetId, ...(settled ? { notice: null } : {}) })
 
     setRows(worksheet.rows.map((row) => ({
       id: row.wi_row_id,
       seq: (row.cycle?.seq_kind === 'CM' ? 'CM' : 'GM') as 'GM' | 'CM',
-      handCode: row.hand ?? 'RH',
+      handCode: row.hand ?? '',
       freq: row.frequency,
       simoGroup: row.simo_group_id ?? '',
       wiGroup: row.wi_group ?? null,
@@ -46,6 +54,7 @@ export function useWorksheetWorkspace(worksheetId: string) {
       seconds: row.cycle?.total_seconds ?? 0,
       payload: row.cycle?.slot_inputs ?? null,
       distanceStatus: row.distance_status ?? null,
+      clearedDistance: row.cleared_distance ?? undefined,
       sourceText: row.source_text ?? null,
       sourceGroupKey: row.source_group_key ?? null,
       sourceRowNo: row.source_row_no ?? null,
@@ -114,7 +123,7 @@ export function useWorksheetWorkspace(worksheetId: string) {
 
     useLevelStore.getState().hydrate(levelMap, groupMeta, worksheet.rows.length, workerCubMeta, worksheet.rows.length)
     useWiStore.getState().markClean()
-  }, [query.data, setRows, setRevisionMeta, worksheetId])
+  }, [query.data, reloadSeq, qc, setRows, setRevisionMeta, worksheetId])
 
   return query
 }

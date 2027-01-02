@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
+from pydantic import Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -452,6 +453,33 @@ async def _compute(
     return out, settings, layout_version_id, policy.id if policy else None
 
 
+async def outdated_rows(session: AsyncSession, ws: MostWorksheet, pv: ProcessVersion) -> list[uuid.UUID]:
+    """距離是系統算的（`confirmed`），但和目前的區域對不上的已寫入列，依表上順序（2027-01-02 裁決 1(a)：核准時擋下）。
+
+    用和「套用」同一套計算比對，不另外記「區域搬過」：搬走又搬回、或搬了但距離沒變的列不算。人標「手動」「此動作無距離」的列不看。
+    物件現在沒歸區、或工時表沒有工作站設置時沒有依據可比，不算對不上（裁決 1(d)：只提醒）。"""
+    from ddm_v2.services.v2.worksheet_service import distance_inputs
+
+    rows = list((await session.execute(
+        select(WiRow.id, WiRow.distance_status, MostCycle.slot_inputs).join(MostCycle, MostCycle.wi_row_id == WiRow.id)
+        .where(WiRow.worksheet_id == ws.id).order_by(WiRow.seq_no)
+    )).all())
+    computed = [(r.id, r.slot_inputs) for r in rows if r.distance_status == "confirmed"]
+    if not computed or ws.layout_version_id is None:
+        return []
+    fresh, _settings, _layout, _policy = await _compute(session, ws, pv)
+    ladder = await ladder_codes(session, [r.slot_inputs or {} for r in rows], ws)  # 和 `_compute` 用同一組列決定規則版本
+    no_basis = ("not_assigned", "endpoint_missing")
+    out = []
+    for row_id, cycle in computed:
+        now = [s for s in fresh[row_id] if s.status != NOT_NEEDED and s.reason not in no_basis]
+        was = cycle or {}
+        if any(s.status != "suggested" for s in now) or (
+                distance_inputs(apply_to_cycle(was, now, ladder), None, None, None) != distance_inputs(was, None, None, None)):
+            out.append(row_id)
+    return out
+
+
 def _require_draft(pv: ProcessVersion) -> None:
     if pv.status != "draft":
         raise NotEditable(f"版本狀態為 {pv.status}，已凍結不可修改（請另存新檔）")
@@ -508,7 +536,7 @@ async def save_payload_from_db(session: AsyncSession, worksheet_id: uuid.UUID) -
         .outerjoin(LevelEntry, LevelEntry.wi_row_id == WiRow.id)
         .where(WiRow.worksheet_id == worksheet_id).order_by(WiRow.seq_no)
     )).all()
-    out = []
+    out: list[WiRowSaveIn] = []
     for wr, cyc, lv in rows:
         level = LevelFieldsIn() if lv is None else LevelFieldsIn(
             coefficient=float(lv.coefficient), ascription=lv.ascription, level=lv.level,
@@ -518,7 +546,7 @@ async def save_payload_from_db(session: AsyncSession, worksheet_id: uuid.UUID) -
             segment=lv.segment, station_pin=lv.station_pin, is_general=lv.is_general, general_role=lv.general_role,
             merge_lock=lv.merge_lock, action_type=lv.action_type, machine_unattended=lv.machine_unattended,
         )
-        out.append(WiRowSaveIn(
+        out.append(_StoredRow(
             id=wr.id, seq_no=wr.seq_no, sub_activity=wr.sub_activity, key_parts=wr.key_parts, hand=wr.hand,
             object_vocab_id=wr.object_vocab_id, from_vocab_id=wr.from_vocab_id, to_vocab_id=wr.to_vocab_id,
             tool_vocab_id=wr.tool_vocab_id, component_vocab_id=wr.component_vocab_id,
@@ -527,6 +555,12 @@ async def save_payload_from_db(session: AsyncSession, worksheet_id: uuid.UUID) -
             cycle=CycleIn.model_validate(cyc.slot_inputs), level=level,
         ))
     return WorksheetSaveIn(rows=out)
+
+
+class _StoredRow(WiRowSaveIn):
+    """已存在資料庫的列：次數上限是輸入的規則，舊資料超過時照樣讀得回來（重算、套用不因此失敗）。"""
+
+    frequency: float = Field(default=1, gt=0)
 
 
 class MixedRuleSets(Exception):

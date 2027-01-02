@@ -1,10 +1,11 @@
 """v2 worksheet 持久化契約：存整份 WI（rows = wi_row + cycle + level）。"""
 from __future__ import annotations
 
+import math
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from ddm_v2.schemas.v2.most import CycleIn
 
@@ -35,6 +36,32 @@ class LevelFieldsIn(BaseModel):
 # ADR-038 D6：每列距離狀態。confirmed＝系統算出或 DSX 查到、經人確認；manual＝人工填；
 # not_applicable＝此動作無距離。None＝沒標示。
 DistanceStatus = Literal["confirmed", "manual", "not_applicable"]
+_Cm = Annotated[float, Field(ge=0, le=100_000, allow_inf_nan=False)]
+
+
+class ClearedDistanceIn(BaseModel):
+    """標「此動作無距離」時清掉的距離（公分）：A＝[伸手, 腳步]，M＝各分量。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    a0: Annotated[list[_Cm], Field(min_length=2, max_length=2)] | None = None
+    a3: Annotated[list[_Cm], Field(min_length=2, max_length=2)] | None = None
+    m3: Annotated[list[_Cm], Field(min_length=1, max_length=50)] | None = None
+    a6: Annotated[list[_Cm], Field(min_length=2, max_length=2)] | None = None
+
+
+def _three_decimals(v: float) -> float:
+    if not math.isfinite(v):
+        raise ValueError("次數必須是有限的數字")
+    if 0 < v < 0.0005:  # 欄位會存成 0（上下限由 Field 檢查，這裡只補這一段）
+        raise ValueError("次數四捨五入到三位小數後必須大於 0")
+    if abs(v * 1000 - round(v * 1000)) >= 1e-6:
+        raise ValueError("次數的小數最多三位")
+    return v
+
+
+# 這一句做幾次：草稿（`WiDraftContent`）與工時表列共用同一套規則；小數最多三位（欄位是 Numeric(10,3)，多的會被靜默改掉）
+Frequency = Annotated[float, AfterValidator(_three_decimals), Field(gt=0, le=10_000)]
 
 
 class WiRowSaveIn(BaseModel):
@@ -48,13 +75,15 @@ class WiRowSaveIn(BaseModel):
     to_vocab_id: uuid.UUID | None = None
     tool_vocab_id: uuid.UUID | None = None
     component_vocab_id: uuid.UUID | None = None  # ADR-040 V2：元件（目標物身上被操作的部位）
-    frequency: float = 1
+    frequency: Frequency = 1
     simo_group_id: str | None = None            # SIMO 標記＋配對資訊（ADR-020：非空＝該列貢獻 0；主列不標記）
     simo_with_row_id: uuid.UUID | None = None   # 輸入形式（E5 配對，service 僅標記從屬列）
     narrative: str | None = None        # 敘述（前端合成；存 most_cycles.narrative_zh，供匯出 METHOD）
     wi_group: str | None = Field(default=None, max_length=200)  # 作業名稱（ADR-035 D10）
     # ADR-038 D6：未帶＝保留該列既有值（id 沿用時）；帶 null＝清除
     distance_status: DistanceStatus | None = None
+    # 標「無距離」（或之後改「手動」）的列清掉了哪些距離，記進處理紀錄供日後放回；未帶＝不知道（舊用戶端）
+    cleared_distance: ClearedDistanceIn | None = None
     cycle: CycleIn
     level: LevelFieldsIn = Field(default_factory=LevelFieldsIn)
 

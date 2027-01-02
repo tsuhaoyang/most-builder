@@ -54,8 +54,8 @@ export interface CycleEditorProps {
   opts: RuleSetOptions
   vocab: Vocab[]
   editable: boolean
-  /** 每次後端算完（或算不出）回報：tmu＝null 表示目前的格位算不出來 */
-  onTmu?: (tmu: number | null, tech: string) => void
+  /** 每次後端算完（或算不出）回報：tmu＝null 表示目前的格位算不出來，`error` 是原因 */
+  onTmu?: (tmu: number | null, tech: string, error?: unknown) => void
 }
 
 export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: CycleEditorProps) {
@@ -85,7 +85,7 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
   // 格位視窗：Esc 關閉
   useEffect(() => {
     if (!activeSlot) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setActiveSlot(null) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) setActiveSlot(null) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [activeSlot])
@@ -96,7 +96,7 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
     let stale = false  // 格位又改了：前一次還在路上的試算不算數（防抖期間回來也不能當成新格位的 TMU）
     const id = setTimeout(() => calc.mutate(payload, {
       onSuccess: r => { if (stale) return; setTmu(r.total_tmu); setTech(r.tech_line); onTmu?.(r.total_tmu, r.tech_line) },
-      onError: () => { if (stale) return; setTmu(null); setTech(''); onTmu?.(null, '') },
+      onError: e => { if (stale) return; setTmu(null); setTech(''); onTmu?.(null, '', e) },
     }), 250)
     return () => { stale = true; clearTimeout(id) }
   }, [JSON.stringify(payload)]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -194,7 +194,7 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
           opts={[{ v: '', l: t('workbench.slot.m.verbNone') }, ...opts.m_verbs.map(o => ({ v: o.code, l: o.label }))]} />
         {(k === 'ladder' || k === 'foot' || k === 'distance_ladder') && (
           <Sel value={String(cur.m.distance)} onChange={v => set({ m: { ...cur.m, distance: parseFloat(v) } })}
-            opts={[4, 12, 18, 30, 45].map(d => ({ v: String(d), l: t('workbench.slot.m.distance', { cm: d }) }))} />)}
+            opts={[...new Set([cur.m.distance, 4, 12, 18, 30, 45])].sort((a, b) => a - b).map(d => ({ v: String(d), l: t('workbench.slot.m.distance', { cm: d }) }))} />)}
         {(k === 'hand' || k === 'hand_twist') && (
           <Sel value={String(cur.m.angle)} onChange={v => set({ m: { ...cur.m, angle: parseFloat(v) } })}
             opts={[{ v: '90', l: t('workbench.slot.m.angle90') }, { v: '180', l: t('workbench.slot.m.angle180') }]} />)}

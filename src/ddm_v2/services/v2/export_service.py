@@ -54,6 +54,14 @@ def _parse_tech(tech: str | None) -> list[dict[str, Any]]:
     return out
 
 
+def _subtotal(r: dict[str, Any]) -> float | None:
+    """一列算進合計的 TMU：單次 × 次數，SIMO 標記列為 0（ADR-020）。與 `read_worksheet` 的合計同一規則；還沒有工時的列沒有小計。"""
+    tmu = (r.get("cycle") or {}).get("total_tmu")
+    if tmu is None:
+        return None
+    return 0.0 if r["simo_group_id"] else round(float(tmu) * float(r["frequency"] or 1), 3)
+
+
 async def wi_preview(session: AsyncSession, ws_id: uuid.UUID) -> dict[str, Any]:
     data = await read_worksheet(session, ws_id)
     rows = []
@@ -65,6 +73,7 @@ async def wi_preview(session: AsyncSession, ws_id: uuid.UUID) -> dict[str, Any]:
             "key_parts": r.get("key_parts") or "", "hand": r.get("hand") or "",
             "method": cyc.get("narrative") or "", "slots": _parse_tech(cyc.get("tech_line")),
             "freq": r["frequency"], "simo": bool(r["simo_group_id"]), "tmu": cyc.get("total_tmu"),
+            "subtotal_tmu": _subtotal(r),
             "level": {  # Level System 關係欄（人看得懂工序限制）
                 "ascription": lv.get("ascription"), "level": lv.get("level"),
                 "countersignature": lv.get("countersignature"),
@@ -96,7 +105,9 @@ async def to_excel_bytes(session: AsyncSession, ws_id: uuid.UUID) -> bytes:
     header = ["STEP", "SUB活動", "Key Parts", "HAND", "METHOD",
               "A", "B", "G", "A/M", "B/X", "P/I", "A", "Freq", "SIMO", "TMU",
               # ── Level System：工序關係（給 LB / 給人看）──
-              "主序Level", "角色", "群組", "巢狀母組", "組內序", "不可同站nb", "nb上限"]
+              "主序Level", "角色", "群組", "巢狀母組", "組內序", "不可同站nb", "nb上限",
+              # 小計＝單次 TMU × 次數，SIMO 列為 0。只能加在最後：既有欄位的名稱與位置不動
+              "小計"]
     ws.append(header)
     for r in prev["rows"]:
         slots = r["slots"] + [{"value": ""}] * (7 - len(r["slots"]))
@@ -107,7 +118,7 @@ async def to_excel_bytes(session: AsyncSession, ws_id: uuid.UUID) -> bytes:
         ws.append([r["seq_no"], r["sub_activity"], r["key_parts"], r["hand"], r["method"],
                    *vals, r["freq"], "Y" if r["simo"] else "", r["tmu"],
                    lv.get("level") or "", role, cs, lv.get("parent_countersignature") or "",
-                   lv.get("order") or "", lv.get("number") or "", lv.get("number_count") or ""])
+                   lv.get("order") or "", lv.get("number") or "", lv.get("number_count") or "", r["subtotal_tmu"]])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -278,7 +289,7 @@ async def to_report_xlsx_bytes(session: AsyncSession, ws_id: uuid.UUID) -> bytes
 
     # ── Sheet 2：動作明細──
     ws2 = wb.create_sheet("動作明細")
-    ws2.append(["序號", "說明", "序列模型", "頻率", "插槽明細", "步驟TMU", "正常秒(4位)", "標準秒(4位)", "SIMO組"])
+    ws2.append(["序號", "說明", "序列模型", "頻率", "插槽明細", "步驟TMU", "正常秒(4位)", "標準秒(4位)", "SIMO組", "小計TMU"])
     for r in data["rows"]:
         cyc = r.get("cycle") or {}
         slot_inputs: dict[str, Any] = cyc.get("slot_inputs") or {}
@@ -316,6 +327,7 @@ async def to_report_xlsx_bytes(session: AsyncSession, ws_id: uuid.UUID) -> bytes
             normal_sec,
             standard_sec if standard_sec is not None else "",
             simo_display,
+            _subtotal(r),
         ])
 
     # ── Sheet 3：簽核歷程──

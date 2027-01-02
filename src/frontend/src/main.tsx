@@ -6,7 +6,9 @@ import { AuthGate } from './features/auth/AuthGate'
 import './shared/i18n/i18n' // 必須在 App 渲染前初始化（ADR-032 D3.2：首屏讀 localStorage 快取）
 import './index.css'
 
-const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } })
+const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 },
+  // 離線時送出就直接失敗並顯示原因；預設會停在「處理中」等連線，恢復後才偷偷送出
+  mutations: { networkMode: 'always' } } })
 
 // DEV-only 測試掛勾（ADR-035 WP12 E2E）：僅 dev build 暴露 store，正式 build（import.meta.env.DEV=false）不掛。
 if (import.meta.env.DEV) {

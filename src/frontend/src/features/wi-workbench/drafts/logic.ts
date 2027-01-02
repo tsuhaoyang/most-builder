@@ -1,6 +1,7 @@
 // 編輯區的純邏輯（無 React）：分組、計數、與工時表列的對應。e2e 直接 import 測。
 import type { WiDraft, WiDraftContent } from './api'
 import type { WorkRow } from './workRowsApi'
+import type { Distances } from '../cycle'
 import type { Row } from '../store'
 
 export interface DraftGroup {
@@ -116,6 +117,32 @@ export function quantityNote(d: WiDraft): QuantityNote | null {
   return done ? null : q
 }
 
+/** 預填之後次數又被改過：回目前的次數，文案要寫「原預填 …，已改為 …」；沒改過＝null。 */
+export function quantityChangedTo(d: WiDraft, q: QuantityNote): number | null {
+  const now = contentOf(d).frequency ?? 1
+  return q.applied && now !== Number(q.excel) ? now : null
+}
+
+/** 標「無距離」清掉的距離（後端記在 `parse_snapshot.no_distance.was`）。 */
+export function clearedByMark(d: WiDraft | null): Distances {
+  const was = (d?.parse_snapshot as { no_distance?: { was?: unknown } | null } | null | undefined)?.no_distance?.was
+  return was && typeof was === 'object' ? was as Distances : {}
+}
+
+/** 句子寫「一次拿 N 個 X」，卻沒有拿 X 的那一列（後端 `pick_missing`）。 */
+export function pickMissingHint(issues: readonly IssueLike[]): { n: number; name: string | null; evidence: string } | null {
+  const d = issues.find(x => x.code === 'pick_missing')?.detail as { n?: unknown; name?: unknown; evidence?: unknown } | undefined
+  return typeof d?.n === 'number' ? { n: d.n, name: typeof d.name === 'string' ? d.name : null, evidence: String(d.evidence ?? '') } : null
+}
+
+/** 有寫到手、但這一列要人看一下的手別提示。 */
+export const HAND_HINTS = ['hand_unclear', 'hand_differs'] as const
+/** 名稱被切壞、那一格留空（後端 `name_fragment`）：{格: AI 給的片段}。 */
+export function nameFragments(issues: readonly IssueLike[]): Array<[string, string]> {
+  const d = (issues.find(x => x.code === 'name_fragment')?.detail ?? {}) as { fragments?: Record<string, unknown> }
+  return Object.entries(d.fragments ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string')
+}
+
 /** 鎖附那一格重複幾次；不是鎖附＝1。 */
 const fixRepeat = (d: WiDraft): number => {
   const x = (contentOf(d).cycle as { x4?: { x_code?: string; repeat_count?: number | null } | null } | null | undefined)?.x4
@@ -134,7 +161,7 @@ export function draftAsRow(d: WiDraft): Row {
   return {
     id: d.id,
     seq: cycle.seq === 'CM' ? 'CM' : 'GM',
-    handCode: c.hand ?? 'RH',
+    handCode: c.hand ?? '',
     freq: c.frequency ?? 1,
     simoGroup: '',
     nv: { obj: c.object_vocab_id ?? '', from: c.from_vocab_id ?? '', to: c.to_vocab_id ?? '',
@@ -202,7 +229,7 @@ export function editorContent(input: {
     && (base.component_vocab_id ?? '') === (input.nv.component || '')
   return {
     ...(base ?? {}),
-    hand: (['RH', 'LH', 'BH'].includes(input.handCode) ? input.handCode : 'RH') as WiDraftContent['hand'],
+    hand: (['RH', 'LH', 'BH'].includes(input.handCode) ? input.handCode : null) as WiDraftContent['hand'],
     frequency: input.freq || 1,
     object_vocab_id: input.nv.obj || null,
     from_vocab_id: input.nv.from || null,
@@ -299,9 +326,9 @@ export function isChangedAfterCompute(i: IssueLike): boolean {
 
 /**
  * 「建議看一下」的提示（ADR-049 D6、A4、2026-12-31 追記）：只提示、不擋確認（severity=hint）。什麼時候消失由後端決定
- * （前兩個＝人改過內容，repeat_suggestion＝人動過次數，object_count 與 multi_pickup＝看目前內容）。要與後端 `row_checks.AI_REVIEW_CODES` 一致。
+ * （前兩個＝人改過內容，repeat_suggestion＝人動過次數，object_count、pick_missing 與 multi_pickup＝看目前內容，name_fragment 與 hand_*＝那一欄）。要與後端 `row_checks.AI_REVIEW_CODES` 一致。
  */
-export const AI_REVIEW_CODES = ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count', 'multi_pickup'] as const
+export const AI_REVIEW_CODES = ['ai_semantic_mismatch', 'ai_possible_duplicate', 'repeat_suggestion', 'object_count', 'pick_missing', 'multi_pickup', 'name_fragment', 'hand_unclear', 'hand_differs'] as const
 
 export function isAiReviewRow(r: { issues: readonly IssueLike[] }): boolean {
   return r.issues.some(i => (AI_REVIEW_CODES as readonly string[]).includes(i.code))
@@ -324,6 +351,10 @@ export function repeatSuggestionHint(issues: readonly IssueLike[]): RepeatSugges
 /** 這一列的次數可能少算（後端 `object_count`）：說什麼（advice）、為什麼不能採用（reason）都由後端決定；格式不對就當沒有。 */
 export interface ObjectCountHint {
   n: number | null; advice: string; reason: string | null; screw_fix: boolean; frequency: number; repeat: number; evidence: string[]
+  /** 同一組（同物件、同動作、同一個從哪裡／到哪裡）有好幾列時：幾列、次數合計；只有一列就沒有。 */
+  rows?: number; total?: number
+  /** 句中這個數量說的是另一個物件：只影響措辭 */
+  other_object?: boolean
 }
 export function objectCountHint(issues: readonly IssueLike[]): ObjectCountHint | null {
   const d = issues.find(x => x.code === 'object_count')?.detail as ObjectCountHint | undefined
