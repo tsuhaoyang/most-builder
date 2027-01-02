@@ -322,6 +322,7 @@ const en: Widen<typeof zhTW> = {
       close: 'Close',
       titleRow: 'Row {{n}} (worksheet)',
       appliedUnsaved: 'Applied to the table but not saved yet; press "Save" to write it.',
+      calcFailed: 'Cannot apply because the time could not be calculated: {{reason}}',
       goneRow: 'This row is no longer in the worksheet (deleted or reloaded)',
       titleDraft: 'Row {{n}} (draft)',
       tabContent: 'Content',

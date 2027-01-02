@@ -54,8 +54,8 @@ export interface CycleEditorProps {
   opts: RuleSetOptions
   vocab: Vocab[]
   editable: boolean
-  /** 每次後端算完（或算不出）回報：tmu＝null 表示目前的格位算不出來 */
-  onTmu?: (tmu: number | null, tech: string) => void
+  /** 每次後端算完（或算不出）回報：tmu＝null 表示目前的格位算不出來，`error` 是原因 */
+  onTmu?: (tmu: number | null, tech: string, error?: unknown) => void
 }
 
 export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: CycleEditorProps) {
@@ -96,7 +96,7 @@ export function CycleEditor({ cur, setCur, opts, vocab, editable, onTmu }: Cycle
     let stale = false  // 格位又改了：前一次還在路上的試算不算數（防抖期間回來也不能當成新格位的 TMU）
     const id = setTimeout(() => calc.mutate(payload, {
       onSuccess: r => { if (stale) return; setTmu(r.total_tmu); setTech(r.tech_line); onTmu?.(r.total_tmu, r.tech_line) },
-      onError: () => { if (stale) return; setTmu(null); setTech(''); onTmu?.(null, '') },
+      onError: e => { if (stale) return; setTmu(null); setTech(''); onTmu?.(null, '', e) },
     }), 250)
     return () => { stale = true; clearTimeout(id) }
   }, [JSON.stringify(payload)]) // eslint-disable-line react-hooks/exhaustive-deps

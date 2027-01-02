@@ -12,6 +12,18 @@ A_SLOTS = ("a0", "a3", "a6")
 ZERO_SLOTS = (*A_SLOTS, "m3")
 
 
+def distances(slot: str, v: Any) -> list[float]:
+    """一格的距離：A＝[伸手, 腳步]，M＝各分量。"""
+    v = v if isinstance(v, dict) else {}
+    if slot == "m3":
+        return [float(c.get("distance_cm") or 0) for c in v.get("m_components") or []]
+    return [float(v.get("reach_cm") or 0), float(v.get("foot_cm") or 0)]
+
+
+def m_verbs(m3: Any) -> list[Any]:
+    return [c.get("verb_code") for c in (m3 if isinstance(m3, dict) else {}).get("m_components") or []]
+
+
 def zero_distances(cycle: dict[str, Any]) -> dict[str, Any]:
     """A、M 的距離（含腳步）設為 0 的複本；本來就是 0 的格位原樣保留。"""
     out = dict(cycle)

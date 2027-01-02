@@ -41,7 +41,7 @@ export interface Row {
   distanceStatus?: 'confirmed' | 'manual' | 'not_applicable' | null
   /** 使用者在畫面上改了距離狀態（W8）；只有這些列存檔時才帶 distance_status，其餘讓後端保留 */
   distanceStatusChanged?: boolean
-  /** 標無距離時清掉的距離：只給人看「原本多少」，不還原、不送後端 */
+  /** 標「無距離」（或之後改「手動」）時清掉、現在仍是 0 的距離：說明「原本多少」，改回未標示時放回去。存檔時一起送 */
   clearedDistance?: Distances
   /** 原話（唯讀；`wi_rows.source_text`）。存檔不帶：後端以既有值為準 */
   sourceText?: string | null

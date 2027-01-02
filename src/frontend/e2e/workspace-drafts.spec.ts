@@ -36,7 +36,7 @@ const MOCK_OPTS = {
   b: [], g: [{ code: 'g_simple', label: '簡單抓握', modifier_key: null, requires_modifier: false },
     { code: 'g_pick_collect', label: '拿取(收集)', modifier_key: null, requires_modifier: false }],
   p_bases: [{ code: 'p_put', label: '放置', label_en: 'Put' }], p_addons: [],
-  m_verbs: [{ code: 'm_push', label: '推', pricing_kind: 'distance_ladder' }],
+  m_verbs: [{ code: 'm_push', label: '推', pricing_kind: 'distance_ladder' }, { code: 'm_slide', label: '滑', pricing_kind: 'distance_ladder' }],
   x: [{ code: 'x_none', label: '無機器時間', mode: 'none' }],
   i: [{ code: 'i_none', label: '無', label_en: 'None' }],
 }
@@ -74,6 +74,8 @@ class FakeDrafts {
   drafts: Draft[] = []
   revision = 1
   rows: Array<Record<string, unknown>> = []
+  /** 存檔時由內容重算工時（同後端）；沒設就維持原值 */
+  tmuOf: ((cycle: unknown) => number) | null = null
   commits: Array<Record<string, unknown>> = []
   saves: Array<Record<string, unknown>> = []
   patches: Array<Record<string, unknown>> = []
@@ -359,7 +361,8 @@ function install(page: Page, fake: FakeDrafts) {
         const moved = fake.resetAllDistances || inputs(r, cyc.slot_inputs) !== inputs(s, s.cycle)
         return { ...r, ...Object.fromEntries(['hand', 'wi_group', 'frequency', 'simo_group_id', 'from_vocab_id', 'to_vocab_id'].map(k => [k, s[k]])),
           distance_status: 'distance_status' in s ? s.distance_status : moved && r.distance_status === 'confirmed' ? null : r.distance_status,
-          cycle: { ...cyc, slot_inputs: s.cycle } }
+          cleared_distance: s.cleared_distance ?? null,
+          cycle: { ...cyc, slot_inputs: s.cycle, ...(fake.tmuOf ? { total_tmu: fake.tmuOf(s.cycle) } : {}) } }
       })
       return json(route, { ...fake.worksheet(), total_tmu: 10 })
     }
@@ -1806,6 +1809,9 @@ test('已寫入的列：改 M 距離存檔後距離狀態被退回，抽屜不�
   await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()  // 上一次的 TMU（48）不能拿來套用
   await held[1](60)
   await drawer.getByTestId('drawer-apply').click()
+  await expect.poll(() => held.length).toBe(3)  // 只改距離：套用時用這一列原本的內容（只換距離）再算一次
+  await held[2](60)
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('還沒存檔')
   const first = await saveNow(page, fake, 1)
   expect(first).toMatchObject({ cycle: { m3: { m_components: [{ distance_cm: 45 }] } } })
   expect('distance_status' in first).toBe(false)
@@ -2165,6 +2171,46 @@ for (const how of ['關閉', '關閉後再打開同一列', '從表上編輯別�
       await expect(page.getByTestId('ws-apply-failed')).toContainText('第 1 列（草稿）剛才的操作沒有完成')
       await expect(page.getByTestId('drawer-msg')).toHaveCount(0)
     }
+  })
+}
+
+for (const how of ['Esc', '取消', '右上角關閉', '下一列', '從表上編輯別列'] as const) for (const ok of [true, false]) {
+  test(`草稿抽屜：按「套用」的同一瞬間就離開（${how}），要說正在儲存，不可以說放棄；${ok ? '有存到' : '沒存到會通知'}`, async ({ page }) => {
+    const fake = new FakeDrafts()
+    oneDraft(fake, null)
+    fake.add({ cycle: ONE_M, narrative: '第二列', to_vocab_id: 'v', frequency: 7 })
+    await openDrawer(page, fake, 'draft-edit')
+    const drawer = drawerOf(page)
+    let sent = 0
+    await page.route('**/api/v2/worksheet-drafts/*', async route => {
+      sent++
+      return ok ? route.fallback() : route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'CONFLICT', message: 'x', detail: { code: 'CONFLICT' } } }) })
+    })
+    await drawer.getByTestId('summary-freq').fill('3')
+    await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+    // 同一段程式裡連按：中間畫面來不及更新（真人連按時就是這樣）
+    const asked = await page.evaluate(h => {
+      const el = (id: string, n = 0) => document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)[n]
+      const out: string[] = []
+      window.confirm = m => { out.push(m ?? ''); return true }
+      const apply = el('drawer-apply')
+      apply.click()
+      apply.click()  // 連點兩下也只送一次
+      if (h === 'Esc') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      else if (h === '從表上編輯別列') el('draft-edit', 1).click()
+      else el({ 取消: 'drawer-cancel', 右上角關閉: 'row-drawer-close', 下一列: 'row-drawer-next' }[h]!).click()
+      return out
+    }, how)
+    expect(asked).toEqual(['這一列的修改正在儲存，離開不會取消；如果沒有存到，會在畫面下方通知。要離開嗎？'])
+    if (how.endsWith('列')) await expect(drawer.getByTestId('summary-freq')).toHaveValue('7')
+    else await expect(drawer).toHaveCount(0)
+    const failed = page.getByTestId('ws-apply-failed')
+    if (ok) {
+      await expect.poll(() => fake.patches.length).toBe(1)
+      expect(fake.patches[0]).toMatchObject({ content: { frequency: 3 } })
+      await expect(failed).toHaveCount(0)
+    } else await expect(failed).toContainText('第 1 列（草稿）剛才的操作沒有完成')
+    expect(sent).toBe(1)
   })
 }
 
@@ -2747,4 +2793,218 @@ test('距離表標「無距離」：改標「手動」保留 0 並說明原本�
   expect(dist((await saveNow(page, fake, 2)).cycle)).toEqual([0, 0, 0])
   await page.getByTestId('distance-mark-manual').first().click()
   expect(dist((await saveNow(page, fake, 3)).cycle)).toEqual([0, 0, 0])
+})
+
+// ── 已寫入的列取消「無距離」（2027-01-02）：改回未標示＝放回標記前的 A、M 距離 ──
+const CM_30 = { ...CM_FULL, a0: { ...(CM_FULL.a0 as object), reach_cm: 30 }, m3: slot({ m_components: [M1(30)] }) }
+const GM_30 = { ...GM, a0: { reach_cm: 30, twist_deg: 0, foot_cm: 0 }, a3: { reach_cm: 0, twist_deg: 0, foot_cm: 30 }, a6: { reach_cm: 0, twist_deg: 0, foot_cm: 0 },
+  b1: { b_code: null }, b4: { b_code: null }, p5: { p_base_code: 'p_loose' } }
+const a0m = (c: unknown) => {
+  const x = c as { seq: string; a0: { reach_cm: number }; a3?: { foot_cm: number }; m3?: { m_components: Array<{ distance_cm: number }> } }
+  return [x.a0.reach_cm, x.seq === 'GM' ? x.a3!.foot_cm : x.m3!.m_components[0].distance_cm]
+}
+const zeroOf = (c: typeof CM_30 | typeof GM_30) => ({ ...c, a0: { ...(c.a0 as object), reach_cm: 0 },
+  ...('m3' in c ? { m3: slot({ m_components: [M1(0)] }) } : { a3: { reach_cm: 0, twist_deg: 0, foot_cm: 0 } }) })
+const fullRow = (cycle: unknown, over: Record<string, unknown> = {}) => cmRow({ distance_status: null, to_vocab_id: 'v', ...over,
+  cycle: { ...(cmRow().cycle as object), seq_kind: (cycle as { seq: string }).seq, slot_inputs: cycle } })
+type DistanceSlots = Record<'a0' | 'a3' | 'a6', { reach_cm?: number; foot_cm?: number } | null | undefined> & { seq: string; m3?: { m_components?: Array<{ distance_cm?: number }> } | null }
+const tmuByDistance = (cycle: unknown): number => {
+  const c = cycle as DistanceSlots
+  return [c.a0, c.a3, c.a6].reduce((n, a) => n + (a?.reach_cm ?? 0) + (a?.foot_cm ?? 0), 1)
+    + (c.m3?.m_components ?? []).reduce((n, m) => n + (m.distance_cm ?? 0), 0)
+}
+/** 假後端的工時＝1＋距離總和；試算與存檔用同一個算法。 */
+const calcByDistance = (page: Page, fake: FakeDrafts) => {
+  fake.tmuOf = tmuByDistance
+  return page.route('**/api/v2/minimost/calculate', route => {
+    const c = JSON.parse(route.request().postData() ?? '{}')
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ seq: c.seq, total_tmu: tmuByDistance(c), total_seconds: 1, tech_line: 'x' }) })
+  })
+}
+
+for (const [seq, cycle] of [['CM', CM_30], ['GM', GM_30]] as const) for (const where of ['抽屜', '距離表', '重新載入後'] as const) {
+  test(`已寫入的列（${seq}，${where}標無距離）：改回未標示就放回標記前的距離與工時，中間改的次數留著`, async ({ page }) => {
+    const fake = new FakeDrafts()
+    fake.rows.push(where === '重新載入後'
+      ? fullRow(zeroOf(cycle), { distance_status: 'not_applicable', cleared_distance: seq === 'CM' ? { a0: [30, 0], m3: [30] } : { a0: [30, 0], a3: [0, 30] } })
+      : fullRow(cycle))
+    await install(page, fake)
+    await calcByDistance(page, fake)
+    await enterWorkspace(page)
+    const row = page.getByTestId('work-row').first()
+    const drawer = drawerOf(page)
+    if (where === '距離表') {
+      await openSection(page, 'distance')
+      await page.getByTestId('distance-toggle').click()
+      await page.getByTestId('distance-mark-na').first().click()
+      await expect(page.getByTestId('distance-status').first()).toContainText('此動作無距離')
+    }
+    await row.getByTestId('work-edit').click()
+    if (where === '抽屜') {
+      await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+      await drawer.getByTestId('drawer-apply').click()
+      await expect(drawer.getByTestId('drawer-msg')).toBeVisible()
+      await expect(row).toContainText('1 TMU')
+    }
+    await expect(drawer.getByTestId('cleared-distance')).toContainText('A0 30 cm')
+    await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+    await drawer.getByTestId('summary-freq').fill('4')
+    await drawer.getByTestId('drawer-apply').click()
+    await expect(drawer.getByTestId('cleared-distance')).toContainText('A0 30 cm')
+    await drawer.getByTestId('drawer-distance').selectOption('')
+    await drawer.getByTestId('drawer-apply').click()
+    await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+    await expect(drawer.getByTestId('drawer-conflict')).toHaveCount(0)
+    await expect(drawer.getByTestId('cleared-distance')).toHaveCount(0)
+    const saved = await saveNow(page, fake, 1)
+    expect(saved).toMatchObject({ distance_status: null, frequency: 4 })
+    expect(a0m(saved.cycle)).toEqual([30, 30])
+    await expect(row).toContainText('61 TMU')
+  })
+}
+
+test('已寫入的列取消「無距離」：編輯器放不下的兩段 M 也原樣放回', async ({ page }) => {
+  const fake = new FakeDrafts()
+  const zero = { ...WIDE, a0: { ...WIDE.a0, reach_cm: 0 }, m3: { m_components: WIDE.m3.m_components.map(m => ({ ...m, distance_cm: 0 })) } }
+  fake.rows.push({ ...oneM('not_applicable'), cleared_distance: { a0: [5, 0], m3: [30, 12] }, cycle: { ...(oneM(null).cycle as object), slot_inputs: zero } })
+  await openDrawer(page, fake, 'work-edit')
+  await calcByDistance(page, fake)
+  const drawer = drawerOf(page)
+  await drawer.getByTestId('drawer-distance').selectOption('')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toBeVisible()
+  expect(dist((await saveNow(page, fake, 1)).cycle)).toEqual([5, 30, 12])
+})
+
+for (const then of ['manual', '0', '45'] as const) {
+  test(`已寫入的列取消「無距離」之後的例外（${then}）：人看著 0 改的手動維持 0；人後來填的值不被蓋掉`, async ({ page }) => {
+    const fake = new FakeDrafts()
+    fake.rows.push(fullRow(zeroOf(CM_30), { distance_status: 'not_applicable', cleared_distance: { a0: [30, 0], m3: [30] } }))
+    await openDrawer(page, fake, 'work-edit')
+    await calcByDistance(page, fake)
+    const drawer = drawerOf(page)
+    const apply = async () => { await drawer.getByTestId('drawer-apply').click(); await expect(drawer.getByTestId('drawer-apply')).toBeDisabled() }
+    if (then === 'manual') {
+      await drawer.getByTestId('drawer-distance').selectOption('manual')
+      await apply()
+      await expect(drawer.getByTestId('cleared-distance')).toContainText('M3 30 cm')
+      expect(a0m((await saveNow(page, fake, 1)).cycle)).toEqual([0, 0])
+      return
+    }
+    await drawer.getByTestId('drawer-distance').selectOption('')
+    await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+    const cm = await pickable(page, Number(then))
+    await pickM(page, cm)
+    await apply()
+    // 再標、再取消：放回的是最後填的值
+    await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+    await apply()
+    await drawer.getByTestId('drawer-distance').selectOption('')
+    await apply()
+    expect(a0m((await saveNow(page, fake, 1)).cycle)).toEqual([30, Number(cm)])
+  })
+}
+
+test('已寫入的列：標著「無距離」時換了 M 的動作，取消後 A 放回、M 不放回（舊動作的距離不適用）', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push(fullRow(zeroOf(CM_30), { distance_status: 'not_applicable', cleared_distance: { a0: [30, 0], m3: [30] } }))
+  await openDrawer(page, fake, 'work-edit')
+  await calcByDistance(page, fake)
+  const drawer = drawerOf(page)
+  await drawer.getByTestId('flow-item-M').getByRole('button').first().click()
+  const verb = page.locator('[data-slot-modal]').locator('select').first()
+  await verb.selectOption((await verb.locator('option').evaluateAll(os => os.map(o => (o as HTMLOptionElement).value))).find(v => v && v !== 'm_push')!)
+  await page.locator('[data-slot-modal]').getByRole('button', { name: '✕' }).click()
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+  await expect(drawer.getByTestId('cleared-distance')).not.toContainText('M3')
+  await drawer.getByTestId('drawer-distance').selectOption('')
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+  expect(a0m((await saveNow(page, fake, 1)).cycle)).toEqual([30, 0])
+})
+/** M 距離選單裡最接近 `cm` 的選項。 */
+async function pickable(page: Page, cm: number) {
+  await drawerOf(page).getByTestId('flow-item-M').getByRole('button').first().click()
+  const modal = page.locator('[data-slot-modal]')
+  const all = await modal.locator('select').nth(1).locator('option').evaluateAll(os => os.map(o => Number((o as HTMLOptionElement).value)))
+  await modal.getByRole('button', { name: '✕' }).click()
+  return String(all.filter(v => !Number.isNaN(v) && v !== 30).sort((a, b) => Math.abs(a - cm) - Math.abs(b - cm))[0])
+}
+
+// 引擎現在最多收 2 個 P 附加，但畫面不可以自己丟掉第三個；其餘內容（人工指定值、各格重複次數、不認得的欄位）也一樣
+const RICH = {
+  GM: { ...GM_30, g2: { g_code: 'g_simple', repeat_count: 3, manual_override: { tmu: 9, reason: 'x' } }, p5: { p_base_code: 'p_loose', p_addon_codes: ['a', 'b', 'c'], repeat_count: 2 } },
+  CM: { ...CM_FULL, a0: { reach_cm: 30, twist_deg: 45, foot_cm: 0, manual_override: { tmu: 4, reason: 'y' } }, m3: { ...slot({ m_components: [M1(30), M1(12)] }), repeat_count: 3 },
+    i5: { i_code: 'i_none', repeat_count: 2 } },
+}
+for (const seq of ['GM', 'CM'] as const) for (const from of ['未標示', '手動、清掉過'] as const) {
+  test(`已寫入的列（${seq}，${from}）：怎麼切換距離狀態，其他內容都原樣保留；連點兩次「套用」只送一次`, async ({ page }) => {
+    const full = RICH[seq]
+    const zero = { ...structuredClone(full), a0: { ...full.a0, reach_cm: 0 }, ...(seq === 'GM' ? { a3: { ...GM_30.a3, foot_cm: 0 } } : { m3: { ...RICH.CM.m3, m_components: [M1(0), M1(0)] } }) }
+    const was = seq === 'GM' ? { a0: [30, 0], a3: [0, 30] } : { a0: [30, 0], m3: [30, 12] }
+    const fake = new FakeDrafts()
+    fake.rows.push(from === '未標示' ? fullRow(full) : fullRow(zero, { distance_status: 'manual', cleared_distance: was }))
+    await openDrawer(page, fake, 'work-edit')
+    await calcByDistance(page, fake)
+    const drawer = drawerOf(page)
+    const pick = (v: string) => drawer.getByTestId('drawer-distance').selectOption(v)
+    let posts = 0
+    page.on('request', r => { if (r.url().endsWith('/minimost/calculate') && JSON.stringify(JSON.parse(r.postData() ?? '{}')).includes('manual_override":{')) posts++ })
+    const twice = async () => {
+      await expect(drawer.getByTestId('drawer-apply')).toBeEnabled()
+      await page.evaluate(() => { const b = document.querySelector<HTMLElement>('[data-testid="drawer-apply"]')!; b.click(); b.click() })
+      await expect(drawer.getByTestId('drawer-msg')).toContainText('還沒存檔')
+      await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+    }
+    if (from !== '未標示') {
+      await pick('')
+      await pick('manual')
+      await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()  // 沒套用又選回來＝沒動過
+      await expect(drawer.getByTestId('cleared-distance')).toContainText('A0 30 cm')
+    } else {
+      await pick('not_applicable')
+      await twice()
+      expect(posts).toBe(1)
+      const s = await saveNow(page, fake, 1)
+      expect(s).toMatchObject({ cycle: zero, distance_status: 'not_applicable', cleared_distance: was })
+    }
+    await pick('')
+    await pick('manual')
+    await pick('not_applicable')
+    await pick('')
+    await twice()
+    const saved = await saveNow(page, fake, from === '未標示' ? 2 : 1)
+    expect(saved.cycle).toEqual(full)
+    expect(saved.distance_status).toBe(null)
+    expect('cleared_distance' in saved).toBe(false)
+  })
+}
+
+test('已寫入的列：放回的原值後端算不出來時，「套用」停用並說明原因；改成算得出來的值就消失', async ({ page }) => {
+  const fake = new FakeDrafts()
+  fake.rows.push(fullRow(zeroOf(CM_30), { distance_status: 'not_applicable', cleared_distance: { a0: [30, 0], m3: [99] } }))
+  await openDrawer(page, fake, 'work-edit')
+  await calcByDistance(page, fake)
+  const message = '[M_DISTANCE_RANGE] 距離 99.0cm 超出階梯值表（最大 75cm）'
+  await page.route('**/api/v2/minimost/calculate', route => {
+    const c = route.request().postDataJSON() as DistanceSlots
+    return c.m3?.m_components?.some(m => m.distance_cm === 99)
+      ? route.fulfill({ status: 422, contentType: 'application/json', body: JSON.stringify({ error: { code: 'M_DISTANCE_RANGE', message, detail: { code: 'M_DISTANCE_RANGE', message } } }) })
+      : route.fallback()
+  })
+  const drawer = drawerOf(page)
+  const error = drawer.getByTestId('drawer-calc-error')
+  await drawer.getByTestId('drawer-distance').selectOption('')
+  await expect(error).toHaveText(zhTW.workbench.drawer.calcFailed.replace('{{reason}}', message))
+  await expect(drawer.getByTestId('drawer-apply')).toBeDisabled()
+  await drawer.getByTestId('drawer-distance').selectOption('not_applicable')
+  await expect(error).toHaveCount(0)  // 選回原狀：沒有要套用的修改
+  await drawer.getByTestId('drawer-distance').selectOption('')
+  await expect(error).toBeVisible()
+  await pickM(page, '45')
+  await expect(error).toHaveCount(0)
+  await drawer.getByTestId('drawer-apply').click()
+  await expect(drawer.getByTestId('drawer-msg')).toContainText('還沒存檔')
+  expect(a0m((await saveNow(page, fake, 1)).cycle)).toEqual([30, 45])
 })

@@ -46,6 +46,7 @@ export function useWorksheetWorkspace(worksheetId: string) {
       seconds: row.cycle?.total_seconds ?? 0,
       payload: row.cycle?.slot_inputs ?? null,
       distanceStatus: row.distance_status ?? null,
+      clearedDistance: row.cleared_distance ?? undefined,
       sourceText: row.source_text ?? null,
       sourceGroupKey: row.source_group_key ?? null,
       sourceRowNo: row.source_row_no ?? null,

@@ -58,9 +58,13 @@ export const usePatchDraft = (wsId: string) =>
     }, patchKey(wsId), false)
 
 const patchKey = (wsId: string) => ['patch-draft', wsId] as const
+const patchFilter = (wsId: string, draftId?: string) => ({ mutationKey: patchKey(wsId),
+  predicate: (m: { state: { variables: unknown } }) => !draftId || (m.state.variables as { id?: string } | undefined)?.id === draftId })
 /** 這一分頁送出的修改還沒回來（抽屜關掉再打開也算）：這時再送會用舊內容蓋掉。不給 `draftId`＝這份工時表的任何一列。 */
 export const usePatchingDraft = (wsId: string, draftId?: string) =>
-  useIsMutating({ mutationKey: patchKey(wsId), predicate: m => !draftId || (m.state.variables as { id?: string } | undefined)?.id === draftId }) > 0
+  useIsMutating(patchFilter(wsId, draftId)) > 0
+/** 同上，但看「當下」而不是上次畫面更新時：按下「套用」的同一瞬間就要是 true（離開前的詢問、擋重複送出）。 */
+export const isPatchingDraft = (qc: QueryClient, wsId: string, draftId: string) => qc.isMutating(patchFilter(wsId, draftId)) > 0
 
 export const useDeleteDraft = (wsId: string) =>
   useDraftMutation(wsId, (id: string) => apiDelete(`/api/v2/worksheet-drafts/${id}`))

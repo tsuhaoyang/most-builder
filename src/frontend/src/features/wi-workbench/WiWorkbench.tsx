@@ -100,14 +100,15 @@ export function WiWorkbench({ step = 1 }: { step?: WorksheetStep } = {}) {
   // ADR-041 F3：編輯草稿改在右側抽屜（列表不動）；記下正在看的草稿與可切換的順序
   const [drawer, setDrawer] = useState<{ kind: 'draft' | 'row'; id: string; order: string[] } | null>(null)
   // 抽屜裡有未套用（或還在儲存）的修改時要問的話：從表上點別列的「編輯」時先問（ADR-041 §2.2）
-  const drawerAsk = useRef<string | null>(null)
-  const onDrawerAsk = useCallback((ask: string | null) => { drawerAsk.current = ask }, [])
+  const drawerAsk = useRef<(() => string | null) | null>(null)
+  const onDrawerAsk = useCallback((ask: () => string | null) => { drawerAsk.current = ask }, [])
   // 送出後離開了那一列才失敗：抽屜已經不能說，由這裡通知，直到使用者關掉
   const rowFailures = useWorkspace(s => s.rowFailures)
   const failedHere = failuresOf(rowFailures, activeWs)
   const openDrawer = (next: { kind: 'draft' | 'row'; id: string; order: string[] }) => {
     if (drawer?.kind === next.kind && drawer.id === next.id) { setDrawer(next); return }  // 同一列：未套用的修改還在，不能清掉要問的話
-    if (drawer && drawerAsk.current && !window.confirm(drawerAsk.current)) return
+    const q = drawer ? drawerAsk.current?.() : null
+    if (q && !window.confirm(q)) return
     drawerAsk.current = null
     setDrawer(next)
   }

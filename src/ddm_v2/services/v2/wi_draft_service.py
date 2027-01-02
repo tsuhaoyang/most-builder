@@ -44,7 +44,8 @@ from ddm_v2.schemas.v2.worksheet import LevelFieldsIn, WiRowSaveIn, WorksheetSav
 from ddm_v2.services.v2 import object_count_plan as ocp
 from ddm_v2.services.v2 import row_records as rr
 from ddm_v2.services.v2 import vocab_kinds as vk
-from ddm_v2.services.v2.no_distance import ZERO_SLOTS, put_back, zero_distances
+from ddm_v2.services.v2.no_distance import ZERO_SLOTS, m_verbs, put_back, zero_distances
+from ddm_v2.services.v2.no_distance_history import KEY, MARKED, still_cleared
 from ddm_v2.services.v2.row_checks import NO_DISTANCE
 from ddm_v2.services.v2.rule_set_service import get_active_rule_set_code
 from ddm_v2.services.v2.worksheet_revision import bump_worksheet_revision, canonical_json, sha256_hex
@@ -464,19 +465,21 @@ async def _write_content(session: AsyncSession, draft: WiDraftRow, content: dict
     snap = dict(draft.parse_snapshot or {})
     mark = dict(snap.get("no_distance") or {})
     target, old = content, slot_values(before.get("cycle") or {})
+    # 換了 M 的動作：舊動作的移動距離不適用，不放回去
+    other_m = m_verbs((before.get("cycle") or {}).get("m3")) != m_verbs((content.get("cycle") or {}).get("m3"))
     # 取消標記、還沒重算就改標「手動」：畫面上的 0 一樣是人看著標的
     undone = was_status is None and mark.get("recompute") is True
     accepts = status not in (None, NO_DISTANCE) and (was_status == NO_DISTANCE or distances_seen or undone)
     if status == NO_DISTANCE or (accepts and distances_seen):
         # 送來的 0 可能只是畫面上已經清掉的：先放回原值，剩下的差別才是人改的
         sent = slot_values(content.get("cycle") or {})
-        content = {**content, "cycle": put_back(content.get("cycle") or {}, {s: old[s] for s in ZERO_SLOTS if not any(sent[s])})}
+        content = {**content, "cycle": put_back(content.get("cycle") or {}, {s: old[s] for s in ZERO_SLOTS if not any(sent[s]) and not (s == "m3" and other_m)})}
     # 人這次改過的格位：標記以前記的原值不再適用（之後取消標記不可還原成更早的值）
     given = slot_values(content.get("cycle") or {})
     changed = {s for s in ZERO_SLOTS if given[s] != old[s]}
-    if changed and mark:
+    if (changed or other_m) and mark:
         mark = {**mark, "slots": [s for s in mark.get("slots") or [] if s not in changed],
-                "was": {s: v for s, v in (mark.get("was") or {}).items() if s not in changed}}
+                "was": {s: v for s, v in (mark.get("was") or {}).items() if s not in changed and not (s == "m3" and other_m)}}
     if status == NO_DISTANCE or (accepts and distances_seen):
         target = {**content, "cycle": zero_distances(content["cycle"])} if status == NO_DISTANCE else target
         mark = cleared_mark(mark, slot_values(content["cycle"]), slot_values(target["cycle"]))
@@ -684,6 +687,8 @@ async def commit_drafts(
             # 2027-01-02 裁決之前標的草稿：寫入時補清，留紀錄
             cycle = CycleIn.model_validate(new)
             d.content = {**d.content, "cycle": new}
+            snap = dict(d.parse_snapshot or {})
+            d.parse_snapshot = {**snap, "no_distance": cleared_mark(snap.get("no_distance") or {}, slot_values(old), slot_values(new))}
             await rr.record(session, row_id=d.id, worksheet_id=worksheet_id, stage="compute", outcome="done", actor=rr.SYSTEM,
                             changes=rr.diff(_content_view({"cycle": old}), _content_view({"cycle": new})),
                             detail={"by": actor, "no_distance": True}, touch_stage=False)
@@ -740,8 +745,11 @@ async def commit_drafts(
         d.committed_at = now
         d.updated_by = actor
         d.updated_at = now
+        # 草稿標「無距離」清掉的距離：跟著寫進工時表的那一筆紀錄
+        was = ((d.parse_snapshot or {}).get("no_distance") or {}).get("was") or {} if d.content["distance_status"] in MARKED else {}
+        left = still_cleared(was, d.content["cycle"])
         await rr.record(session, row_id=d.id, worksheet_id=worksheet_id, stage="confirm", outcome="done", actor=actor,
-                        detail={"confirmed_by": d.confirmed_by})
+                        detail={"confirmed_by": d.confirmed_by, **({KEY: left} if left else {})})
     await session.flush()
     out = await finalize_content_change(session, ws, edited_by=actor)
     return out, drafts

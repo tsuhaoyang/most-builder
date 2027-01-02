@@ -291,6 +291,7 @@ const zhTW = {
       close: '關閉',
       titleRow: '第 {{n}} 列（工時表）',
       appliedUnsaved: '已套用到表上，還沒存檔；按「儲存」才會寫入。',
+      calcFailed: '工時算不出來，不能套用：{{reason}}',
       goneRow: '這一列已不在工時表上（被刪除或重新載入）',
       titleDraft: '第 {{n}} 列（草稿）',
       tabContent: '內容',

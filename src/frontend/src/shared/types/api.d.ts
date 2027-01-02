@@ -3145,6 +3145,20 @@ export interface components {
             /** Owner Employee No */
             owner_employee_no?: string | null;
         };
+        /**
+         * ClearedDistanceIn
+         * @description 標「此動作無距離」時清掉的距離（公分）：A＝[伸手, 腳步]，M＝各分量。
+         */
+        ClearedDistanceIn: {
+            /** A0 */
+            a0?: number[] | null;
+            /** A3 */
+            a3?: number[] | null;
+            /** M3 */
+            m3?: number[] | null;
+            /** A6 */
+            a6?: number[] | null;
+        };
         /** CloneDraftIn */
         CloneDraftIn: {
             /** New Code */
@@ -5646,6 +5660,7 @@ export interface components {
             wi_group?: string | null;
             /** Distance Status */
             distance_status?: ("confirmed" | "manual" | "not_applicable") | null;
+            cleared_distance?: components["schemas"]["ClearedDistanceIn"] | null;
             cycle: components["schemas"]["CycleIn"];
             level?: components["schemas"]["LevelFieldsIn"];
         };

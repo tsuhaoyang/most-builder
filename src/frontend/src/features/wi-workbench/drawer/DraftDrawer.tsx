@@ -2,13 +2,14 @@
 // 內容分頁：動作語句（原文）、交錯句型列（含 MI 語句預覽、使用手、頻率、TMU）、作業名稱、距離狀態。
 // 「處理紀錄」分頁列出這一列的歷史。上一列／下一列直接切換；有未套用的修改時先問。
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { resolveErrorMessage } from '../../../shared/i18n/errorMessage'
 import { useActiveRuleSet } from '../../../shared/api/useActiveRuleSet'
 import { useRuleSetOptions, useVocab } from '../api'
 import { buildPayload, clearedDistances, defaultCycle, distancesOf, payloadToState, zeroDistance, zeroPayloadDistance } from '../cycle'
-import { useComputingDistances, usePatchDraft, usePatchingDraft, useDrafts, type WiDraft, type WiDraftContent } from '../drafts/api'
+import { isPatchingDraft, useComputingDistances, usePatchDraft, usePatchingDraft, useDrafts, type WiDraft, type WiDraftContent } from '../drafts/api'
 import { useReviewRow, useWorkRows } from '../drafts/workRowsApi'
 import { canMarkNoDistance, clearedByMark, contentOf, editorContent, editorWouldSimplify, sameCycle } from '../drafts/logic'
 import { ClearedNote } from '../distance/ClearedNote'
@@ -44,8 +45,8 @@ export interface DraftDrawerProps {
   editable: boolean
   onNavigate: (id: string) => void
   onClose: () => void
-  /** 離開這一列前要先問的話（沒有未套用的修改就是 null）；從表上點別列「編輯」時由呼叫端問 */
-  onLeaveAskChange?: (ask: string | null) => void
+  /** 給呼叫端一個函式：離開這一列前要先問的話（沒有未套用的修改就是 null）；從表上點別列「編輯」時由呼叫端問 */
+  onLeaveAskChange?: (ask: () => string | null) => void
   /** 送出失敗，但使用者已經換到別列或關掉抽屜：由外層顯示 */
   onApplyFailed: (failure: { id: string; position: string; reason: string }) => void
 }
@@ -93,7 +94,9 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   const cleared = payload && (noDistance || distance === 'manual')
     ? clearedDistances({ ...clearedByMark(draft), ...clearedDistances(hidden && opts ? distancesOf(buildPayload(hidden, opts.code)) : null, {}) }, distancesOf(payload)) : {}
   const cycleChanged = !!payload && !sameCycle(payload, roundTrip)
-  const ask = dirty ? t(saving ? 'workbench.drawer.leaveSavingConfirm' : 'workbench.drawer.discardConfirm') : null
+  // 要離開的當下才判斷送出了沒：按「套用」的同一瞬間就離開，畫面還沒更新，不能說成「要放棄」
+  const ask = useCallback(() => (!dirty ? null
+    : t(isPatchingDraft(qc, worksheetId, draftId) ? 'workbench.drawer.leaveSavingConfirm' : 'workbench.drawer.discardConfirm')), [dirty, qc, worksheetId, draftId, t])
   useEffect(() => { onLeaveAskChange?.(ask) }, [ask, onLeaveAskChange])
 
   const committed = draft?.status === 'committed'
@@ -106,17 +109,11 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
   const existing = new Set((data?.items ?? []).filter(d => d.status !== 'committed').map(d => d.id))
   const live = order.filter(id => existing.has(id) || id === draftId)
   const idx = live.indexOf(draftId)
-  const go = (id: string | undefined) => {
-    if (!id) return
-    if (ask && !window.confirm(ask)) return
-    onNavigate(id)
-  }
-  const close = () => {
-    if (ask && !window.confirm(ask)) return
-    onClose()
-  }
+  const mayLeave = () => { const q = ask(); return !q || window.confirm(q) }
+  const go = (id: string | undefined) => { if (id && mayLeave()) onNavigate(id) }
+  const close = () => { if (mayLeave()) onClose() }
   async function apply() {
-    if (!canApply || !draft || !payload) return
+    if (!canApply || !draft || !payload || isPatchingDraft(qc, worksheetId, draft.id)) return
     setMsg(null)
     const same = { handCode: cur.handCode, freq: cur.freq, nv: cur.nv, wiGroup }
     // 無距離：送沒清過的內容，由後端清 0 並記下原值；標了又改「手動」：送畫面上的 0
@@ -126,8 +123,11 @@ export function DraftDrawer({ worksheetId, order, draftId, editable, onNavigate,
         base: distancesSeen && base ? { ...base, cycle: zeroPayloadDistance(base.cycle) as WiDraftContent['cycle'] } : base })),
       distance_status: (distance || null) as WiDraftContent['distance_status'] }
     try {
-      load(formOf(await patch.mutateAsync({ id: draft.id, content, distancesSeen })))  // 以後端回來的內容重新載入（送出期間欄位鎖住，不會丟掉新的輸入）
-      say(draft.id, { text: t('workbench.drafts.updated'), kind: 'ok' })
+      const saved = formOf(await patch.mutateAsync({ id: draft.id, content, distancesSeen }))
+      flushSync(() => {  // 立刻更新畫面：存好之後馬上離開，不會再問「要放棄嗎」
+        load(saved)  // 以後端回來的內容重新載入（送出期間欄位鎖住，不會丟掉新的輸入）
+        say(draft.id, { text: t('workbench.drafts.updated'), kind: 'ok' })
+      })
       qc.invalidateQueries({ queryKey: rowEventsKey(worksheetId, draft.id) })
     } catch (e) {
       say(draft.id, { text: resolveErrorMessage(e, i18n), kind: 'err' })

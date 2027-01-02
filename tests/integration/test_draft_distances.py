@@ -1024,6 +1024,119 @@ async def test_the_distance_after_a_sequence_of_marks(client, db_session, seq, p
         assert set(got.values()) == {0}, got
 
 
+# 已寫入的列，每步存一次檔，照畫面的做法送 `cleared_distance`：nd／manual／off＝改狀態（off 把讀回的值放回去），數字＝填 A6，
+# 45nd／45ndm＝填 45 又標無距離（再改手動）、一次存檔，g＝改 G 的重複次數，f＝改次數
+WRITTEN = [
+    ("30 nd", 0, 30), ("30 nd off", 30, None), ("30 nd f g off", 30, None), ("30 nd manual", 0, 30), ("30 nd manual off", 30, None),
+    ("30 nd manual 45 off", 45, None), ("30 nd manual 45 nd", 0, 45), ("30 nd manual 45 0 nd", 0, None), ("30 0 nd", 0, None),
+    ("30 nd off 45 nd off", 45, None), ("30 nd clone", 0, 30), ("30 nd clone off", 30, None), ("30 nd clone f clone off", 30, None),
+    ("30 45nd", 0, 45), ("30 45nd off", 45, None), ("30 45ndm", 0, 45), ("30 45ndm off", 45, None), ("30 nd 45nd clone off", 45, None),
+    ("30 nd off nd", 0, 30), ("30 nd off 0 nd", 0, None),
+]
+
+
+@pytest.mark.parametrize("seq", ["GM", "CM"])
+@pytest.mark.parametrize("start", ["written", "draft"])
+@pytest.mark.parametrize("steps,a6,was", WRITTEN, ids=lambda v: str(v))
+async def test_a_written_row_tells_what_the_mark_cleared(client, db_session, seq, start, steps, a6, was):
+    """每一步都存檔、重新讀取：`cleared_distance` 是最近一次標記前、現在仍是 0 的距離；在草稿就標好再寫入的也一樣。"""
+    from ddm_v2.services.v2.no_distance import put_back, zero_distances
+    from ddm_v2.services.v2.wi_draft_service import slot_values
+
+    w = await World().build(db_session)
+    _other, d = await _pair(client, db_session, w, seq, 20)
+    todo = steps.split()
+    if start == "draft":  # 第一次標記以前（含）都在草稿做
+        while todo:
+            if "45nd" in todo[0]:
+                break
+            x = todo.pop(0)
+            await _edit(client, w, d["id"], **({"a6": {"reach_cm": int(x)}, "distance_status": "manual"} if x.isdigit() else {"distance_status": "not_applicable"}))
+            if x == "nd":
+                break
+    else:
+        await _edit(client, w, d["id"], distance_status="manual")
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert (await _confirm(client, w)).status_code == 200
+    ws_id = w.ws_id
+
+    async def read():
+        return (await client.get(f"/api/v2/worksheets/{ws_id}")).json()
+
+    sheet = await read()
+    keys = ("hand", "object_vocab_id", "from_vocab_id", "to_vocab_id", "component_vocab_id", "frequency", "wi_group", "level")
+    for x in todo:
+        if x == "clone":
+            r = await client.post(f"/api/v2/worksheets/{ws_id}/clone", json={})
+            assert r.status_code in (200, 201), r.text
+            ws_id = r.json()["new_worksheet_id"]
+            sheet = await read()
+            continue
+        rows = [{**{k: r[k] for k in keys if k in r}, "id": r["wi_row_id"], "seq_no": i, "cycle": r["cycle"]["slot_inputs"]} for i, r in enumerate(sheet["rows"], 1)]
+        mine, cyc = rows[1], dict(rows[1]["cycle"])
+        gone = dict(sheet["rows"][1]["cleared_distance"] or {})
+        if x.isdigit():
+            cyc["a6"] = {**(cyc["a6"] or {}), "reach_cm": int(x), "foot_cm": 0}
+            gone.pop("a6", None)
+        elif x == "g":
+            cyc["g2"] = {**cyc["g2"], "repeat_count": 3}
+        elif x == "f":
+            mine["frequency"] = 4
+        else:
+            if x == "off":
+                cyc = put_back(cyc, gone)
+            elif x.startswith("45"):
+                cyc["a6"] = {**cyc["a6"], "reach_cm": 45}
+            if "nd" in x:
+                gone |= {k: v for k, v in slot_values(cyc).items() if k in ("a0", "a3", "a6", "m3") and any(v)}
+                cyc = zero_distances(cyc)
+            mine["distance_status"] = {"nd": "not_applicable", "45nd": "not_applicable", "off": None}.get(x, "manual")
+        mine["cycle"] = cyc
+        if (mine["distance_status"] if "distance_status" in mine else sheet["rows"][1]["distance_status"]) in ("not_applicable", "manual"):
+            mine["cleared_distance"] = gone or None
+        r = await client.put(f"/api/v2/worksheets/{ws_id}", json={"base_revision": sheet["revision_no"], "rows": rows})
+        assert r.status_code == 200, r.text
+        sheet = await read()
+        assert r.json()["rows"][1]["cleared_distance"] == sheet["rows"][1]["cleared_distance"], "存檔回應與重讀一致"
+    row = sheet["rows"][1]
+    assert sum(slot_values(row["cycle"]["slot_inputs"])["a6"]) == a6
+    assert sum((row["cleared_distance"] or {}).get("a6") or [0]) == (was or 0), row["cleared_distance"]
+    if "g" in todo:
+        assert row["cycle"]["slot_inputs"]["g2"]["repeat_count"] == 3 and row["frequency"] == 4
+    assert sheet["rows"][0]["cleared_distance"] is None
+
+
+async def test_a_client_that_does_not_send_what_was_cleared(client, db_session):
+    """沒送 `cleared_distance` 的舊用戶端：不猜。沒動到的列沿用上次的紀錄；動過的當成沒有紀錄（維持 0）；後端自己清的照記。壞的值整份擋下。"""
+    w = await World().build(db_session)
+    await _pair(client, db_session, w, "GM", 20)
+    assert (await _compute(client, w.ws_id)).status_code == 200
+    assert (await _confirm(client, w)).status_code == 200
+    sheet = (await client.get(f"/api/v2/worksheets/{w.ws_id}")).json()
+    keys = ("hand", "object_vocab_id", "from_vocab_id", "to_vocab_id", "component_vocab_id", "frequency", "wi_group", "level")
+
+    def body(a6=None, **over):
+        out = [{**{k: r[k] for k in keys if k in r}, "id": r["wi_row_id"], "seq_no": i, "cycle": dict(r["cycle"]["slot_inputs"])} for i, r in enumerate(sheet["rows"], 1)]
+        if a6 is not None:
+            out[1]["cycle"]["a6"] = {"reach_cm": a6}
+        return [out[0], {**out[1], **over}]
+
+    def was():
+        return (sheet["rows"][1]["cleared_distance"] or {}).get("a6")
+
+    sheet = await _save(client, w, body(30, distance_status="not_applicable"), sheet["revision_no"])
+    assert was() == [30, 0], "後端清的：記下當時的值"
+    sheet = await _save(client, w, body(), sheet["revision_no"])
+    assert was() == [30, 0], "這一列沒動"
+    for bad in ({"a6": [30]}, {"a6": [-1, 0]}, {"b1": [1, 0]}, {"m3": ["x"]}, {"a6": [1e9, 0]}):
+        r = await client.put(f"/api/v2/worksheets/{w.ws_id}", json={"base_revision": sheet["revision_no"], "rows": body(cleared_distance=bad)})
+        assert r.status_code == 422, bad
+    sheet = await _save(client, w, body(cleared_distance={"a6": [45, 0], "m3": [9]}), sheet["revision_no"])
+    assert sheet["rows"][1]["cleared_distance"] == {"a6": [45, 0]}, "送來的為準；這一列沒有的格位不記"
+    sheet = await _save(client, w, body(frequency=3), sheet["revision_no"])
+    assert was() is None, "動過又沒說：當成不知道"
+
+
 @old_rows
 async def test_clearing_an_old_marked_draft_records_what_it_was(client, db_session, seq, parsed):
     """計算時補清裁決前標的草稿：紀錄有清掉的值，草稿上也留著給人看。"""
